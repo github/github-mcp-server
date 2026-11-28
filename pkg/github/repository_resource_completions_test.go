@@ -276,31 +276,37 @@ func TestCompletePath_RequestsTreeForResolvedRef(t *testing.T) {
 		name         string
 		resolved     map[string]string
 		expectedTree string
+		expectedPath string
 	}{
 		{
-			name:         "branch",
-			resolved:     map[string]string{"branch": "main"},
-			expectedTree: "main",
+			name:         "branch sharing a name with a tag",
+			resolved:     map[string]string{"branch": "0.8.1"},
+			expectedTree: "refs/heads/0.8.1",
+			expectedPath: "contrib/LICENSE",
 		},
 		{
 			name:         "sha",
 			resolved:     map[string]string{"sha": "abc123"},
 			expectedTree: "abc123",
+			expectedPath: "contrib/README.md",
 		},
 		{
-			name:         "tag",
-			resolved:     map[string]string{"tag": "v1.0.0"},
-			expectedTree: "v1.0.0",
+			name:         "tag sharing a name with a branch",
+			resolved:     map[string]string{"tag": "0.8.1"},
+			expectedTree: "refs/tags/0.8.1",
+			expectedPath: "contrib/hadoop-consumer/",
 		},
 		{
 			name:         "pull request head",
 			resolved:     map[string]string{"prNumber": "42"},
 			expectedTree: "refs/pull/42/head",
+			expectedPath: "contrib/README.md",
 		},
 		{
 			name:         "default branch",
 			resolved:     map[string]string{},
 			expectedTree: "HEAD",
+			expectedPath: "contrib/README.md",
 		},
 	}
 
@@ -315,8 +321,15 @@ func TestCompletePath_RequestsTreeForResolvedRef(t *testing.T) {
 						return
 					}
 					requestedTrees = append(requestedTrees, tree)
+					path := "contrib/README.md"
+					switch tree {
+					case "0.8.1", "refs/heads/0.8.1":
+						path = "contrib/LICENSE"
+					case "refs/tags/0.8.1":
+						path = "contrib/hadoop-consumer/LICENSE"
+					}
 					mockResponse(t, http.StatusOK, &github.Tree{
-						Entries: []*github.TreeEntry{{Path: new("README.md"), Type: new("blob")}},
+						Entries: []*github.TreeEntry{{Path: new(path), Type: new("blob")}},
 					})(w, r)
 				}
 			}))
@@ -324,10 +337,10 @@ func TestCompletePath_RequestsTreeForResolvedRef(t *testing.T) {
 			resolved := map[string]string{"owner": "owner", "repo": "repo"}
 			maps.Copy(resolved, tt.resolved)
 
-			values, err := completePath(t.Context(), client, resolved, "")
+			values, err := completePath(t.Context(), client, resolved, "contrib/")
 			require.NoError(t, err)
 			assert.Equal(t, []string{tt.expectedTree}, requestedTrees)
-			assert.Equal(t, []string{"README.md"}, values)
+			assert.Equal(t, []string{tt.expectedPath}, values)
 		})
 	}
 }
