@@ -580,6 +580,25 @@ func TestJSONTextToCSVEscapesBackslashesInKeys(t *testing.T) {
 	assert.Equal(t, "backslash-nested", row[`a\\.b`])
 }
 
+func TestJSONTextToCSVKeepsEmptyParentKeysDistinct(t *testing.T) {
+	// "" is a legal JSON key. A parent named "" must still add a path
+	// segment, or its children land in the same column as root-level keys.
+	for range 20 {
+		csvText, err := jsonTextToCSV(`[{"":{"b":2,"":{"c":1}},"b":3,"c":4}]`)
+		require.NoError(t, err)
+
+		records := readCSVText(t, csvText)
+		require.Len(t, records, 2)
+		require.Len(t, records[0], 4, "every source field gets its own column")
+
+		row := csvRow(t, records[0], records[1])
+		assert.Equal(t, "3", row["b"])
+		assert.Equal(t, "4", row["c"])
+		assert.Equal(t, "2", row[".b"])
+		assert.Equal(t, "1", row["..c"])
+	}
+}
+
 func TestJSONTextToCSVKeepsCollidingMetadataKeysDistinct(t *testing.T) {
 	csvText, err := jsonTextToCSV(`{"pageInfo.endCursor":"literal","pageInfo":{"endCursor":"nested"},"items":[{"id":1}]}`)
 	require.NoError(t, err)
