@@ -32,6 +32,11 @@ func agentAutomationToolsForTest() []inventory.ServerTool {
 		UpdateAutomation(t),
 		DeleteAutomation(t),
 		RunAutomation(t),
+		ListAutomationGroups(t),
+		GetAutomationGroup(t),
+		CreateAutomationGroup(t),
+		AddAutomationToGroup(t),
+		RemoveAutomationFromGroup(t),
 	}
 }
 
@@ -797,6 +802,9 @@ func TestOnlyDeleteAutomationRequiresFormElicitation(t *testing.T) {
 		CreateAutomation(translations.NullTranslationHelper),
 		UpdateAutomation(translations.NullTranslationHelper),
 		RunAutomation(translations.NullTranslationHelper),
+		CreateAutomationGroup(translations.NullTranslationHelper),
+		AddAutomationToGroup(translations.NullTranslationHelper),
+		RemoveAutomationFromGroup(translations.NullTranslationHelper),
 	} {
 		assert.Empty(t, tool.MinimumProtocolVersion, tool.Tool.Name)
 		assert.Empty(t, tool.RequiredElicitationMode, tool.Tool.Name)
