@@ -160,6 +160,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 		},
 		referenceLinks: []string{
 			"https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent",
+			"https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/changing-the-ai-model#supported-models",
 		},
 	}
 
@@ -191,8 +192,12 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 						Description: "Issue number",
 					},
 					"model": {
-						Type:        "string",
-						Description: "Model identifier to use for this Copilot assignment. Omit to let Copilot choose the model",
+						// Les modèles disponibles dépendent du compte et des politiques GitHub.
+						// Les exemples figurent dans le texte que les clients MCP affichent.
+						Type: "string",
+						Description: "Copilot cloud agent model ID, for example gpt-6.2-astra (GPT-6.2 Astra), gpt-6.2-sol, or claude-sonnet-5.5. " +
+							"To see which models your plan and organization allow, open the issue on GitHub and select Assignees > Copilot. " +
+							"Omit this field for automatic model selection",
 					},
 					"base_ref": {
 						Type:        "string",
