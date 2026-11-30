@@ -57,6 +57,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 				Title:           t("TOOL_UPDATE_PULL_REQUEST_AGENT_MERGE_ENROLLMENT_USER_TITLE", "Update Pull Request Agent Merge Enrollment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{

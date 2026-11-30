@@ -1,7 +1,7 @@
 {
   "annotations": {
     "destructiveHint": true,
-    "idempotentHint": false,
+    "idempotentHint": true,
     "openWorldHint": true,
     "readOnlyHint": false,
     "title": "Update Pull Request Agent Merge Enrollment"
