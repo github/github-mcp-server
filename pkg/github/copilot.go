@@ -190,6 +190,10 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 						Type:        "number",
 						Description: "Issue number",
 					},
+					"model": {
+						Type:        "string",
+						Description: "Model identifier to use for this Copilot assignment. Omit to let Copilot choose the model",
+					},
 					"base_ref": {
 						Type:        "string",
 						Description: "Git reference (e.g., branch) that the agent will start its work from. If not specified, defaults to the repository's default branch",
@@ -208,6 +212,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 				Owner              string `mapstructure:"owner"`
 				Repo               string `mapstructure:"repo"`
 				IssueNumber        int32  `mapstructure:"issue_number"`
+				Model              string `mapstructure:"model"`
 				BaseRef            string `mapstructure:"base_ref"`
 				CustomInstructions string `mapstructure:"custom_instructions"`
 			}
@@ -326,6 +331,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 			// Prepare agent assignment input
 			emptyString := githubv4.String("")
 			agentAssignment := &AgentAssignmentInput{
+				Model:              githubv4.String(params.Model),
 				CustomAgent:        &emptyString,
 				CustomInstructions: &emptyString,
 				TargetRepositoryID: getIssueQuery.Repository.ID,
@@ -355,9 +361,13 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 				} `graphql:"updateIssue(input: $input)"`
 			}
 
-			// Add the GraphQL-Features header for the agent assignment API
-			// The header will be read by the HTTP transport if it's configured to do so
-			ctxWithFeatures := ghcontext.WithGraphQLFeatures(ctx, "issues_copilot_assignment_api_support")
+			// GitHub expose le champ model avec cet en-tête seul. Les appels sans
+			// modèle conservent leur en-tête historique.
+			feature := "issues_copilot_assignment_api_support"
+			if params.Model != "" {
+				feature = "coding_agent_model_selection"
+			}
+			ctxWithFeatures := ghcontext.WithGraphQLFeatures(ctx, feature)
 
 			// Capture the time before assignment to filter out older PRs during polling
 			assignmentTime := time.Now().UTC()
@@ -876,6 +886,7 @@ type AgentAssignmentInput struct {
 	BaseRef            *githubv4.String `json:"baseRef,omitempty"`
 	CustomAgent        *githubv4.String `json:"customAgent,omitempty"`
 	CustomInstructions *githubv4.String `json:"customInstructions,omitempty"`
+	Model              githubv4.String  `json:"model,omitempty"`
 	TargetRepositoryID githubv4.ID      `json:"targetRepositoryId"`
 }
 

@@ -31,6 +31,10 @@
         "description": "Issue number",
         "type": "number"
       },
+      "model": {
+        "description": "Model identifier to use for this Copilot assignment. Omit to let Copilot choose the model",
+        "type": "string"
+      },
       "owner": {
         "description": "Repository owner",
         "type": "string"
