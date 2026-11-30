@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
@@ -45,6 +46,79 @@ type UpdatePullRequestAgentMergeEnrollmentOutput struct {
 	Enrollment *PullRequestAgentMergeEnrollment `json:"enrollment,omitempty"`
 }
 
+func agentMergePath(coordinate GranularPullRequestCoordinate) string {
+	return fmt.Sprintf("agents/repos/%s/%s/pulls/%d/agent-merge", url.PathEscape(coordinate.Owner), url.PathEscape(coordinate.Repo), coordinate.PullNumber)
+}
+
+func validAgentMergeCoordinate(coordinate GranularPullRequestCoordinate) bool {
+	return strings.TrimSpace(coordinate.Owner) != "" && strings.TrimSpace(coordinate.Repo) != "" && coordinate.PullNumber > 0
+}
+
+// GranularGetPullRequestAgentMergeEnrollment creates a tool to read Agent Merge enrollment.
+func GranularGetPullRequestAgentMergeEnrollment(t translations.TranslationHelperFunc) inventory.ServerTool {
+	tool := NewTool[GranularPullRequestCoordinate, *UpdatePullRequestAgentMergeEnrollmentOutput](
+		ToolsetMetadataPullRequests,
+		mcp.Tool{
+			Name: "get_pull_request_agent_merge_enrollment",
+			Description: t("TOOL_GET_PULL_REQUEST_AGENT_MERGE_ENROLLMENT_DESCRIPTION",
+				"Get the enabled Agent Merge configuration and allowed actions for a pull request. Requires repository write access. A 404 can mean enrollment is disabled or absent, the pull request is missing, or access is masked; it does not conclusively establish that Agent Merge is disabled."),
+			Annotations: &mcp.ToolAnnotations{
+				Title:         t("TOOL_GET_PULL_REQUEST_AGENT_MERGE_ENROLLMENT_USER_TITLE", "Get Pull Request Agent Merge Enrollment"),
+				ReadOnlyHint:  true,
+				OpenWorldHint: new(true),
+			},
+			InputSchema: &jsonschema.Schema{
+				Type: "object",
+				Properties: map[string]*jsonschema.Schema{
+					"owner":      {Type: "string", MinLength: new(1), Description: "Repository owner (username or organization)"},
+					"repo":       {Type: "string", MinLength: new(1), Description: "Repository name"},
+					"pullNumber": {Type: "integer", Minimum: new(1.0), Description: "The pull request number"},
+				},
+				Required: []string{"owner", "repo", "pullNumber"},
+			},
+		},
+		scopes.RequireAll(scopes.Repo),
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GranularPullRequestCoordinate) (*mcp.CallToolResult, *UpdatePullRequestAgentMergeEnrollmentOutput, error) {
+			if !validAgentMergeCoordinate(input) {
+				return utils.NewToolResultError("owner and repo must be nonempty and pullNumber must be a positive integer"), nil, nil
+			}
+			client, err := deps.GetClient(ctx)
+			if err != nil {
+				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
+			}
+			request, err := client.NewRequest(ctx, http.MethodGet, agentMergePath(input), nil, gogithub.WithVersion("2026-03-10"))
+			if err != nil {
+				return utils.NewToolResultErrorFromErr("failed to create Agent Merge request", err), nil, nil
+			}
+			var enrollment *PullRequestAgentMergeEnrollment
+			resp, err := client.Do(request, &enrollment)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
+			if err != nil {
+				message := "failed to get pull request Agent Merge enrollment"
+				if resp != nil && resp.StatusCode == http.StatusNotFound {
+					message += " (404 may mean disabled or absent enrollment, a missing pull request, or masked access)"
+				}
+				return ghErrors.NewGitHubAPIErrorResponse(ctx, message, resp, err), nil, nil
+			}
+			if resp == nil || resp.StatusCode != http.StatusOK || enrollment == nil || enrollment.AllowedActions == nil ||
+				enrollment.CreatedAt == "" || enrollment.UpdatedAt == "" || enrollment.User.ID < 1 {
+				return utils.NewToolResultError("unexpected or incomplete response getting Agent Merge enrollment"), nil, nil
+			}
+			output := &UpdatePullRequestAgentMergeEnrollmentOutput{Enabled: true, Enrollment: enrollment}
+			text, err := json.Marshal(output)
+			if err != nil {
+				return utils.NewToolResultErrorFromErr("failed to marshal Agent Merge enrollment", err), nil, nil
+			}
+			result := attachStaticIFCLabel(ctx, deps, utils.NewToolResultText(string(text)), ifc.PrivateTrusted())
+			return result, output, nil
+		},
+	)
+	tool.FeatureRule = pullRequestsGranularFeatureRule
+	return tool
+}
+
 // GranularUpdatePullRequestAgentMergeEnrollment creates a tool to enable, update, or disable Agent Merge.
 func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHelperFunc) inventory.ServerTool {
 	tool := NewTool[UpdatePullRequestAgentMergeEnrollmentInput, *UpdatePullRequestAgentMergeEnrollmentOutput](
@@ -77,7 +151,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 		},
 		scopes.RequireAll(scopes.Repo),
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input UpdatePullRequestAgentMergeEnrollmentInput) (*mcp.CallToolResult, *UpdatePullRequestAgentMergeEnrollmentOutput, error) {
-			if strings.TrimSpace(input.Owner) == "" || strings.TrimSpace(input.Repo) == "" || input.PullNumber < 1 {
+			if !validAgentMergeCoordinate(input.GranularPullRequestCoordinate) {
 				return utils.NewToolResultError("owner and repo must be nonempty and pullNumber must be a positive integer"), nil, nil
 			}
 			if input.AllowedActions == nil {
@@ -105,8 +179,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 			if !output.Enabled {
 				method, body = http.MethodDelete, nil
 			}
-			path := fmt.Sprintf("agents/repos/%s/%s/pulls/%d/agent-merge", url.PathEscape(input.Owner), url.PathEscape(input.Repo), input.PullNumber)
-			request, err := client.NewRequest(ctx, method, path, body, gogithub.WithVersion("2026-03-10"))
+			request, err := client.NewRequest(ctx, method, agentMergePath(input.GranularPullRequestCoordinate), body, gogithub.WithVersion("2026-03-10"))
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to create Agent Merge request", err), nil, nil
 			}

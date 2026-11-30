@@ -431,6 +431,12 @@ as output formatting) won't appear here.
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
 
+- **get_pull_request_agent_merge_enrollment** - Get Pull Request Agent Merge Enrollment
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (username or organization) (string, required)
+  - `pullNumber`: The pull request number (integer, required)
+  - `repo`: Repository name (string, required)
+
 - **hide_pull_request_review** - Hide Pull Request Review
   - **OAuth Challenge Scopes**: `repo`
   - `classifier`: The reason for hiding the comment (string, required)

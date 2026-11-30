@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,6 +16,88 @@ import (
 )
 
 const agentMergeEnrollmentResponse = `{"allowed_actions":["fix_ci"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`
+
+func TestGetPullRequestAgentMergeEnrollment(t *testing.T) {
+	for _, protocol := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
+		for _, tc := range []struct {
+			name, response string
+			status         int
+			isError        bool
+		}{
+			{"enabled", agentMergeEnrollmentResponse, http.StatusOK, false},
+			{"future action", `{"allowed_actions":["respond_to_copilot_code_reviews"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`, http.StatusOK, false},
+			{"not found", `{"message":"Not Found"}`, http.StatusNotFound, true},
+			{"forbidden", `{"message":"Forbidden"}`, http.StatusForbidden, true},
+			{"unavailable", `{"message":"Unavailable"}`, http.StatusServiceUnavailable, true},
+			{"unexpected status", "", http.StatusNoContent, true},
+			{"incomplete", `{}`, http.StatusOK, true},
+			{"malformed", `{`, http.StatusOK, true},
+		} {
+			t.Run(protocol+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				deps := &BaseDeps{
+					Client: mustNewGHClient(t, MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+						calls++
+						assert.Equal(t, "GET /agents/repos/octo/widgets/pulls/42/agent-merge", r.Method+" "+r.URL.Path)
+						assert.Equal(t, "2026-03-10", r.Header.Get("X-GitHub-Api-Version"))
+						w.WriteHeader(tc.status)
+						_, _ = fmt.Fprint(w, tc.response)
+					})),
+					featureChecker: featureCheckerFor(FeatureFlagIFCLabels),
+				}
+				server := mcp.NewServer(&mcp.Implementation{Name: "agent-merge-read-test", Version: "1"}, nil)
+				server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+				tool := GranularGetPullRequestAgentMergeEnrollment(translations.NullTranslationHelper)
+				tool.RegisterFunc(server, deps)
+				session := connectCommentVisibilityClient(t, server, protocol)
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: tool.Tool.Name, Arguments: json.RawMessage(`{"owner":"octo","repo":"widgets","pullNumber":42}`),
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 1, calls)
+				require.Equal(t, tc.isError, result.IsError, "%+v", result.Content)
+				if tc.isError {
+					if tc.status == http.StatusNotFound {
+						assert.Contains(t, getTextResult(t, result).Text, "404 may mean")
+					}
+					return
+				}
+				expected := `{"enabled":true,"enrollment":` + tc.response + `}`
+				assert.JSONEq(t, expected, getTextResult(t, result).Text)
+				if protocol == inventory.ProtocolVersionMultiRoundTrip {
+					assert.JSONEq(t, expected, mustMarshalJSON(t, result.StructuredContent))
+				}
+				assert.JSONEq(t, mustMarshalJSON(t, ifc.PrivateTrusted()), mustMarshalJSON(t, result.Meta["ifc"]))
+			})
+		}
+	}
+}
+
+func TestGetPullRequestAgentMergeEnrollmentValidation(t *testing.T) {
+	tool := GranularGetPullRequestAgentMergeEnrollment(translations.NullTranslationHelper)
+	calls := 0
+	deps := BaseDeps{Client: mustNewGHClient(t, MockHTTPClientWithHandler(func(http.ResponseWriter, *http.Request) {
+		calls++
+	}))}
+	for _, args := range []string{
+		`{"owner":" ","repo":"widgets","pullNumber":42}`,
+		`{"owner":"octo","repo":"","pullNumber":42}`,
+		`{"owner":"octo","repo":"widgets","pullNumber":0}`,
+		`{"owner":"octo","repo":"widgets","pullNumber":1.5}`,
+	} {
+		t.Run(args, func(t *testing.T) {
+			var input map[string]any
+			require.NoError(t, json.Unmarshal([]byte(args), &input))
+			request := createMCPRequest(input)
+			result, err := tool.Handler(deps)(ContextWithDeps(t.Context(), deps), &request)
+			if err == nil {
+				require.NotNil(t, result)
+				assert.True(t, result.IsError)
+			}
+		})
+	}
+	assert.Zero(t, calls)
+}
 
 func TestUpdatePullRequestAgentMergeEnrollment(t *testing.T) {
 	for _, protocol := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
@@ -123,11 +206,12 @@ func TestUpdatePullRequestAgentMergeEnrollmentFeatureGate(t *testing.T) {
 			}
 			inv, err := NewInventory(translations.NullTranslationHelper).WithFeatureChecker(checker).Build()
 			require.NoError(t, err)
-			found := false
+			found := map[string]bool{}
 			for _, tool := range inv.AvailableTools(t.Context()) {
-				found = found || tool.Tool.Name == "update_pull_request_agent_merge_enrollment"
+				found[tool.Tool.Name] = true
 			}
-			assert.Equal(t, enabled, found)
+			assert.Equal(t, enabled, found["get_pull_request_agent_merge_enrollment"])
+			assert.Equal(t, enabled, found["update_pull_request_agent_merge_enrollment"])
 		})
 	}
 }
