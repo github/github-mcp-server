@@ -64,6 +64,7 @@ func TestGranularToolSnaps(t *testing.T) {
 		GranularUnhidePullRequestReviewComment,
 		GranularHidePullRequestReview,
 		GranularUnhidePullRequestReview,
+		GranularUpdatePullRequestAgentMergeEnrollment,
 	}
 
 	for _, constructor := range toolConstructors {
@@ -133,6 +134,7 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 			"update_pull_request_body",
 			"update_pull_request_state",
 			"update_pull_request_draft_state",
+			"update_pull_request_agent_merge_enrollment",
 			"request_pull_request_reviewers",
 			"create_pull_request_review",
 			"submit_pending_pull_request_review",

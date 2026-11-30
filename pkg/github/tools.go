@@ -408,6 +408,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t),
 		GranularUpdatePullRequestDraftState(t),
+		GranularUpdatePullRequestAgentMergeEnrollment(t),
 		GranularRequestPullRequestReviewers(t),
 		GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t),

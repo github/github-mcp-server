@@ -1,0 +1,49 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": false,
+    "title": "Update Pull Request Agent Merge Enrollment"
+  },
+  "description": "Enable or update Agent Merge for a pull request by specifying allowedActions, or disable it with an empty array. Nonempty allowedActions replaces the permitted actions and authorizes Copilot to act asynchronously, not to merge immediately. Enabling requires a paid Copilot subscription, repository write access, Allow automations enabled, and a pull request that is not from a fork or part of a stack. Only the user who most recently enabled Agent Merge may update its allowed actions. Disabling requires repository write access but not enrollment eligibility.",
+  "inputSchema": {
+    "properties": {
+      "allowedActions": {
+        "description": "Actions Copilot may perform: fix_ci and/or resolve_merge_conflicts. Replaces the existing action selection. An empty array disables Agent Merge.",
+        "items": {
+          "enum": [
+            "fix_ci",
+            "resolve_merge_conflicts"
+          ],
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "owner": {
+        "description": "Repository owner (username or organization)",
+        "minLength": 1,
+        "type": "string"
+      },
+      "pullNumber": {
+        "description": "The pull request number",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Repository name",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "pullNumber",
+      "allowedActions"
+    ],
+    "type": "object"
+  },
+  "name": "update_pull_request_agent_merge_enrollment"
+}
