@@ -32,24 +32,38 @@ jobs:
   check:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     outputs:
-      result: ${{ steps.check.outputs.result }}
+      result: ${{ steps.check.outputs.verdict }}
       failed_sections: ${{ steps.check.outputs.failed_sections }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for prior triage
+        id: prior
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          already_triaged=$(bash .github/scripts/pr-already-triaged.sh "$PR_NUMBER")
+          echo "already_triaged=$already_triaged" >> "$GITHUB_OUTPUT"
       - name: Check the pull request against the template
         id: check
+        if: steps.prior.outputs.already_triaged == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const prNumber = Number(context.payload.inputs.pr_number);
             const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: prNumber });
             if (pr.state !== 'open' || pr.draft) {
-              core.setOutput('result', 'skip');
+              core.setOutput('verdict', 'skip');
               return;
             }
             if (pr.changed_files === 0) {
-              core.setOutput('result', 'invalid');
+              core.setOutput('verdict', 'invalid');
               return;
             }
 
@@ -122,7 +136,7 @@ jobs:
             if (!lint || !(checked(lint) || hasText(lint))) failed.push('Lint & tests');
             requireBox('Docs');
 
-            core.setOutput('result', failed.length > 0 ? 'missing_details' : 'pass');
+            core.setOutput('verdict', failed.length > 0 ? 'missing_details' : 'pass');
             core.setOutput('failed_sections', failed.join(', '));
 
 tools:
@@ -135,9 +149,6 @@ tools:
 max-ai-credits: 100
 
 safe-outputs:
-  # Previews outputs in the run summary without writing anything. Remove this
-  # line once the previews look right.
-  staged: true
   # Keep run diagnostics in the Actions logs instead of public tracking issues.
   report-failure-as-issue: false
   report-missing-tool:

@@ -7,6 +7,7 @@ on:
 
 permissions:
   actions: write
+  contents: read
   pull-requests: read
 
 concurrency:
@@ -21,6 +22,9 @@ jobs:
       MAX_RUNS_PER_DAY: 20
       MAX_ATTEMPTS_PER_PR: 2
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Start triage for pull requests from external contributors
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +91,11 @@ jobs:
             if [ "$budget" -le 0 ]; then
               echo "Reached the limit of ${MAX_RUNS_PER_DAY} triage runs per day."
               break
+            fi
+            already_triaged=$(bash .github/scripts/pr-already-triaged.sh "$number")
+            if [ "$already_triaged" = true ]; then
+              echo "Skipping already triaged #${number}"
+              continue
             fi
             gh workflow run pr-triage.lock.yml -f pr_number="$number"
             echo "Started triage for #${number}"
