@@ -80,6 +80,26 @@
               "array"
             ]
           },
+          "auto_merge": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled_by": {
+                    "type": "string"
+                  },
+                  "merge_method": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            ],
+            "description": "Auto-merge settings, or null when auto-merge is not enabled."
+          },
           "base": {
             "additionalProperties": false,
             "properties": {
@@ -342,7 +362,8 @@
           "state",
           "draft",
           "merged",
-          "html_url"
+          "html_url",
+          "auto_merge"
         ],
         "type": "object"
       },
