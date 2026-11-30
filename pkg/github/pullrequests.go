@@ -1668,9 +1668,8 @@ func ListPullRequests(t translations.TranslationHelperFunc) inventory.ServerTool
 	)
 }
 
-// MergePullRequest creates a tool to merge a pull request.
-func MergePullRequest(t translations.TranslationHelperFunc) inventory.ServerTool {
-	schema := &jsonschema.Schema{
+func mergePullRequestInputSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
 		Type: "object",
 		Properties: map[string]*jsonschema.Schema{
 			"owner": {
@@ -1705,7 +1704,10 @@ func MergePullRequest(t translations.TranslationHelperFunc) inventory.ServerTool
 		},
 		Required: []string{"owner", "repo", "pullNumber"},
 	}
+}
 
+// MergePullRequest creates a tool to merge a pull request.
+func MergePullRequest(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return NewTool[MergePullRequestInput, *PullRequestMergeOutput](
 		ToolsetMetadataPullRequests,
 		mcp.Tool{
@@ -1717,7 +1719,7 @@ func MergePullRequest(t translations.TranslationHelperFunc) inventory.ServerTool
 				Title:        t("TOOL_MERGE_PULL_REQUEST_USER_TITLE", "Merge pull request"),
 				ReadOnlyHint: false,
 			},
-			InputSchema: schema,
+			InputSchema: mergePullRequestInputSchema(),
 		},
 		scopes.RequireAll(scopes.Repo),
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input MergePullRequestInput) (*mcp.CallToolResult, *PullRequestMergeOutput, error) {

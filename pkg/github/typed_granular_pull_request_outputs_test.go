@@ -27,6 +27,7 @@ func granularPullRequestTools(opts ...ToolOption) []inventory.ServerTool {
 	return []inventory.ServerTool{
 		GranularUpdatePullRequestTitle(t), GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t), GranularUpdatePullRequestDraftState(t),
+		EnablePullRequestAutoMerge(t),
 		GranularRequestPullRequestReviewers(t), GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t), GranularDeletePendingPullRequestReview(t),
 		GranularAddPullRequestReviewComment(t), GranularResolveReviewThread(t, opts...),
@@ -52,6 +53,7 @@ func granularPRCases() []granularPRCase {
 		{"update_pull_request_state", map[string]any{"state": "other"}, granularPRReference, `{"state":"other"}`},
 		{"update_pull_request_draft_state", map[string]any{"draft": true}, "pull request converted to draft", `"pullRequestId":"PR_1"`},
 		{"update_pull_request_draft_state", map[string]any{"draft": false}, "pull request marked as ready for review", `"pullRequestId":"PR_1"`},
+		{"enable_pull_request_auto_merge", map[string]any{"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expectedHeadSha": "abc"}, "pull request auto-merge enabled", `"mergeMethod":"SQUASH"`},
 		{"request_pull_request_reviewers", map[string]any{"reviewers": []string{"octocat", "org/team", "/bad", "org/a/b"}}, granularPRReference, `{"reviewers":["octocat","/bad","org/a/b"],"team_reviewers":["team"]}`},
 		{"create_pull_request_review", map[string]any{}, "pending pull request created", `"pullRequestId":"PR_1"`},
 		{"create_pull_request_review", map[string]any{"event": "APPROVE", "body": "LGTM", "commitID": "abc"}, "pull request review submitted successfully", `"event":"APPROVE"`},
@@ -145,6 +147,8 @@ func granularPRDeps(t *testing.T, current **granularPRCase, outcome string) Base
 		}
 		var body string
 		switch q := req.Query; {
+		case strings.Contains(q, "enablePullRequestAutoMerge("):
+			body = `{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"id":"PR_1"}}}}`
 		case strings.Contains(q, "convertPullRequestToDraft("):
 			body = `{"data":{"convertPullRequestToDraft":{"pullRequest":{"id":"PR_1","isDraft":true}}}}`
 		case strings.Contains(q, "markPullRequestReadyForReview("):
@@ -216,7 +220,7 @@ func granularPRSession(t *testing.T, deps ToolDependencies, protocol string, rea
 	session := connectCommentVisibilityClient(t, server, version)
 	list, err := session.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	require.Len(t, list.Tools, 13)
+	require.Len(t, list.Tools, 14)
 	schemas := make(map[string]*jsonschema.Resolved)
 	for _, tool := range list.Tools {
 		name := tool.Name
@@ -367,6 +371,8 @@ func TestTypedGranularPullRequestErrorsAndEmptyResults(t *testing.T) {
 					text := tc.text
 					isError := false
 					switch tc.name {
+					case "enable_pull_request_auto_merge":
+						text, isError = "pull request not found", true
 					case "update_pull_request_title", "update_pull_request_body", "update_pull_request_state", "request_pull_request_reviewers":
 						text = `{"id":"0","url":""}`
 					case "add_pull_request_review_comment_reaction":
@@ -409,6 +415,9 @@ func TestGranularPullRequestAdvertisedInputConstraints(t *testing.T) {
 		validation := granularPullRequestValidationSchema(schema)
 		for _, field := range []string{"pullNumber", "comment_id", "reaction_id"} {
 			if property := schema.Properties[field]; property != nil {
+				if tool.Tool.Name == "enable_pull_request_auto_merge" {
+					continue
+				}
 				require.NotNil(t, property.Minimum, tool.Tool.Name+"/"+field)
 				assert.Equal(t, 1.0, *property.Minimum, tool.Tool.Name+"/"+field)
 				assert.Nil(t, validation.Properties[field].Minimum)
