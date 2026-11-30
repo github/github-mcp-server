@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Enable pull request auto-merge"
   },
-  "description": "Enable auto-merge for a pull request when GitHub's merge requirements are met. If merge_method is omitted, GitHub defaults to merge.",
+  "description": "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. If merge_method is omitted, GitHub defaults to merge.",
   "icons": [
     {
       "mimeType": "image/png",

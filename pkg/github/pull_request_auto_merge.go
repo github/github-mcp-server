@@ -20,7 +20,7 @@ func EnablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.
 		ToolsetMetadataPullRequests,
 		mcp.Tool{
 			Name:         "enable_pull_request_auto_merge",
-			Description:  t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Enable auto-merge for a pull request when GitHub's merge requirements are met. If merge_method is omitted, GitHub defaults to merge."),
+			Description:  t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. If merge_method is omitted, GitHub defaults to merge."),
 			InputSchema:  mergePullRequestInputSchema(),
 			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
 			Annotations: &mcp.ToolAnnotations{
