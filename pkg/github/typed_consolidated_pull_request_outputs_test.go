@@ -225,7 +225,8 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 		if tc.text == "null" {
 			assert.Equal(t, "null", text)
 			// Explicit wire presence is checked by the session middleware.
-			assert.Nil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.NotNil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.JSONEq(t, "null", mustMarshalJSON(t, result.StructuredContent))
 			require.NoError(t, schema.Validate(nil))
 			continue
 		}
@@ -507,7 +508,7 @@ func TestTypedPullRequestContentParity(t *testing.T) {
 				require.NotNil(t, result.Meta["ifc"])
 				if protocol == inventory.ProtocolVersionMultiRoundTrip {
 					assert.JSONEq(t, mustMarshalJSON(t, result.StructuredContent), text)
-					require.NoError(t, schemas["pull_request_read"].Validate(result.StructuredContent))
+					require.NoError(t, schemas["pull_request_read"].Validate(mustJSONValue(t, result.StructuredContent)))
 				} else {
 					assert.Nil(t, result.StructuredContent)
 					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"}}`, text)
