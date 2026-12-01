@@ -46,6 +46,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # When overriding the safe-output token, set this repository variable to its comment author's login.
+          PR_TRIAGE_WRITER_LOGIN: ${{ vars.PR_TRIAGE_WRITER_LOGIN || (secrets.GH_AW_GITHUB_TOKEN == '' && 'github-actions[bot]') || '' }}
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           already_triaged=$(bash .github/scripts/pr-already-triaged.sh "$PR_NUMBER")
