@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1582,10 +1583,12 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			// Get the source branch SHA
 			var ref *github.Reference
+			var repository *github.Repository
 
 			if fromBranch == "" {
 				// Get default branch if from_branch not specified
-				repository, resp, err := client.Repositories.Get(ctx, owner, repo)
+				var resp *github.Response
+				repository, resp, err = client.Repositories.Get(ctx, owner, repo)
 				if err != nil {
 					return ghErrors.NewGitHubAPIErrorResponse(ctx,
 						"failed to get repository",
@@ -1618,7 +1621,7 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			createdRef, resp, err := client.Git.CreateRef(ctx, owner, repo, newRef)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
-					"failed to create branch",
+					repoWriteAccessErrMsg(ctx, client, repository, "failed to create branch", owner, repo, resp, err),
 					resp,
 					err,
 				), nil, nil
@@ -1633,6 +1636,47 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			return utils.NewToolResultText(string(r)), repositoryReferenceOutput(createdRef), nil
 		},
 	)
+}
+
+// repoWriteAccessErrMsg disambiguates bare 404/403 responses from write
+// endpoints when the caller can read the repository but lacks write access
+// (permissions.push is false). Rate limit errors are returned verbatim.
+func repoWriteAccessErrMsg(
+	ctx context.Context,
+	client *github.Client,
+	repoObj *github.Repository,
+	base, owner, repo string,
+	resp *github.Response,
+	err error,
+) string {
+	if resp == nil || (resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden) {
+		return base
+	}
+
+	var rateLimitErr *github.RateLimitError
+	var abuseErr *github.AbuseRateLimitError
+	if errors.As(err, &rateLimitErr) || errors.As(err, &abuseErr) {
+		return base
+	}
+
+	if repoObj == nil || repoObj.GetPermissions() == nil {
+		fetched, repoResp, repoErr := client.Repositories.Get(ctx, owner, repo)
+		if repoResp != nil && repoResp.Body != nil {
+			_ = repoResp.Body.Close()
+		}
+		if repoErr != nil {
+			return base
+		}
+		repoObj = fetched
+	}
+
+	if perms := repoObj.GetPermissions(); perms != nil && !perms.GetPush() {
+		return fmt.Sprintf(
+			"%s (you have read access to %s/%s, but your credentials lack write access)",
+			base, owner, repo,
+		)
+	}
+	return base
 }
 
 // PushFiles creates a tool to push multiple files in a single commit to a GitHub repository.

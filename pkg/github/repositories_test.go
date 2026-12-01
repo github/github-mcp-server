@@ -1533,6 +1533,97 @@ func Test_CreateBranch(t *testing.T) {
 			expectedErrMsg: "ref name does not match the required pattern 'feature/*'",
 			unexpectedErrs: []string{"422", "https://docs.github.com"},
 		},
+		{
+			name: "404 on create branch without push permission hints at read-only access",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposGitRefByOwnerByRepoByRef:           mockResponse(t, http.StatusOK, mockSourceRef),
+				"GET /repos/owner/repo/git/ref/heads/main": mockResponse(t, http.StatusOK, mockSourceRef),
+				PostReposGitRefsByOwnerByRepo:              mockResponse(t, http.StatusNotFound, map[string]any{"message": "Not Found"}),
+				GetReposByOwnerByRepo: mockResponse(t, http.StatusOK, &github.Repository{
+					DefaultBranch: new("main"),
+					Permissions: &github.RepositoryPermissions{
+						Pull: new(true),
+						Push: new(false),
+					},
+				}),
+			}),
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"branch":      "new-feature",
+				"from_branch": "main",
+			},
+			expectError:    true,
+			expectedErrMsg: "credentials lack write access",
+		},
+		{
+			name: "403 on create branch with default branch reuses repo permissions for write hint",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposByOwnerByRepo: mockResponse(t, http.StatusOK, &github.Repository{
+					DefaultBranch: new("main"),
+					Permissions: &github.RepositoryPermissions{
+						Pull: new(true),
+						Push: new(false),
+					},
+				}),
+				GetReposGitRefByOwnerByRepoByRef:           mockResponse(t, http.StatusOK, mockSourceRef),
+				"GET /repos/owner/repo/git/ref/heads/main": mockResponse(t, http.StatusOK, mockSourceRef),
+				PostReposGitRefsByOwnerByRepo:              mockResponse(t, http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"}),
+			}),
+			requestArgs: map[string]any{
+				"owner":  "owner",
+				"repo":   "repo",
+				"branch": "new-feature",
+			},
+			expectError:    true,
+			expectedErrMsg: "credentials lack write access",
+		},
+		{
+			name: "404 on create branch with push permission omits write-access hint",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposGitRefByOwnerByRepoByRef:           mockResponse(t, http.StatusOK, mockSourceRef),
+				"GET /repos/owner/repo/git/ref/heads/main": mockResponse(t, http.StatusOK, mockSourceRef),
+				PostReposGitRefsByOwnerByRepo:              mockResponse(t, http.StatusNotFound, map[string]any{"message": "Not Found"}),
+				GetReposByOwnerByRepo: mockResponse(t, http.StatusOK, &github.Repository{
+					DefaultBranch: new("main"),
+					Permissions: &github.RepositoryPermissions{
+						Pull: new(true),
+						Push: new(true),
+					},
+				}),
+			}),
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"branch":      "new-feature",
+				"from_branch": "main",
+			},
+			expectError:    true,
+			expectedErrMsg: "failed to create branch",
+			unexpectedErrs: []string{"credentials lack write access"},
+		},
+		{
+			name: "rate limit 403 preserves rate limit message without extra hint",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposGitRefByOwnerByRepoByRef:           mockResponse(t, http.StatusOK, mockSourceRef),
+				"GET /repos/owner/repo/git/ref/heads/main": mockResponse(t, http.StatusOK, mockSourceRef),
+				PostReposGitRefsByOwnerByRepo: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", "9999999999")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"message": "API rate limit exceeded"}`))
+				},
+			}),
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"branch":      "new-feature",
+				"from_branch": "main",
+			},
+			expectError:    true,
+			expectedErrMsg: "rate limit exceeded",
+			unexpectedErrs: []string{"credentials lack write access"},
+		},
 	}
 
 	for _, tc := range tests {
