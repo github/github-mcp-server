@@ -688,3 +688,159 @@ func Test_PackagesWrite(t *testing.T) {
 		})
 	}
 }
+
+func Test_PackagesRead_IFC(t *testing.T) {
+	toolDef := PackagesRead(translations.NullTranslationHelper)
+
+	publicPackage := &github.Package{ID: new(int64(1)), Name: new("public-lib"), PackageType: new("npm"), Visibility: new("public")}
+	privatePackage := &github.Package{ID: new(int64(2)), Name: new("private-lib"), PackageType: new("npm"), Visibility: new("private")}
+	internalPackage := &github.Package{ID: new(int64(3)), Name: new("internal-lib"), PackageType: new("npm"), Visibility: new("internal")}
+	publicPackageInPrivateRepo := &github.Package{ID: new(int64(4)), Name: new("public-lib"), PackageType: new("npm"), Visibility: new("public"),
+		Repository: &github.Repository{FullName: new("github/secret-infra"), Private: new(true)}}
+	version := &github.PackageVersion{ID: new(int64(101)), Name: new("1.0.0")}
+	packageLookupNotExpected := func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unexpected package visibility lookup")
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+
+	tests := []struct {
+		name                    string
+		handlers                map[string]http.HandlerFunc
+		args                    map[string]any
+		ifcEnabled              bool
+		expectedConfidentiality string
+	}{
+		{
+			name: "list of public packages is public",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages": mockResponse(t, http.StatusOK, []*github.Package{publicPackage}),
+			},
+			args:                    map[string]any{"method": "list_org_packages", "org": "github", "package_type": "npm"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "public",
+		},
+		{
+			name: "list with a private package is private",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages": mockResponse(t, http.StatusOK, []*github.Package{publicPackage, privatePackage}),
+			},
+			args:                    map[string]any{"method": "list_org_packages", "org": "github", "package_type": "npm"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "private",
+		},
+		{
+			name: "internal package is private",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}": mockResponse(t, http.StatusOK, internalPackage),
+			},
+			args:                    map[string]any{"method": "get_org_package", "org": "github", "package_type": "npm", "package_name": "internal-lib"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "private",
+		},
+		{
+			name: "version of a public package uses the package visibility",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}/versions/{package_version_id}": mockResponse(t, http.StatusOK, version),
+				"GET /orgs/{org}/packages/{package_type}/{package_name}":                               mockResponse(t, http.StatusOK, publicPackage),
+			},
+			args:                    map[string]any{"method": "get_org_package_version", "org": "github", "package_type": "npm", "package_name": "public-lib", "package_version_id": float64(101)},
+			ifcEnabled:              true,
+			expectedConfidentiality: "public",
+		},
+		{
+			name: "versions of a private package use the package visibility",
+			handlers: map[string]http.HandlerFunc{
+				"GET /user/packages/{package_type}/{package_name}/versions": mockResponse(t, http.StatusOK, []*github.PackageVersion{version}),
+				"GET /user/packages/{package_type}/{package_name}":          mockResponse(t, http.StatusOK, privatePackage),
+			},
+			args:                    map[string]any{"method": "list_user_package_versions", "package_type": "npm", "package_name": "private-lib"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "private",
+		},
+		{
+			name: "version label is omitted when the package lookup fails",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}/versions/{package_version_id}": mockResponse(t, http.StatusOK, version),
+				"GET /orgs/{org}/packages/{package_type}/{package_name}":                               mockResponse(t, http.StatusNotFound, `{"message": "Not Found"}`),
+			},
+			args:       map[string]any{"method": "get_org_package_version", "org": "github", "package_type": "npm", "package_name": "public-lib", "package_version_id": float64(101)},
+			ifcEnabled: true,
+		},
+		{
+			name: "no label when IFC is disabled",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}": mockResponse(t, http.StatusOK, privatePackage),
+			},
+			args: map[string]any{"method": "get_org_package", "org": "github", "package_type": "npm", "package_name": "private-lib"},
+		},
+		{
+			name: "public package linked to a private repository is private",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages": mockResponse(t, http.StatusOK, []*github.Package{publicPackageInPrivateRepo}),
+			},
+			args:                    map[string]any{"method": "list_org_packages", "org": "github", "package_type": "npm"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "private",
+		},
+		{
+			name: "org version list uses the package visibility",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}/versions": mockResponse(t, http.StatusOK, []*github.PackageVersion{version}),
+				"GET /orgs/{org}/packages/{package_type}/{package_name}":          mockResponse(t, http.StatusOK, publicPackage),
+			},
+			args:                    map[string]any{"method": "list_org_package_versions", "org": "github", "package_type": "npm", "package_name": "public-lib"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "public",
+		},
+		{
+			name: "other user's version list looks up that user's package",
+			handlers: map[string]http.HandlerFunc{
+				"GET /users/{username}/packages/{package_type}/{package_name}/versions": mockResponse(t, http.StatusOK, []*github.PackageVersion{version}),
+				"GET /users/{username}/packages/{package_type}/{package_name}":          mockResponse(t, http.StatusOK, publicPackage),
+			},
+			args:                    map[string]any{"method": "list_user_package_versions", "username": "octocat", "package_type": "npm", "package_name": "public-lib"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "public",
+		},
+		{
+			name: "deleted versions are private without a package lookup",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}/versions": mockResponse(t, http.StatusOK, []*github.PackageVersion{version}),
+				"GET /orgs/{org}/packages/{package_type}/{package_name}":          packageLookupNotExpected,
+			},
+			args:                    map[string]any{"method": "list_org_package_versions", "org": "github", "package_type": "npm", "package_name": "public-lib", "state": "deleted"},
+			ifcEnabled:              true,
+			expectedConfidentiality: "private",
+		},
+		{
+			name: "version calls skip the package lookup when IFC is disabled",
+			handlers: map[string]http.HandlerFunc{
+				"GET /orgs/{org}/packages/{package_type}/{package_name}/versions/{package_version_id}": mockResponse(t, http.StatusOK, version),
+				"GET /orgs/{org}/packages/{package_type}/{package_name}":                               packageLookupNotExpected,
+			},
+			args: map[string]any{"method": "get_org_package_version", "org": "github", "package_type": "npm", "package_name": "public-lib", "package_version_id": float64(101)},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := BaseDeps{Client: mustNewGHClient(t, MockHTTPClientWithHandlers(tc.handlers))}
+			if tc.ifcEnabled {
+				deps.featureChecker = featureCheckerFor(FeatureFlagIFCLabels)
+			}
+			request := createMCPRequest(tc.args)
+
+			result, err := toolDef.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError, getTextResult(t, result).Text)
+
+			if tc.expectedConfidentiality == "" {
+				assert.Nil(t, result.Meta["ifc"])
+				return
+			}
+			ifcMap := unmarshalIFC(t, result.Meta["ifc"])
+			assert.Equal(t, "untrusted", ifcMap["integrity"])
+			assert.Equal(t, tc.expectedConfidentiality, ifcMap["confidentiality"])
+		})
+	}
+}

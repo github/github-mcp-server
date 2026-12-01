@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
@@ -202,21 +203,21 @@ Download statistics are not available through the GitHub REST API.`,
 
 			switch method {
 			case packagesMethodListOrgPackages:
-				return listPackages(ctx, client, args, method, true)
+				return listPackages(ctx, deps, client, args, method, true)
 			case packagesMethodListUserPackages:
-				return listPackages(ctx, client, args, method, false)
+				return listPackages(ctx, deps, client, args, method, false)
 			case packagesMethodGetOrgPackage:
-				return getPackage(ctx, client, args, method, true)
+				return getPackage(ctx, deps, client, args, method, true)
 			case packagesMethodGetUserPackage:
-				return getPackage(ctx, client, args, method, false)
+				return getPackage(ctx, deps, client, args, method, false)
 			case packagesMethodListOrgPackageVersions:
-				return listPackageVersions(ctx, client, args, method, true)
+				return listPackageVersions(ctx, deps, client, args, method, true)
 			case packagesMethodListUserVersions:
-				return listPackageVersions(ctx, client, args, method, false)
+				return listPackageVersions(ctx, deps, client, args, method, false)
 			case packagesMethodGetOrgPackageVersion:
-				return getPackageVersion(ctx, client, args, method, true)
+				return getPackageVersion(ctx, deps, client, args, method, true)
 			case packagesMethodGetUserPackageVersion:
-				return getPackageVersion(ctx, client, args, method, false)
+				return getPackageVersion(ctx, deps, client, args, method, false)
 			default:
 				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
 			}
@@ -224,7 +225,7 @@ Download statistics are not available through the GitHub REST API.`,
 	)
 }
 
-func listPackages(ctx context.Context, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
+func listPackages(ctx context.Context, deps ToolDependencies, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
 	owner, err := requirePackageOwner(args, isOrg)
 	if err != nil {
 		return utils.NewToolResultError(err.Error()), nil, nil
@@ -269,10 +270,15 @@ func listPackages(ctx context.Context, client *github.Client, args map[string]an
 	}
 
 	out := convertToPackageOutputs(packages)
-	return MarshalledTextResult(out), &PackagesReadOutput{Method: method, Packages: &out}, nil
+	visibilities := make([]bool, 0, len(packages))
+	for _, pkg := range packages {
+		visibilities = append(visibilities, packageIsPrivate(pkg))
+	}
+	result := attachJoinedIFCLabel(ctx, deps, MarshalledTextResult(out), visibilities, ifc.LabelPackageList)
+	return result, &PackagesReadOutput{Method: method, Packages: &out}, nil
 }
 
-func getPackage(ctx context.Context, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
+func getPackage(ctx context.Context, deps ToolDependencies, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
 	c, err := requirePackage(args, isOrg, false)
 	if err != nil {
 		return utils.NewToolResultError(err.Error()), nil, nil
@@ -297,10 +303,11 @@ func getPackage(ctx context.Context, client *github.Client, args map[string]any,
 	}
 
 	out := convertToPackageOutput(pkg)
-	return MarshalledTextResult(out), &PackagesReadOutput{Method: method, Package: &out}, nil
+	result := attachStaticIFCLabel(ctx, deps, MarshalledTextResult(out), ifc.LabelPackage(packageIsPrivate(pkg)))
+	return result, &PackagesReadOutput{Method: method, Package: &out}, nil
 }
 
-func listPackageVersions(ctx context.Context, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
+func listPackageVersions(ctx context.Context, deps ToolDependencies, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
 	c, err := requirePackage(args, isOrg, false)
 	if err != nil {
 		return utils.NewToolResultError(err.Error()), nil, nil
@@ -339,10 +346,17 @@ func listPackageVersions(ctx context.Context, client *github.Client, args map[st
 	}
 
 	out := convertToPackageVersionOutputs(versions)
-	return MarshalledTextResult(out), &PackagesReadOutput{Method: method, Versions: &out}, nil
+	result := MarshalledTextResult(out)
+	if state == "deleted" {
+		// Deleted versions are visible only to package admins, even on public packages.
+		result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelPackage(true))
+	} else {
+		result = attachPackageVisibilityIFCLabel(ctx, deps, client, c, isOrg, result)
+	}
+	return result, &PackagesReadOutput{Method: method, Versions: &out}, nil
 }
 
-func getPackageVersion(ctx context.Context, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
+func getPackageVersion(ctx context.Context, deps ToolDependencies, client *github.Client, args map[string]any, method string, isOrg bool) (*mcp.CallToolResult, *PackagesReadOutput, error) {
 	c, err := requirePackage(args, isOrg, true)
 	if err != nil {
 		return utils.NewToolResultError(err.Error()), nil, nil
@@ -367,7 +381,39 @@ func getPackageVersion(ctx context.Context, client *github.Client, args map[stri
 	}
 
 	out := convertToPackageVersionOutput(version)
-	return MarshalledTextResult(out), &PackagesReadOutput{Method: method, Version: &out}, nil
+	result := attachPackageVisibilityIFCLabel(ctx, deps, client, c, isOrg, MarshalledTextResult(out))
+	return result, &PackagesReadOutput{Method: method, Version: &out}, nil
+}
+
+// packageIsPrivate also counts a private linked repository, since results
+// include the repository's name.
+func packageIsPrivate(pkg *github.Package) bool {
+	return pkg.GetVisibility() != "public" || pkg.GetRepository().GetPrivate()
+}
+
+// attachPackageVisibilityIFCLabel labels package version results, which do not
+// carry visibility, by looking up the parent package. As with
+// attachRepoVisibilityIFCLabel, the label is omitted if the lookup fails.
+func attachPackageVisibilityIFCLabel(ctx context.Context, deps ToolDependencies, client *github.Client, c packageCoordinates, isOrg bool, r *mcp.CallToolResult) *mcp.CallToolResult {
+	if !shouldAttachIFCLabel(ctx, deps, r) {
+		return r
+	}
+	var pkg *github.Package
+	var resp *github.Response
+	var err error
+	if isOrg {
+		pkg, resp, err = client.Organizations.GetPackage(ctx, c.owner, c.packageType, c.packageName)
+	} else {
+		pkg, resp, err = client.Users.GetPackage(ctx, c.owner, c.packageType, c.packageName)
+	}
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err != nil {
+		return r
+	}
+	setIFCLabel(r, ifc.LabelPackage(packageIsPrivate(pkg)))
+	return r
 }
 
 // listOtherUserPackageVersions lists versions of a package owned by another
