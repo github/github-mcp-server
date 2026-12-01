@@ -179,9 +179,17 @@ func TestTypedAccountRepositorySearchOutputs(t *testing.T) {
 				}
 				for _, args := range []map[string]any{
 					{}, {"page": 0, "perPage": 0}, {"page": "0", "perPage": "0"},
-					{"page": "0e0", "perPage": "-0"}, {"fields": []string{"id"}},
+					{"page": "0e0", "perPage": "-0"},
 				} {
 					check(args, fixture.text)
+				}
+				switch tool.Tool.Name {
+				case "search_repositories":
+					check(map[string]any{"fields": []string{"id"}}, `{"incomplete_results":false,"items":[{"id":7}],"total_count":1}`)
+				case "search_commits":
+					check(map[string]any{"fields": []string{"sha"}}, `{"incomplete_results":false,"items":[{"sha":"abc"},{"sha":"def"}],"total_count":2}`)
+				default:
+					check(map[string]any{"fields": []string{"id"}}, fixture.text)
 				}
 				page, perPage, order = "2", "7", "asc"
 				switch tool.Tool.Name {
@@ -333,5 +341,5 @@ func TestSearchOutputsHaveNoUntypedFields(t *testing.T) {
 	}
 	check(reflect.TypeFor[SearchRepositoriesOutput]())
 	check(reflect.TypeFor[MinimalSearchUsersResult]())
-	check(reflect.TypeFor[MinimalSearchCommitsResult]())
+	check(reflect.TypeFor[SearchCommitsOutput]())
 }
