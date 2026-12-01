@@ -356,7 +356,7 @@ func repositoryContentOutput(result *mcp.CallToolResult) (*RepositoryContentsOut
 			if block.Resource.Blob != nil {
 				blob := base64.StdEncoding.EncodeToString(block.Resource.Blob)
 				resource.Blob = &blob
-			} else if block.Resource.Text != "" {
+			} else {
 				resource.Text = &block.Resource.Text
 			}
 			out.Content = append(out.Content, RepositoryContentBlock{Resource: &RepositoryResourceBlock{Type: "resource", Resource: resource}})
