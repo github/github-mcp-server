@@ -312,6 +312,65 @@ func Test_GetIssue(t *testing.T) {
 	}
 }
 
+func Test_GetIssue_RepositoryPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		owner       string
+		repo        string
+		escapedPath string
+	}{
+		{name: "empty owner", repo: "repo"},
+		{name: "blank repo", owner: "owner", repo: " "},
+		{name: "owner slash", owner: "owner/other", repo: "repo"},
+		{name: "repo slash and query", owner: "owner", repo: "repo/issues/7?x="},
+		{name: "dot", owner: "owner", repo: "."},
+		{name: "dot dot", owner: "..", repo: "repo"},
+		{name: "backslash", owner: "owner", repo: `repo\x`},
+		{
+			name: "query and fragment are escaped", owner: "owner?query=1", repo: "repo#fragment",
+			escapedPath: "/repos/owner%3Fquery=1/repo%23fragment/issues/42",
+		},
+		{
+			name: "encoded separators stay literal", owner: "owner", repo: "repo%2Fother",
+			escapedPath: "/repos/owner/repo%252Fother/issues/42",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if tc.escapedPath != "" {
+					assert.Equal(t, http.MethodGet, r.Method)
+					assert.Equal(t, tc.escapedPath, r.URL.EscapedPath())
+					assert.Empty(t, r.URL.RawQuery)
+					assert.Empty(t, r.URL.Fragment)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"number":42,"title":"Test Issue"}`))
+			})}}
+			deps := BaseDeps{
+				RepoAccessCache: stubRepoAccessCache(nil, 15*time.Minute),
+				Flags:           stubFeatureFlags(nil),
+			}
+			result, err := GetIssue(context.Background(), mustNewGHClient(t, rest), deps, tc.owner, tc.repo, 42)
+			if tc.escapedPath == "" {
+				require.ErrorContains(t, err, "owner and repo must be nonempty repository path segments")
+				assert.Nil(t, result)
+				assert.Zero(t, requests, "invalid coordinates must not send a request")
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.False(t, result.IsError)
+			var issue MinimalIssue
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &issue))
+			assert.Equal(t, 42, issue.Number)
+			assert.Equal(t, 1, requests)
+		})
+	}
+}
+
 func Test_IssueRead_IFC_InsidersMode(t *testing.T) {
 	t.Parallel()
 

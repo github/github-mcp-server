@@ -906,13 +906,17 @@ func GetIssue(ctx context.Context, client *github.Client, deps ToolDependencies,
 }
 
 func getIssue(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int) (*mcp.CallToolResult, *IssueReadOutput, error) {
+	repoPath, err := repositoryAPIPath(owner, repo)
+	if err != nil {
+		return nil, nil, err
+	}
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
 	}
 	flags := deps.GetFlags(ctx)
 
-	req, err := client.NewRequest(ctx, http.MethodGet, fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, issueNumber), nil)
+	req, err := client.NewRequest(ctx, http.MethodGet, fmt.Sprintf("%s/issues/%d", repoPath, issueNumber), nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create issue request: %w", err)
 	}
