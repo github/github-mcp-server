@@ -137,6 +137,7 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 			"update_pull_request_draft_state",
 			"get_pull_request_agent_merge_enrollment",
 			"update_pull_request_agent_merge_enrollment",
+			"enable_pull_request_auto_merge",
 			"request_pull_request_reviewers",
 			"create_pull_request_review",
 			"submit_pending_pull_request_review",
