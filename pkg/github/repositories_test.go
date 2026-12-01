@@ -1632,6 +1632,7 @@ func Test_CreateBranch(t *testing.T) {
 					GetReposByOwnerByRepo: func(w http.ResponseWriter, r *http.Request) {
 						repoGets++
 						if repoGets > 1 {
+							t.Errorf("unexpected duplicate repository lookup (count=%d)", repoGets)
 							http.Error(w, "unexpected duplicate repository lookup", http.StatusInternalServerError)
 							return
 						}
