@@ -185,7 +185,7 @@ func pullRequestReadOutputSchema() *jsonschema.Schema {
 	// one anyOf array variant instead of ambiguous oneOf branches.
 	details := pullRequestOutputSchema[PullRequestDetailsOutput]()
 	details.Properties["auto_merge"] = &jsonschema.Schema{
-		Description: "Auto-merge settings, or null when auto-merge is not enabled.",
+		Description: "Auto-merge settings for the pull request, or null when auto-merge is not enabled.",
 		AnyOf: []*jsonschema.Schema{
 			{Type: "null"},
 			pullRequestOutputSchema[PullRequestAutoMergeOutput](),
@@ -451,6 +451,10 @@ var pullRequestArgumentSpecs = map[string]pullRequestArgumentSpec{
 	"merge": {
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"},
 		strings: []string{"commit_title", "commit_message", "merge_method", "expectedHeadSha"},
+	},
+	"auto_merge": {
+		required: []string{"owner", "repo"}, requiredInts: []string{"pull_number"},
+		strings: []string{"commit_title", "commit_message", "merge_method", "expected_head_sha"},
 	},
 	"branch": {
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"}, strings: []string{"expectedHeadSha"},

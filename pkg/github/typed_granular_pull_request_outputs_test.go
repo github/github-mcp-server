@@ -53,7 +53,7 @@ func granularPRCases() []granularPRCase {
 		{"update_pull_request_state", map[string]any{"state": "other"}, granularPRReference, `{"state":"other"}`},
 		{"update_pull_request_draft_state", map[string]any{"draft": true}, "pull request converted to draft", `"pullRequestId":"PR_1"`},
 		{"update_pull_request_draft_state", map[string]any{"draft": false}, "pull request marked as ready for review", `"pullRequestId":"PR_1"`},
-		{"enable_pull_request_auto_merge", map[string]any{"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expectedHeadSha": "abc"}, "pull request auto-merge enabled", `"mergeMethod":"SQUASH"`},
+		{"enable_pull_request_auto_merge", map[string]any{"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expected_head_sha": "abc"}, "pull request auto-merge enabled", `"mergeMethod":"SQUASH"`},
 		{"request_pull_request_reviewers", map[string]any{"reviewers": []string{"octocat", "org/team", "/bad", "org/a/b"}}, granularPRReference, `{"reviewers":["octocat","/bad","org/a/b"],"team_reviewers":["team"]}`},
 		{"create_pull_request_review", map[string]any{}, "pending pull request created", `"pullRequestId":"PR_1"`},
 		{"create_pull_request_review", map[string]any{"event": "APPROVE", "body": "LGTM", "commitID": "abc"}, "pull request review submitted successfully", `"event":"APPROVE"`},
@@ -103,6 +103,10 @@ func granularPRValidationCases() []granularPRCase {
 
 func granularPRArgs(tc granularPRCase) map[string]any {
 	args := map[string]any{"owner": "owner", "repo": "repo", "pullNumber": "1.0"}
+	if tc.name == "enable_pull_request_auto_merge" {
+		delete(args, "pullNumber")
+		args["pull_number"] = "1.0"
+	}
 	maps.Copy(args, tc.args)
 	return args
 }
@@ -415,9 +419,6 @@ func TestGranularPullRequestAdvertisedInputConstraints(t *testing.T) {
 		validation := granularPullRequestValidationSchema(schema)
 		for _, field := range []string{"pullNumber", "comment_id", "reaction_id"} {
 			if property := schema.Properties[field]; property != nil {
-				if tool.Tool.Name == "enable_pull_request_auto_merge" {
-					continue
-				}
 				require.NotNil(t, property.Minimum, tool.Tool.Name+"/"+field)
 				assert.Equal(t, 1.0, *property.Minimum, tool.Tool.Name+"/"+field)
 				assert.Nil(t, validation.Properties[field].Minimum)

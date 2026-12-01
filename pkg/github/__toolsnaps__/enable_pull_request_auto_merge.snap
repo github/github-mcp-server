@@ -2,9 +2,9 @@
   "annotations": {
     "idempotentHint": false,
     "readOnlyHint": false,
-    "title": "Enable pull request auto-merge"
+    "title": "Enable Pull Request Auto-Merge"
   },
-  "description": "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. If merge_method is omitted, GitHub defaults to merge.",
+  "description": "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. Returns an error if auto-merge is not enabled for the repository.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -27,12 +27,12 @@
         "description": "Title for merge commit",
         "type": "string"
       },
-      "expectedHeadSha": {
+      "expected_head_sha": {
         "description": "The expected SHA of the pull request's HEAD ref",
         "type": "string"
       },
       "merge_method": {
-        "description": "Merge method",
+        "description": "Merge method. Defaults to merge when omitted.",
         "enum": [
           "merge",
           "squash",
@@ -45,7 +45,7 @@
         "type": "string",
         "x-mcp-header": "owner"
       },
-      "pullNumber": {
+      "pull_number": {
         "description": "Pull request number",
         "type": "number"
       },
@@ -58,7 +58,7 @@
     "required": [
       "owner",
       "repo",
-      "pullNumber"
+      "pull_number"
     ],
     "type": "object"
   },

@@ -98,7 +98,7 @@
                 "type": "object"
               }
             ],
-            "description": "Auto-merge settings, or null when auto-merge is not enabled."
+            "description": "Auto-merge settings for the pull request, or null when auto-merge is not enabled."
           },
           "base": {
             "additionalProperties": false,

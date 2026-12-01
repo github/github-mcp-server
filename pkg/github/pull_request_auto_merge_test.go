@@ -26,40 +26,50 @@ func TestEnablePullRequestAutoMerge(t *testing.T) {
 	}{
 		{
 			name:      "defaults",
-			args:      map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			args:      map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42},
+			wantInput: `{"pullRequestId":"PR_1"}`,
+			wantCalls: 2,
+		},
+		{
+			name:      "numeric string number",
+			args:      map[string]any{"owner": "owner", "repo": "repo", "pull_number": "42"},
 			wantInput: `{"pullRequestId":"PR_1"}`,
 			wantCalls: 2,
 		},
 		{
 			name: "all options",
-			args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42,
-				"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expectedHeadSha": "abc"},
+			args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42,
+				"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expected_head_sha": "abc"},
 			wantInput: `{"pullRequestId":"PR_1","mergeMethod":"SQUASH","commitHeadline":"Title","commitBody":"Body","expectedHeadOid":"abc"}`,
 			wantCalls: 2,
 		},
 		{
-			name: "lookup failure", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			name: "lookup failure", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42},
 			queryResult: `{"errors":[{"message":"Could not resolve pull request"}]}`, wantError: "Could not resolve pull request", wantCalls: 1,
 		},
 		{
-			name: "missing pull request", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			name: "missing pull request", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42},
 			queryResult: `{"data":{"repository":{"pullRequest":null}}}`, wantError: "pull request not found", wantCalls: 1,
 		},
 		{
-			name: "mutation failure", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			name: "mutation failure", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42},
 			mergeResult: `{"errors":[{"message":"Head branch was modified"}]}`, wantError: "Head branch was modified", wantCalls: 2,
 		},
 		{
-			name: "empty mutation result", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			name: "empty mutation result", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42},
 			mergeResult: `{"data":{"enablePullRequestAutoMerge":{"pullRequest":null}}}`, wantError: "did not return a pull request", wantCalls: 2,
 		},
 		{
-			name: "invalid merge method", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42, "merge_method": "invalid"},
+			name: "invalid merge method", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 42, "merge_method": "invalid"},
 			wantError: "merge_method must be", wantCalls: 0,
 		},
 		{
-			name: "out of range number", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 2147483648},
+			name: "out of range number", args: map[string]any{"owner": "owner", "repo": "repo", "pull_number": 2147483648},
 			wantError: "positive 32-bit integer", wantCalls: 0,
+		},
+		{
+			name: "missing snake case number", args: map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42},
+			wantError: "missing required parameter: pull_number", wantCalls: 0,
 		},
 	}
 
@@ -114,8 +124,6 @@ func TestEnablePullRequestAutoMerge(t *testing.T) {
 
 func TestEnablePullRequestAutoMergeFeatureGate(t *testing.T) {
 	tool := EnablePullRequestAutoMerge(translations.NullTranslationHelper)
-	mergeTool := MergePullRequest(translations.NullTranslationHelper)
-	assert.Equal(t, mergeTool.Tool.InputSchema, tool.Tool.InputSchema)
 	flag := inventory.FeatureFlag(FeatureFlagPullRequestsGranular)
 	assert.False(t, tool.FeatureRule.Enabled(func(inventory.FeatureFlag) bool { return false }))
 	assert.True(t, tool.FeatureRule.Enabled(func(f inventory.FeatureFlag) bool { return f == flag }))

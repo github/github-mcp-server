@@ -10,28 +10,73 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/github/github-mcp-server/v2/pkg/utils"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
 )
 
+type EnablePullRequestAutoMergeInput struct {
+	Owner           string  `json:"owner"`
+	Repo            string  `json:"repo"`
+	PullNumber      int     `json:"pull_number"`
+	CommitTitle     *string `json:"commit_title,omitempty"`
+	CommitMessage   *string `json:"commit_message,omitempty"`
+	MergeMethod     *string `json:"merge_method,omitempty"`
+	ExpectedHeadSHA *string `json:"expected_head_sha,omitempty"`
+}
+
 // EnablePullRequestAutoMerge creates a tool to enable auto-merge for a pull request.
 func EnablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.ServerTool {
-	st := NewTool[MergePullRequestInput, *RepositoryMessageOutput](
+	st := NewTool[EnablePullRequestAutoMergeInput, *RepositoryMessageOutput](
 		ToolsetMetadataPullRequests,
 		mcp.Tool{
 			Name:         "enable_pull_request_auto_merge",
-			Description:  t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. If merge_method is omitted, GitHub defaults to merge."),
-			InputSchema:  mergePullRequestInputSchema(),
+			Description:  t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. Returns an error if auto-merge is not enabled for the repository."),
 			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_USER_TITLE", "Enable pull request auto-merge"),
+				Title:        t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_USER_TITLE", "Enable Pull Request Auto-Merge"),
 				ReadOnlyHint: false,
+			},
+			InputSchema: &jsonschema.Schema{
+				Type: "object",
+				Properties: map[string]*jsonschema.Schema{
+					"owner": {
+						Type:        "string",
+						Description: "Repository owner",
+					},
+					"repo": {
+						Type:        "string",
+						Description: "Repository name",
+					},
+					"pull_number": {
+						Type:        "number",
+						Description: "Pull request number",
+					},
+					"commit_title": {
+						Type:        "string",
+						Description: "Title for merge commit",
+					},
+					"commit_message": {
+						Type:        "string",
+						Description: "Extra detail for merge commit",
+					},
+					"merge_method": {
+						Type:        "string",
+						Description: "Merge method. Defaults to merge when omitted.",
+						Enum:        []any{"merge", "squash", "rebase"},
+					},
+					"expected_head_sha": {
+						Type:        "string",
+						Description: "The expected SHA of the pull request's HEAD ref",
+					},
+				},
+				Required: []string{"owner", "repo", "pull_number"},
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input MergePullRequestInput) (*mcp.CallToolResult, *RepositoryMessageOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input EnablePullRequestAutoMergeInput) (*mcp.CallToolResult, *RepositoryMessageOutput, error) {
 			if input.PullNumber < 1 || input.PullNumber > math.MaxInt32 {
-				return utils.NewToolResultError("pullNumber must be a positive 32-bit integer"), nil, nil
+				return utils.NewToolResultError("pull_number must be a positive 32-bit integer"), nil, nil
 			}
 			mutationInput := githubv4.EnablePullRequestAutoMergeInput{}
 			if input.MergeMethod != nil {
@@ -83,7 +128,7 @@ func EnablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.
 			}
 			return pullRequestMessageResult(utils.NewToolResultText("pull request auto-merge enabled"), nil)
 		},
-		normalizePullRequestArguments("merge"),
+		normalizePullRequestArguments("auto_merge"),
 	)
 	st.FeatureRule = pullRequestsGranularFeatureRule
 	return st
