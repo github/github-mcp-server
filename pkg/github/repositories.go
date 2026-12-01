@@ -1659,7 +1659,7 @@ func repoWriteAccessErrMsg(
 		return base
 	}
 
-	if repoObj == nil || repoObj.GetPermissions() == nil {
+	if repoObj == nil {
 		fetched, repoResp, repoErr := client.Repositories.Get(ctx, owner, repo)
 		if repoResp != nil && repoResp.Body != nil {
 			_ = repoResp.Body.Close()

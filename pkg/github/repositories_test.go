@@ -1624,6 +1624,35 @@ func Test_CreateBranch(t *testing.T) {
 			expectedErrMsg: "rate limit exceeded",
 			unexpectedErrs: []string{"credentials lack write access"},
 		},
+		{
+			name: "default branch repository without permissions does not repeat lookup",
+			mockedClient: func() *http.Client {
+				repoGets := 0
+				return MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+					GetReposByOwnerByRepo: func(w http.ResponseWriter, r *http.Request) {
+						repoGets++
+						if repoGets > 1 {
+							http.Error(w, "unexpected duplicate repository lookup", http.StatusInternalServerError)
+							return
+						}
+						mockResponse(t, http.StatusOK, &github.Repository{
+							DefaultBranch: new("main"),
+						})(w, r)
+					},
+					GetReposGitRefByOwnerByRepoByRef:           mockResponse(t, http.StatusOK, mockSourceRef),
+					"GET /repos/owner/repo/git/ref/heads/main": mockResponse(t, http.StatusOK, mockSourceRef),
+					PostReposGitRefsByOwnerByRepo:              mockResponse(t, http.StatusNotFound, map[string]any{"message": "Not Found"}),
+				})
+			}(),
+			requestArgs: map[string]any{
+				"owner":  "owner",
+				"repo":   "repo",
+				"branch": "new-feature",
+			},
+			expectError:    true,
+			expectedErrMsg: "failed to create branch",
+			unexpectedErrs: []string{"credentials lack write access", "unexpected duplicate repository lookup"},
+		},
 	}
 
 	for _, tc := range tests {
