@@ -432,6 +432,16 @@ as output formatting) won't appear here.
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
 
+- **enable_pull_request_auto_merge** - Enable Pull Request Auto-Merge
+  - **OAuth Challenge Scopes**: `repo`
+  - `commit_message`: Extra detail for merge commit (string, optional)
+  - `commit_title`: Title for merge commit (string, optional)
+  - `expected_head_sha`: The expected SHA of the pull request's HEAD ref (string, optional)
+  - `merge_method`: Merge method. Defaults to merge when omitted. (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `pull_number`: Pull request number (number, required)
+  - `repo`: Repository name (string, required)
+
 - **hide_pull_request_review** - Hide Pull Request Review
   - **OAuth Challenge Scopes**: `repo`
   - `classifier`: The reason for hiding the comment (string, required)
