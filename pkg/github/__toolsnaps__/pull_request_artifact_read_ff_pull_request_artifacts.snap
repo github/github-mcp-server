@@ -5,7 +5,7 @@
     "readOnlyHint": true,
     "title": "Read pull request artifacts"
   },
-  "description": "List GitHub pull request artifact versions including their bodies. Names are sanitized for display; use the returned name_key, not name, for subsequent writes. commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Returns one page; request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "List GitHub pull request artifact versions or get the current version by PR-scoped artifact_number, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for upsert. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. List returns one page; request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -21,13 +21,19 @@
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
+      "artifact_number": {
+        "description": "Positive PR-scoped artifact number; required for get",
+        "minimum": 1,
+        "type": "integer"
+      },
       "commit_oid": {
-        "description": "Commit selection: omitted or current for the current PR head, all for every commit, or an explicit commit OID",
+        "description": "List commit selection: omitted or current for the PR head, all for the newest version regardless of commit, or an explicit commit OID",
         "type": "string"
       },
       "method": {
         "enum": [
-          "list"
+          "list",
+          "get"
         ],
         "type": "string"
       },
@@ -72,6 +78,90 @@
   "outputSchema": {
     "additionalProperties": false,
     "properties": {
+      "artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "commit_oid": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "creator": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "login": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login",
+              "id"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "id": {
+            "description": "Opaque global artifact ID; use number to address an artifact",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "name": {
+            "description": "Sanitized display name",
+            "type": "string"
+          },
+          "name_key": {
+            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
+            "type": "string"
+          },
+          "number": {
+            "description": "Artifact number within the pull request",
+            "type": "integer"
+          },
+          "type": {
+            "description": "Artifact type, such as generic or embedded_html",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "name",
+          "name_key",
+          "type",
+          "body",
+          "commit_oid",
+          "creator",
+          "created_at",
+          "updated_at"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
+      },
       "list": {
         "additionalProperties": false,
         "properties": {
@@ -114,22 +204,27 @@
                   ]
                 },
                 "id": {
-                  "description": "Opaque artifact ID; mutations use name or name_key instead",
+                  "description": "Opaque global artifact ID; use number to address an artifact",
                   "type": [
                     "string",
                     "integer"
                   ]
                 },
                 "name": {
-                  "description": "Sanitized display name; use name_key when addressing this artifact",
+                  "description": "Sanitized display name",
                   "type": "string"
                 },
                 "name_key": {
-                  "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key to write operations",
+                  "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
                   "type": "string"
                 },
                 "number": {
+                  "description": "Artifact number within the pull request",
                   "type": "integer"
+                },
+                "type": {
+                  "description": "Artifact type, such as generic or embedded_html",
+                  "type": "string"
                 },
                 "updated_at": {
                   "type": [
@@ -143,6 +238,7 @@
                 "number",
                 "name",
                 "name_key",
+                "type",
                 "body",
                 "commit_oid",
                 "creator",
@@ -178,9 +274,6 @@
         ]
       }
     },
-    "required": [
-      "list"
-    ],
     "type": [
       "null",
       "object"

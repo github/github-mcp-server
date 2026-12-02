@@ -2,11 +2,9 @@ package github
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/internal/requeststate"
@@ -16,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
+func TestPullRequestArtifactNumberRoundTrip(t *testing.T) {
 	for _, names := range [][2]string{
 		{"AT&amp;T", "AT&T"},
 		{"report<b>", "report"},
@@ -44,11 +42,11 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 					require.NoError(t, json.NewEncoder(w).Encode(artifacts))
 					return
 				}
-				assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/"+url.PathEscape(names[0]), r.URL.EscapedPath())
+				assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/1", r.URL.Path)
 				assert.Empty(t, r.URL.RawQuery)
 				mutations = append(mutations, r.Method)
 				switch r.Method {
-				case http.MethodPut:
+				case http.MethodPatch:
 					var payload struct {
 						Body string `json:"body"`
 					}
@@ -67,7 +65,7 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 			sealer, err := requeststate.NewRandom()
 			require.NoError(t, err)
 			deps := BaseDeps{Client: client, StateSealer: sealer}
-			target := fmt.Sprintf("o/r#12 artifact %q", names[0])
+			target := "o/r#12 artifact #1"
 			session := pullRequestArtifactTestSession(t, deps, inventory.ProtocolVersionMultiRoundTrip, &mcp.ClientOptions{
 				ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 					assert.Contains(t, req.Params.Message, fmt.Sprintf("%q", target))
@@ -90,14 +88,13 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 			require.Len(t, listed.List.Artifacts, 2)
 			first, second := listed.List.Artifacts[0], listed.List.Artifacts[1]
 			assert.Equal(t, first.Name, second.Name, "distinct names collide after display sanitization")
-			assert.NotEqual(t, first.NameKey, second.NameKey)
-			assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte(names[0])), first.NameKey)
+			assert.NotEqual(t, first.Number, second.Number)
 
 			updated, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 				Name: "pull_request_artifact_write",
 				Arguments: map[string]any{
 					"owner": "o", "repo": "r", "pull_number": 12,
-					"method": "upsert", "name_key": first.NameKey, "body": "updated",
+					"method": "update", "artifact_number": first.Number, "body": "updated", "commit_oid": "",
 				},
 			})
 			require.NoError(t, err)
@@ -105,7 +102,7 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 			var written PullRequestArtifactWriteOutput
 			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, updated).Text), &written))
 			require.NotNil(t, written.Artifact)
-			assert.Equal(t, first.NameKey, written.Artifact.NameKey)
+			assert.Equal(t, first.Number, written.Artifact.Number)
 			assert.Equal(t, "updated", bodies[names[0]])
 			assert.Equal(t, "do not change", bodies[names[1]])
 
@@ -113,7 +110,7 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 				Name: "pull_request_artifact_write",
 				Arguments: map[string]any{
 					"owner": "o", "repo": "r", "pull_number": 12,
-					"method": "delete", "name_key": written.Artifact.NameKey,
+					"method": "delete", "artifact_number": written.Artifact.Number,
 				},
 			})
 			require.NoError(t, err)
@@ -121,11 +118,10 @@ func TestPullRequestArtifactNameRoundTrip(t *testing.T) {
 			var confirmation PullRequestArtifactWriteOutput
 			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, deleted).Text), &confirmation))
 			require.NotNil(t, confirmation.Deleted)
-			assert.Equal(t, first.NameKey, confirmation.Deleted.NameKey)
-			assert.Equal(t, first.Name, confirmation.Deleted.Name)
+			assert.Equal(t, first.Number, confirmation.Deleted.ArtifactNumber)
 			assert.NotContains(t, bodies, names[0])
 			assert.Equal(t, "do not change", bodies[names[1]])
-			assert.Equal(t, []string{http.MethodPut, http.MethodDelete}, mutations)
+			assert.Equal(t, []string{http.MethodPatch, http.MethodDelete}, mutations)
 		})
 	}
 }
