@@ -1161,6 +1161,13 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
+- **upload_attachment** - Upload a media attachment
+  - **OAuth Challenge Scopes**: `repo`
+  - `content_base64`: File bytes encoded as standard base64. Maximum decoded size is 1 MB (string, required)
+  - `filename`: File name with a PNG, JPEG, GIF, or MP4 extension (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 </details>
 
 <details>

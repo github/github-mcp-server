@@ -1,0 +1,50 @@
+{
+  "annotations": {
+    "idempotentHint": false,
+    "readOnlyHint": false,
+    "title": "Upload a media attachment"
+  },
+  "description": "Upload a PNG, JPEG, GIF or MP4 to a GitHub.com repository and return its native attachment URL for use in an issue, pull request or comment. Requires repository write access and a credential supported by GitHub's attachment endpoint.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "content_base64": {
+        "description": "File bytes encoded as standard base64. Maximum decoded size is 1 MB",
+        "type": "string"
+      },
+      "filename": {
+        "description": "File name with a PNG, JPEG, GIF, or MP4 extension",
+        "type": "string"
+      },
+      "owner": {
+        "description": "Repository owner",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "filename",
+      "content_base64"
+    ],
+    "type": "object"
+  },
+  "name": "upload_attachment",
+  "outputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "description": "Permanent GitHub attachment URL",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "type": "object"
+  }
+}
