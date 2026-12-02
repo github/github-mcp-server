@@ -263,7 +263,7 @@ func TestTypedGranularIssueWireOutputs(t *testing.T) {
 						assert.JSONEq(t, expected, mustMarshalJSON(t, result.StructuredContent))
 						assert.JSONEq(t, expected, getTextResult(t, result).Text)
 						assert.JSONEq(t, getTextResult(t, result).Text, mustMarshalJSON(t, result.StructuredContent))
-						require.NoError(t, schema.Validate(result.StructuredContent))
+						require.NoError(t, schema.Validate(mustJSONValue(t, result.StructuredContent)))
 						if strings.Contains(tc.name, "sub_issue") {
 							var output map[string]json.RawMessage
 							require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, result.StructuredContent)), &output))
@@ -428,7 +428,7 @@ func TestTypedGranularIssueWireErrors(t *testing.T) {
 						}
 						if schema := schemas[tc.name]; schema != nil {
 							assert.JSONEq(t, expectedText, mustMarshalJSON(t, result.StructuredContent))
-							require.NoError(t, schema.Validate(result.StructuredContent))
+							require.NoError(t, schema.Validate(mustJSONValue(t, result.StructuredContent)))
 						} else {
 							assert.Nil(t, result.StructuredContent)
 						}
