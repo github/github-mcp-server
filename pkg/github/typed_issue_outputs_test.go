@@ -259,7 +259,8 @@ func TestTypedIssueNullOutput(t *testing.T) {
 			require.False(t, result.IsError)
 			assert.Equal(t, "null", getTextResult(t, result).Text)
 			if protocol == inventory.ProtocolVersionMultiRoundTrip {
-				assert.Nil(t, result.StructuredContent, "the SDK omits structuredContent when the typed output is null")
+				assert.NotNil(t, result.StructuredContent)
+				assert.JSONEq(t, "null", mustMarshalJSON(t, result.StructuredContent))
 			} else {
 				assert.Nil(t, result.StructuredContent)
 			}

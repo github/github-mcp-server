@@ -80,6 +80,26 @@
               "array"
             ]
           },
+          "auto_merge": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled_by": {
+                    "type": "string"
+                  },
+                  "merge_method": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            ],
+            "description": "Auto-merge settings for the pull request, or null when auto-merge is not enabled."
+          },
           "base": {
             "additionalProperties": false,
             "properties": {
@@ -345,7 +365,8 @@
           "html_url",
           "labels",
           "assignees",
-          "requested_reviewers"
+          "requested_reviewers",
+          "auto_merge"
         ],
         "type": "object"
       },

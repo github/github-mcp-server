@@ -35,7 +35,7 @@ func TestTypedIssueReadIFCLabels(t *testing.T) {
 				assert.Equal(t, "public", label["confidentiality"])
 				if schema := schemas["issue_read"]; schema != nil {
 					require.NotNil(t, result.StructuredContent)
-					require.NoError(t, schema.Validate(result.StructuredContent))
+					require.NoError(t, schema.Validate(mustJSONValue(t, result.StructuredContent)))
 				} else {
 					assert.Nil(t, result.StructuredContent)
 				}
