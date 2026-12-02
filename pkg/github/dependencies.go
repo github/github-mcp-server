@@ -224,6 +224,7 @@ func (d BaseDeps) IsFeatureEnabled(ctx context.Context, flag string) bool {
 //
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
+// Owner and repo arguments are validated before preflight or input decoding.
 //
 // scopeAccess controls fixed-token visibility and per-call OAuth challenges.
 func NewTool[In, Out any](
@@ -246,6 +247,7 @@ func NewTool[In, Out any](
 // NewToolWithSchemaOptions is like NewTool, with options for schema inference,
 // runtime-only input validation schemas, and pre-decode compatibility checks.
 // The original tool schema remains the schema advertised to clients.
+// Owner and repo arguments are validated before preflight or input decoding.
 func NewToolWithSchemaOptions[In, Out any](
 	toolset inventory.ToolsetMetadata,
 	tool mcp.Tool,
@@ -258,12 +260,14 @@ func NewToolWithSchemaOptions[In, Out any](
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req, args)
 	}, schemaOptions, inputNormalizers...)
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }
 
 // NewToolFromHandler creates a ServerTool that retrieves ToolDependencies from context at call time.
 // Use this when you have a handler that conforms to mcp.ToolHandler directly.
+// Owner and repo arguments are validated before invoking the handler.
 //
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
@@ -279,6 +283,7 @@ func NewToolFromHandler(
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req)
 	})
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }

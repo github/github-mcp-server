@@ -254,26 +254,24 @@ func TestPullRequestArtifactEscapedNames(t *testing.T) {
 	}
 }
 
-func TestPullRequestArtifactRepositoryEscaping(t *testing.T) {
+func TestPullRequestArtifactRejectsInvalidRepositoryIdentifiers(t *testing.T) {
 	calls := 0
-	client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+	client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		calls++
-		if calls == 1 {
-			assert.Equal(t, "/api/v3/repos/o%3Fquery/r%23fragment%252F", r.URL.EscapedPath())
-			assert.Empty(t, r.URL.RawQuery)
-			_, _ = w.Write([]byte(`{"id":42}`))
-			return
-		}
-		assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts", r.URL.Path)
-		_, _ = w.Write([]byte(`[]`))
+		_, _ = w.Write([]byte(`{"id":42}`))
 	})
 	deps := BaseDeps{Client: client}
 	tool := PullRequestArtifactRead(translations.NullTranslationHelper)
-	request := createMCPRequest(map[string]any{"owner": "o?query", "repo": "r#fragment%2F", "pull_number": 12, "method": "list"})
-	result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
-	require.NoError(t, err)
-	require.False(t, result.IsError, mustMarshalJSON(t, result))
-	assert.Equal(t, 2, calls)
+	for _, args := range []map[string]any{
+		{"owner": "o?query", "repo": "r", "pull_number": 12, "method": "list"},
+		{"owner": "o", "repo": "r#fragment%2F", "pull_number": 12, "method": "list"},
+	} {
+		request := createMCPRequest(args)
+		result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError, mustMarshalJSON(t, result))
+		assert.Zero(t, calls)
+	}
 }
 
 func TestPullRequestArtifactInvalidInputs(t *testing.T) {
