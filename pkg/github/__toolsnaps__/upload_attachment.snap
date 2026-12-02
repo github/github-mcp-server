@@ -9,7 +9,7 @@
     "additionalProperties": false,
     "properties": {
       "content_base64": {
-        "description": "File bytes encoded as standard base64. Maximum decoded size is 1 MB",
+        "description": "File bytes encoded as standard base64. Maximum decoded size is 3.75 MB",
         "type": "string"
       },
       "filename": {

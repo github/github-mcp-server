@@ -25,7 +25,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const maxAttachmentBytes = 1_000_000
+// The encoded limit leaves about 240 KB for JSON under the default 5 MiB HTTP limit.
+const maxAttachmentBytes = 3_750_000
 
 var attachmentURLPattern = regexp.MustCompile(`^https://github\.com/user-attachments/assets/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
@@ -37,7 +38,7 @@ type UploadAttachmentInput struct {
 	Owner         string `json:"owner" jsonschema:"Repository owner"`
 	Repo          string `json:"repo" jsonschema:"Repository name"`
 	Filename      string `json:"filename" jsonschema:"File name with a PNG, JPEG, GIF, or MP4 extension"`
-	ContentBase64 string `json:"content_base64" jsonschema:"File bytes encoded as standard base64. Maximum decoded size is 1 MB"`
+	ContentBase64 string `json:"content_base64" jsonschema:"File bytes encoded as standard base64. Maximum decoded size is 3.75 MB"`
 }
 
 type UploadAttachmentOutput struct {
@@ -100,14 +101,14 @@ func decodeAttachment(filename, encoded string) ([]byte, string, error) {
 		return nil, "", errors.New("filename must have a PNG, JPEG, GIF, or MP4 extension")
 	}
 	if len(encoded) > base64.StdEncoding.EncodedLen(maxAttachmentBytes) {
-		return nil, "", errors.New("attachments are limited to 1 MB")
+		return nil, "", errors.New("attachments are limited to 3.75 MB")
 	}
 	content, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return nil, "", errors.New("content_base64 must contain valid standard base64")
 	}
 	if len(content) > maxAttachmentBytes {
-		return nil, "", errors.New("attachments are limited to 1 MB")
+		return nil, "", errors.New("attachments are limited to 3.75 MB")
 	}
 	detected := http.DetectContentType(content)
 	if mediaType == "video/mp4" && len(content) >= 12 && string(content[4:8]) == "ftyp" {

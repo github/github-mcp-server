@@ -88,12 +88,19 @@ func TestDecodeAttachment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "image/png", media)
 
+	video := make([]byte, maxAttachmentBytes)
+	copy(video, "\x00\x00\x00\x18ftypmp42")
+	decoded, media, err := decodeAttachment("clip.mp4", base64.StdEncoding.EncodeToString(video))
+	require.NoError(t, err)
+	assert.Len(t, decoded, maxAttachmentBytes)
+	assert.Equal(t, "video/mp4", media)
+
 	for _, tc := range []struct{ filename, base64, wantError string }{
 		{"../clip.mp4", "", "single file name"},
 		{"clip.exe", "", "extension"},
 		{"clip.mp4", "@@@", "valid standard base64"},
 		{"clip.mp4", "AAAA", "do not match"},
-		{"clip.mp4", strings.Repeat("A", base64.StdEncoding.EncodedLen(maxAttachmentBytes)+4), "limited to 1 MB"},
+		{"clip.mp4", strings.Repeat("A", base64.StdEncoding.EncodedLen(maxAttachmentBytes)+4), "limited to 3.75 MB"},
 	} {
 		_, _, err := decodeAttachment(tc.filename, tc.base64)
 		require.ErrorContains(t, err, tc.wantError)
