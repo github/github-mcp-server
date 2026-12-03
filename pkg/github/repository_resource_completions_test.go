@@ -674,3 +674,70 @@ func TestCompleteRefs_LaterPageErrorIsReturned(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletion_PageBudgetBoundsRequests(t *testing.T) {
+	tests := []struct {
+		name    string
+		argName string
+		pattern EndpointPattern
+		body    func([]string) any
+	}{
+		{name: "branch", argName: "branch", pattern: GetReposBranchesByOwnerByRepo, body: branchesBody},
+		{name: "tag", argName: "tag", pattern: GetReposTagsByOwnerByRepo, body: tagsBody},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			// 15 pages of refs; the only match is on page 12, past the budget.
+			names := numberedNames("ref-", 1500)
+			names[1150] = "only-match"
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(tc.pattern, paginatedNames(t, names, tc.body, &queries)),
+			))
+			handler := RepositoryResourceCompletionHandler(func(_ context.Context) (*github.Client, error) {
+				return client, nil
+			})
+
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{
+					Ref:      &mcp.CompleteReference{Type: "ref/resource"},
+					Context:  &mcp.CompleteContext{Arguments: map[string]string{"owner": "owner", "repo": "repo"}},
+					Argument: mcp.CompleteParamsArgument{Name: tc.argName, Value: "only-"},
+				},
+			})
+			require.ErrorIs(t, err, errTooManyRefPages)
+			assert.Nil(t, result)
+			assert.Len(t, queries, completionPageLimit)
+		})
+	}
+}
+
+func TestCompletion_LastPageWithinBudgetIsComplete(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern EndpointPattern
+		body    func([]string) any
+		resolve CompleteHandler
+	}{
+		{name: "branch", pattern: GetReposBranchesByOwnerByRepo, body: branchesBody, resolve: completeBranch},
+		{name: "tag", pattern: GetReposTagsByOwnerByRepo, body: tagsBody, resolve: completeTag},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			// Exactly completionPageLimit pages, with the match on the last one.
+			names := numberedNames("ref-", completionPageLimit*100)
+			names[len(names)-1] = "only-match"
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(tc.pattern, paginatedNames(t, names, tc.body, &queries)),
+			))
+
+			values, err := tc.resolve(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "only-")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"only-match"}, values)
+			assert.Len(t, queries, completionPageLimit)
+		})
+	}
+}
