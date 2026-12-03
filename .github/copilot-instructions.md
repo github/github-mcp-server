@@ -100,7 +100,6 @@ go test ./pkg/github -run TestGetMe
 
 ### Important Scripts (script/ directory)
 
-- **script/generate-docs** - Updates README.md tool documentation. Run after tool changes
 - **script/licenses** - Updates third-party license files when dependencies change
 - **script/licenses-check** - Validates license compliance (runs in CI)
 - **script/get-me** - Quick test script for get_me tool
