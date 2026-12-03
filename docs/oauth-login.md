@@ -109,7 +109,7 @@ the server uses it and skips OAuth entirely.
 ## Scope filtering
 
 The scopes you request determine which tools are exposed. Requesting the full
-supported set (the default) hides no tools. Narrowing `--oauth-scopes` both
+supported set explicitly avoids scope-based tool hiding. Narrowing `--oauth-scopes` both
 narrows the token's grant **and** filters out tools that would need a scope you
 didn't request, so the tool list reflects what the token can actually do.
 
