@@ -104,7 +104,6 @@ go test ./pkg/github -run TestGetMe
 - **script/licenses-check** - Validates license compliance (runs in CI)
 - **script/get-me** - Quick test script for get_me tool
 - **script/get-discussions** - Quick test for discussions
-- **script/tag-release** - **NEVER USE THIS** - releases are managed separately
 
 ## GitHub Workflows (CI/CD)
 
