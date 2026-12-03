@@ -170,9 +170,7 @@ func TestIssueArtifactRequests(t *testing.T) {
 			require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
 			assert.Equal(t, 1, calls)
 			text := getTextResult(t, result).Text
-			var structured any
-			require.NoError(t, json.Unmarshal([]byte(text), &structured))
-			assert.Equal(t, structured, result.StructuredContent)
+			assert.JSONEq(t, text, mustMarshalJSON(t, result.StructuredContent))
 			switch tc.index {
 			case 2:
 				assert.JSONEq(t, `{"deleted":{"issue_number":12,"artifact_number":3,"message":"artifact deleted"}}`, text)
