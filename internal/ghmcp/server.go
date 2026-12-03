@@ -299,8 +299,7 @@ type StdioServerConfig struct {
 
 	// OAuthScopes are the scopes requested during OAuth login. They double as
 	// the scope set for tool filtering: tools requiring a scope outside this set
-	// are hidden. The default set is the full supported list, which hides
-	// nothing; an explicit, narrower list filters accordingly.
+	// are hidden.
 	OAuthScopes []string
 
 	// TokenProvider supplies a token for each GitHub API request.
