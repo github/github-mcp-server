@@ -22,17 +22,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func granularPullRequestTools() []inventory.ServerTool {
+func granularPullRequestTools(opts ...ToolOption) []inventory.ServerTool {
 	t := translations.NullTranslationHelper
 	return []inventory.ServerTool{
 		GranularUpdatePullRequestTitle(t), GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t), GranularUpdatePullRequestDraftState(t),
+		EnablePullRequestAutoMerge(t),
 		GranularRequestPullRequestReviewers(t), GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t), GranularDeletePendingPullRequestReview(t),
-		GranularAddPullRequestReviewComment(t), GranularResolveReviewThread(t),
+		GranularAddPullRequestReviewComment(t), GranularResolveReviewThread(t, opts...),
 		GranularUnresolveReviewThread(t), GranularAddPullRequestReviewCommentReaction(t),
 		GranularRemovePullRequestReviewCommentReaction(t),
-		GranularResolveReviewThreadWithResolutionReason(t),
 	}
 }
 
@@ -53,6 +53,7 @@ func granularPRCases() []granularPRCase {
 		{"update_pull_request_state", map[string]any{"state": "other"}, granularPRReference, `{"state":"other"}`},
 		{"update_pull_request_draft_state", map[string]any{"draft": true}, "pull request converted to draft", `"pullRequestId":"PR_1"`},
 		{"update_pull_request_draft_state", map[string]any{"draft": false}, "pull request marked as ready for review", `"pullRequestId":"PR_1"`},
+		{"enable_pull_request_auto_merge", map[string]any{"merge_method": "squash", "commit_title": "Title", "commit_message": "Body", "expected_head_sha": "abc"}, "pull request auto-merge enabled", `"mergeMethod":"SQUASH"`},
 		{"request_pull_request_reviewers", map[string]any{"reviewers": []string{"octocat", "org/team", "/bad", "org/a/b"}}, granularPRReference, `{"reviewers":["octocat","/bad","org/a/b"],"team_reviewers":["team"]}`},
 		{"create_pull_request_review", map[string]any{}, "pending pull request created", `"pullRequestId":"PR_1"`},
 		{"create_pull_request_review", map[string]any{"event": "APPROVE", "body": "LGTM", "commitID": "abc"}, "pull request review submitted successfully", `"event":"APPROVE"`},
@@ -102,6 +103,10 @@ func granularPRValidationCases() []granularPRCase {
 
 func granularPRArgs(tc granularPRCase) map[string]any {
 	args := map[string]any{"owner": "owner", "repo": "repo", "pullNumber": "1.0"}
+	if tc.name == "enable_pull_request_auto_merge" {
+		delete(args, "pullNumber")
+		args["pull_number"] = "1.0"
+	}
 	maps.Copy(args, tc.args)
 	return args
 }
@@ -146,6 +151,8 @@ func granularPRDeps(t *testing.T, current **granularPRCase, outcome string) Base
 		}
 		var body string
 		switch q := req.Query; {
+		case strings.Contains(q, "enablePullRequestAutoMerge("):
+			body = `{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"id":"PR_1"}}}}`
 		case strings.Contains(q, "convertPullRequestToDraft("):
 			body = `{"data":{"convertPullRequestToDraft":{"pullRequest":{"id":"PR_1","isDraft":true}}}}`
 		case strings.Contains(q, "markPullRequestReadyForReview("):
@@ -186,13 +193,13 @@ func granularPRDeps(t *testing.T, current **granularPRCase, outcome string) Base
 
 func granularPRSession(t *testing.T, deps ToolDependencies, protocol string, reason bool) (*mcp.ClientSession, map[string]*jsonschema.Resolved) {
 	t.Helper()
-	tools := granularPullRequestTools()
-	flags := []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)}
-	if reason {
-		flags = append(flags, FeatureFlagThreadResolutionReason)
+	var opts []ToolOption
+	if !reason {
+		opts = append(opts, WithHost(utils.HostTypeGHES))
 	}
+	tools := granularPullRequestTools(opts...)
 	inv, err := inventory.NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).
-		WithFeatureChecker(featureCheckerFor(flags...)).Build()
+		WithFeatureChecker(featureCheckerFor(inventory.FeatureFlag(FeatureFlagPullRequestsGranular))).Build()
 	require.NoError(t, err)
 	server := mcp.NewServer(&mcp.Implementation{Name: "granular-pr", Version: "v1"}, nil)
 	server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
@@ -217,13 +224,10 @@ func granularPRSession(t *testing.T, deps ToolDependencies, protocol string, rea
 	session := connectCommentVisibilityClient(t, server, version)
 	list, err := session.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	require.Len(t, list.Tools, 13)
+	require.Len(t, list.Tools, 14)
 	schemas := make(map[string]*jsonschema.Resolved)
 	for _, tool := range list.Tools {
 		name := tool.Name
-		if name == "resolve_review_thread" && reason {
-			name += "_resolution_reason"
-		}
 		// Resolve the advertised input schema as well as every modern output.
 		var inputSchema jsonschema.Schema
 		require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, tool.InputSchema)), &inputSchema))
@@ -234,7 +238,9 @@ func granularPRSession(t *testing.T, deps ToolDependencies, protocol string, rea
 			continue
 		}
 		require.NotNil(t, tool.OutputSchema, name)
-		require.NoError(t, toolsnaps.Test(name, *tool))
+		if reason || name != "resolve_review_thread" {
+			require.NoError(t, toolsnaps.Test(name, *tool))
+		}
 		var schema jsonschema.Schema
 		require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, tool.OutputSchema)), &schema))
 		resolved, err := schema.Resolve(nil)
@@ -369,6 +375,8 @@ func TestTypedGranularPullRequestErrorsAndEmptyResults(t *testing.T) {
 					text := tc.text
 					isError := false
 					switch tc.name {
+					case "enable_pull_request_auto_merge":
+						text, isError = "pull request not found", true
 					case "update_pull_request_title", "update_pull_request_body", "update_pull_request_state", "request_pull_request_reviewers":
 						text = `{"id":"0","url":""}`
 					case "add_pull_request_review_comment_reaction":
@@ -391,11 +399,8 @@ func TestGranularPullRequestFeatureVariants(t *testing.T) {
 		assert.Equal(t, []string{"repo"}, tool.ScopeAccess.Scopes, tool.Tool.Name)
 		assert.False(t, tool.FeatureRule.Enabled(func(inventory.FeatureFlag) bool { return false }), tool.Tool.Name)
 	}
-	variant := GranularResolveReviewThreadWithResolutionReason(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES))
-	require.NotNil(t, variant.Enabled)
-	enabled, err := variant.Enabled(context.Background())
-	require.NoError(t, err)
-	assert.False(t, enabled)
+	schema := GranularResolveReviewThread(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)).Tool.InputSchema.(*jsonschema.Schema)
+	assert.NotContains(t, schema.Properties, "resolutionReason")
 }
 
 func TestGranularPullRequestAdvertisedInputConstraints(t *testing.T) {
@@ -487,9 +492,8 @@ func TestGranularPullRequestReactionSchema(t *testing.T) {
 }
 
 func TestGranularPullRequestParentBehavior(t *testing.T) {
-	tools := granularPullRequestTools()
 	byName := make(map[string]inventory.ServerTool)
-	for _, tool := range tools[:len(tools)-1] {
+	for _, tool := range granularPullRequestTools() {
 		byName[tool.Tool.Name] = tool
 	}
 	var current *granularPRCase
@@ -539,7 +543,7 @@ func TestTypedGranularPullRequestClientErrors(t *testing.T) {
 func TestTypedGranularPullRequestResolutionReasonPayload(t *testing.T) {
 	for _, protocol := range typedPullRequestProtocols {
 		for _, reason := range []bool{false, true} {
-			for _, value := range []string{"addressed", "wont-fix", "invalid", ""} {
+			for value, want := range map[string]string{"addressed": "ADDRESSED", "wont-fix": "WONT_FIX", "invalid": "INVALID", "": ""} {
 				client := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var request struct {
 						Variables struct {
@@ -551,9 +555,9 @@ func TestTypedGranularPullRequestResolutionReasonPayload(t *testing.T) {
 					}
 					require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 					assert.Equal(t, "T_1", request.Variables.Input.ThreadID)
-					if reason {
+					if reason && want != "" {
 						require.NotNil(t, request.Variables.Input.ResolutionReason)
-						assert.Equal(t, value, *request.Variables.Input.ResolutionReason)
+						assert.Equal(t, want, *request.Variables.Input.ResolutionReason)
 					} else {
 						assert.Nil(t, request.Variables.Input.ResolutionReason)
 					}
