@@ -100,7 +100,6 @@ go test ./pkg/github -run TestGetMe
 
 ### Important Scripts (script/ directory)
 
-- **script/test** - Runs `go test -race ./...` (full test suite)
 - **script/generate-docs** - Updates README.md tool documentation. Run after tool changes
 - **script/licenses** - Updates third-party license files when dependencies change
 - **script/licenses-check** - Validates license compliance (runs in CI)
