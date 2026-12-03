@@ -14,6 +14,15 @@ import (
 // completionResultLimit is the most values a completion response returns.
 const completionResultLimit = 100
 
+// completionPageLimit is the most list pages one branch or tag completion
+// reads. A prefix that matches nothing would otherwise read every ref.
+const completionPageLimit = 10
+
+// errTooManyRefPages is returned when a branch or tag completion reaches
+// completionPageLimit with refs left unread, rather than a list that may be
+// missing matches.
+var errTooManyRefPages = fmt.Errorf("read %d pages of refs without finishing; type a longer prefix", completionPageLimit)
+
 // CompleteHandler defines function signature for completion handlers
 type CompleteHandler func(ctx context.Context, client *github.Client, resolved map[string]string, argValue string) ([]string, error)
 
@@ -168,7 +177,7 @@ func completeBranch(ctx context.Context, client *github.Client, resolved map[str
 		return values, errors.New("owner or repo not specified")
 	}
 	opts := &github.BranchListOptions{PerPage: 100}
-	for {
+	for page := 1; ; page++ {
 		branches, resp, err := client.Repositories.ListBranches(ctx, owner, repo, opts)
 		if err != nil {
 			return nil, err
@@ -181,6 +190,9 @@ func completeBranch(ctx context.Context, client *github.Client, resolved map[str
 		// One value past the limit is enough for the handler to report hasMore.
 		if len(values) > completionResultLimit || resp.NextPage == 0 {
 			break
+		}
+		if page >= completionPageLimit {
+			return nil, errTooManyRefPages
 		}
 		opts.Page = resp.NextPage
 	}
@@ -216,7 +228,7 @@ func completeTag(ctx context.Context, client *github.Client, resolved map[string
 	}
 	opts := &github.ListOptions{PerPage: 100}
 	var values []string
-	for {
+	for page := 1; ; page++ {
 		tags, resp, err := client.Repositories.ListTags(ctx, owner, repo, opts)
 		if err != nil {
 			return nil, err
@@ -228,6 +240,9 @@ func completeTag(ctx context.Context, client *github.Client, resolved map[string
 		}
 		if len(values) > completionResultLimit || resp.NextPage == 0 {
 			break
+		}
+		if page >= completionPageLimit {
+			return nil, errTooManyRefPages
 		}
 		opts.Page = resp.NextPage
 	}
