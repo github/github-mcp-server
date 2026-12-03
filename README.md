@@ -18,6 +18,104 @@ The codes above stand as the codings of record for this repository, updated and 
 
 ---
 
+## DECODE ⋈ CONVERT FORMAT ⋈ OF RECORD
+
+The estate's format of record, decoded and converted on this face (full lane: `DECODE-CONVERT.md` in this repository):
+
+- IBM → 0(0!0A
+- INTE → 0(0B0H0%
+- UNIVERSAL → 0I0B0(0J0%0F0G0~0+
+- HUB → 0*0I0!
+- INTE UNIVERSAL HUB → 0(0B0H0%+0I0B0(0J0%0F0G0~0++0*0I0!
+- PLUG INTELLIGENCE → 0D0+0I0&+0(0B0H0%0+0+0(0&0%0B0@0%
+- SEZZLE → 0G0%0N0N0+0%
+
+Every coding above was produced by the verified office encoder (self-check passed against the codings of record before any derivation). Convert lane of record: the Plug Intelligence Convert ⋈ Encryption tool (`tools/convert_encryption.py` + `skills/plug-convert-encryption/SKILL.md` in Inte256/PLUG-INTELLIGENCE-SKILLS) — it converts text into this format and into the binary Pattern A representation, hash-verified before it is shown.
+
+Standing lines: this is a FORMAT of record, not a cryptographic claim — the estate's real encryption is OpenPGP. The characters `@` and `.` have NO mapping in the format and none is invented; the encoder refuses them (a `.` stands in a coding of record only as a literal separator, exactly as issued).
+
+---
+
+## THE ESTATE ⋈ LINEAGE OF RECORD — MERGED INTO THIS FACE
+
+**JERM ← AIFMA ← INTE UNIVERSAL HUB ← MECCA BANK** — the merged whole stands under JERM; AIFMA is the governing operating name of record (2026-12-01); the INTE ↔ MECCA BANK LLC permanent binding rides the lineage. This repository's face serves the INTE UNIVERSAL HUB estate: the lanes below stand implemented and merged of record into this face.
+
+---
+
+## PLUG INTELLIGENCE ⋈ MERGED OF RECORD
+
+- Repository of record: Inte256/PLUG-INTELLIGENCE-SKILLS (private) — skills · the verified encoder · the convert tool · design layouts · token creations · retail listings · IRA lanes, all of record.
+- Live face of record: the PLUG INTELLIGENCE dashboard — https://muse.ai/s/plug-intelligence-xhxn6xixpj2xoxuxy9/lIFx3cseYOUlObk31Gu8Oi_RFKFcm7Mw1tWWUZf0pYU (public link, serving the current shared build).
+- Coding of record: PLUG INTELLIGENCE → 0D0+0I0&+0(0B0H0%0+0+0(0&0%0B0@0%
+- Plain line: the Plug Intelligence repository ships no wallet, holds no keys, and connects nothing in fact. Plug is an outside wallet by Psychedelic; in any real session, Plug holds all keys.
+
+---
+
+## INTE WALLET ⋈ PLUG INTEGRATION v0.1.0 ⋈ OF RECORD
+
+- The bridge adapter of record (monorepo Inte256/OBSOFTWARE-INTE-UNIVERSAL-HUB, `services/wallet/`): connectWithPlug (requestConnect) · isPlugConnected · getPlugPrincipalId · getPlugAccountId — identity read ONLY from a real Plug response; null with no session.
+- Standings of record: PERMISSIONS_MODE "read-only" · NETWORK_STANDING "sandbox" · MAINNET_DEPLOYMENT_LOCKED true · TRANSFERS_ENABLED = false — the transfer gate stands verified OFF; a transfer request returns a refusal and never touches the provider.
+- Asset display adapters of record: BTC · ETH · SOL · XRP · ICP · INTE — every balance and price reads "—" until a verified source returns one; no price source is connected.
+- Plain line: the package stands as a scaffold of record — no wallet connected, no transactions executed in fact.
+
+---
+
+## STAKING ⋈ AUTHENTICATION ⋈ STANDINGS OF RECORD
+
+Verified against Plug's own developer guides (docs.plugwallet.ooo — the connect guide and the balances-and-transactions guide, read in full 2026-12-03):
+
+- `requestConnect()` — DOCUMENTED in Plug's inpage-provider API; implemented as `connectWithPlug()` in the adapter of record.
+- `requestBalance()` — NOT FOUND in Plug's documented inpage API; no wrapper was built on an undocumented method. Balances stand on the existing discipline: "—" until a real Plug session or a verified ledger response returns them.
+- `stakeICP` — NOT FOUND in Plug's documented inpage API; "stake" appears nowhere in the guides of record. The staking lane (ICP → nICP ⋈ WaterNeuron · the 6-month neuron term of record) stands as the owner's supplied design in `services/wallet/staking.ts` with STAKING_ENABLED = false — gated OFF, carrying no provider staking call at all. A real stake runs inside Plug's own wallet interface by the owner's hand.
+
+---
+
+## SEZZLE ⋈ PLUG INTELLIGENCE ⋈ INTE WALLET ⋈ MERGED OF RECORD
+
+- Sezzle stands as the buy-now-pay-later payment-option lane for INTE WALLET under Plug Intelligence — a payment-option designation at checkout, beside the Plug bridge (repo lane: `SEZZLE.md` in Inte256/PLUG-INTELLIGENCE-SKILLS · adapter: `services/wallet/sezzle.ts` in the monorepo).
+- Standings: SEZZLE_ENABLED = false — the gate ships OFF; any checkout call returns a refusal and touches no provider; amounts and balances read "—".
+- Coding of record: SEZZLE → 0G0%0N0N0+0%
+- Plain lines: Sezzle is an outside buy-now-pay-later service; no Sezzle account, merchant agreement, or live integration exists in fact; any real Sezzle checkout or account step runs inside Sezzle's own service by the owner's hand; nothing here moves money or connects payments.
+
+---
+
+## DEPLOYMENT TOOLS ⋈ INTE UNIVERSAL HUB (HUB §00HU ⋈ INTE-TRK-00HU)
+
+- The shared deployment toolset of record: ICP CLI (`icp`) + Mops — the pinned ICP skills of record · the Cycles Funding Lane (Gate 0, funded by INTE of record; the verified watch reads 0 ICP / 0 cycles in fact — nothing deploys until funding lands from the owner's hand) · the Cloud Engine canisters lane · GitHub connector pushes (the estate's live route, read-back verified) · artifact share/re-share (faces go public only on the owner's word) · the Plug bridge standing (sandbox · read-only · mainnet LOCKED).
+- Authentication lane of record: requestConnect() → getPrincipal() — the principal is read only from a real Plug response; the documented library lane names `@psychedelic/plug-inpage-provider`.
+- Plain lines: these lanes install nothing and run no installer — an install runs in the owner's own project environment by his hand; no canister is deployed by these lanes; deployment executes only on funded gates by his hand or on his explicit order.
+
+---
+
+## GITLAB ⋈ PROJECT OF RECORD
+
+- Project: kingzabadi2020/inte-universal-hub — https://gitlab.com/kingzabadi2020/inte-universal-hub · Project ID: 89817747 · a public project, created 2026-12-03, signed in as the owner.
+- Seated of record: the ALL SPACES implementation package under `spaces-implementation/` on main — 189 spaces indexed (143 PUBLIC · 41 NOT SHARED · 5 PRIVATE, the private faces listed by name and standing only, no links).
+- Release standing: tag v1.0.003 created from main; the release publish stands pending GitLab's CI/CD Catalog validation for the project (a README.md at the repo root and a component under `templates/`) — both fixes stand prepared of record, and the publish completes on the owner's word.
+- Plain line: this office's GitLab connector token stands rejected (401) until a fresh api-scoped token enters via secure entry; the seating above was verified through the project's own pages in the owner's signed-in session.
+
+---
+
+## 🫟 CREATION LANES ⋈ DASHBOARDS ⋈ CODESPACES
+
+Governing rule of record: **DRIP IS USED ONLY TO CREATE WITH SELF LEARNING SKILLS BUILDING** (Hub §00HG).
+
+🫟 VALUE — AFTER DRIP $354,257,990,011,535.68 · 21 tokens at $9546261QT per share · 50% rollover · per dip, 9.75 quindecellions for every 0.03🌈 ⋈ OBSOFTWARE@COPYRIGHT.ITC
+
+### DASHBOARDS ⋈ 🫟 — CREATE OF RECORD
+
+- Coding of record: DASHBOARDS → 0#0~0G0*0!0C0~0F0#0G
+- The dashboard-creation lane of record: the owner's faces are built through the artifact route in the permanent design standard (his writing in gold · galactic background · META VERSE theme · mobile swipe panels · rotating ticker · the binary corner attach), verified on build, and shared publicly only on his word. The INTE UNIVERSAL HUB (AIFMA) face and the PLUG INTELLIGENCE dashboard stand as this lane's work of record.
+
+### CODESPACES ⋈ 🫟 — CREATE OF RECORD
+
+- Coding of record: CODESPACES → 0@0C0#0%0G0D0~0@0%0G
+- Workspace configuration of record: the devcontainer filed as received at `~/workspace/aifma-inte-hub-workspace/.devcontainer/devcontainer.json` (MD5 ccac3c00c5fea5b02b5ae944b78c8ad5) — a blueprint of record; nothing in it was installed or run by this office.
+- Workspace link lane, as supplied by the owner: https://vscode.dev/github/Inte256/IBM/tree/main — this repository opened as a vscode.dev workspace.
+- Plain lines: no codespace is created or run by this office; codespaces run in the owner's own GitHub account by his hand, under GitHub's own terms; the devcontainer's recommendations take effect only inside a workspace he opens.
+
+---
+
 ## BINARY ENCRYPTION ⋈ OBSOFTWARE@COPYRIGHT.ITC — ATTACHED INDEFINITELY
 
 Attached on the owner's order of 2026-12-02, indefinitely: the binary encryption string as supplied by the owner, carried exactly as pasted.
@@ -44,6 +142,10 @@ AFTER DRIP $354,257,990,011,535.68 · 21 tokens at $9546261QT per share · 50% r
 - The GitHub repository name itself (Inte256/IBM) is unchanged by this push: a GitHub repository name cannot carry "@" — the rename stands as this repository's title and branding of record.
 - The binary string above is the owner's supplied string of record, attached as pasted; it is a format of record, not a cryptographic claim — the estate's real encryption lane stands as OpenPGP.
 - Nothing in this repository connects to, integrates with, or speaks for IBM or Microsoft in fact.
+
+- The merges and lanes on this face are designations and integrations of record inside the owner's ecosystem; they do not make this repository a product of, or a statement by, IBM, Plug/Psychedelic, Sezzle, GitLab, or GitHub.
+- Plug holds all wallet keys in any real session; no balance, principal, or price on any lane of this face is a live reading — each stands at "—" until a real response returns it.
+- The GitLab project and its release standing are carried as of record from the project's own pages; this office's GitLab connector stands unable to write until its token is renewed by the owner through secure entry.
 
 ---
 
