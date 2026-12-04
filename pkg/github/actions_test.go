@@ -211,6 +211,32 @@ func Test_ActionsList_ListWorkflowRuns(t *testing.T) {
 		assert.Equal(t, 2, response.TotalCount)
 		assert.Len(t, response.WorkflowRuns, 2)
 	})
+
+	t.Run("status filter accepts a conclusion such as failure", func(t *testing.T) {
+		// The list-workflow-runs endpoint filters by status or by conclusion.
+		var gotStatus string
+		mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			GetReposActionsRunsByOwnerByRepo: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotStatus = r.URL.Query().Get("status")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(&github.WorkflowRuns{TotalCount: new(0)})
+			}),
+		})
+		deps := BaseDeps{Client: mustNewGHClient(t, mockedClient)}
+		handler := toolDef.Handler(deps)
+
+		request := createMCPRequest(map[string]any{
+			"method":               "list_workflow_runs",
+			"owner":                "owner",
+			"repo":                 "repo",
+			"workflow_runs_filter": map[string]any{"status": "failure"},
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+		assert.Equal(t, "failure", gotStatus)
+	})
 }
 
 func Test_ActionsList_ListWorkflowJobs(t *testing.T) {
