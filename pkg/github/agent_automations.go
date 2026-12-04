@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/sanitize"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
@@ -120,6 +121,8 @@ type agentAutomationRequest struct {
 	noBody         bool
 	successMessage string
 	confirmation   *agentAutomationConfirmation
+	// execute replaces the single request for operations that need several requests.
+	execute func(context.Context, *github.Client) (*mcp.CallToolResult, json.RawMessage, error)
 }
 
 type agentAutomationConfirmation struct {
@@ -179,11 +182,12 @@ func newAgentAutomationTool[Input any](
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, err
 			}
-
-			if len(request.query) > 0 {
-				request.path += "?" + request.query.Encode()
+			if request.execute != nil {
+				result, output, err := request.execute(ctx, client)
+				return attachStaticIFCLabel(ctx, deps, result, ifc.PrivateUntrusted()), output, err
 			}
-			httpRequest, err := client.NewRequest(ctx, request.method, request.path, request.body, github.WithVersion(agentAutomationAPIVersion))
+
+			httpRequest, err := newAgentAutomationHTTPRequest(ctx, client, request)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to create GitHub request", err), nil, nil
 			}
@@ -236,12 +240,21 @@ func newAgentAutomationTool[Input any](
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to sanitize GitHub agent automation response", err), nil, nil
 			}
-			return utils.NewToolResultText(string(sanitizedResponse)), sanitizedResponse, nil
+			// Automation data can be private and include user-authored text.
+			return attachStaticIFCLabel(ctx, deps, utils.NewToolResultText(string(sanitizedResponse)), ifc.PrivateUntrusted()), sanitizedResponse, nil
 		},
 		rejectUnknownAutomationArguments(inputSchema),
 	)
 	tool.FeatureRule = featureEnabledRule(FeatureFlagAgentAutomations)
 	return tool
+}
+
+func newAgentAutomationHTTPRequest(ctx context.Context, client *github.Client, request agentAutomationRequest) (*http.Request, error) {
+	path := request.path
+	if len(request.query) > 0 {
+		path += "?" + request.query.Encode()
+	}
+	return client.NewRequest(ctx, request.method, path, request.body, github.WithVersion(agentAutomationAPIVersion))
 }
 
 func agentAutomationConfirmationResult(
