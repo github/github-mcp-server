@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -81,6 +83,134 @@ func TestAlreadyCanceledAuthorizationDoesNotStartTokenRefresh(t *testing.T) {
 	_, err := m.Authenticate(ctx, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, source.calls.Load())
+}
+
+type refreshWaitContext struct {
+	context.Context
+	waiting chan<- struct{}
+}
+
+func (c refreshWaitContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestRefreshKeepsRotatedCredentialAfterAllWaitersCancel(t *testing.T) {
+	const (
+		flowID      = "authorized-flow"
+		original    = "original-refresh-token"
+		rotated     = "rotated-refresh-token"
+		waiterCount = 2
+	)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	requests := make(chan string, 2)
+	release := make(chan struct{})
+	var originalUsed atomic.Bool
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.Form.Get("grant_type") != "refresh_token" {
+			t.Error("expected a refresh-token POST")
+			http.Error(w, "unexpected token request", http.StatusBadRequest)
+			return
+		}
+		token := r.Form.Get("refresh_token")
+		select {
+		case requests <- token:
+		case <-ctx.Done():
+			return
+		}
+		switch token {
+		case original:
+			if originalUsed.Swap(true) {
+				http.Error(w, "refresh token already rotated", http.StatusBadRequest)
+				return
+			}
+			select {
+			case <-release:
+				// OAuth2 treats an access token with one second left as expired.
+				writeToken(w, "first-access-token", rotated, 1)
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+		case rotated:
+			writeToken(w, "second-access-token", "", 3600)
+		default:
+			http.Error(w, "unexpected refresh token", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(endpoint.Close)
+
+	m := NewManager(Config{
+		ClientID: "client-id",
+		Endpoint: oauth2.Endpoint{TokenURL: endpoint.URL, AuthStyle: oauth2.AuthStyleInParams},
+	}, testLogger())
+	m.flowID = flowID
+	m.complete(flowID, &oauth2.Token{
+		AccessToken: "expired-access-token", RefreshToken: original, Expiry: time.Now().Add(-time.Hour),
+	}, nil)
+
+	waiters, cancel := context.WithCancel(ctx)
+	defer cancel()
+	waiting := make(chan struct{}, waiterCount)
+	finished := make(chan error, waiterCount)
+	for range waiterCount {
+		go func() {
+			_, err := m.AccessTokenContext(refreshWaitContext{Context: waiters, waiting: waiting})
+			finished <- err
+		}()
+	}
+	for range waiterCount {
+		select {
+		case <-waiting:
+		case <-ctx.Done():
+			t.Fatal("caller did not wait for the shared refresh")
+		}
+	}
+	select {
+	case token := <-requests:
+		require.Equal(t, original, token)
+	case <-ctx.Done():
+		t.Fatal("initial token refresh did not reach the endpoint")
+	}
+	m.mu.Lock()
+	refresh := m.refresh
+	m.mu.Unlock()
+	require.NotNil(t, refresh)
+
+	cancel()
+	for range waiterCount {
+		select {
+		case err := <-finished:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-ctx.Done():
+			t.Fatal("caller did not cancel while the token response was held")
+		}
+	}
+	select {
+	case <-refresh.done:
+		t.Fatal("shared refresh ended before the token response was released")
+	default:
+	}
+	close(release)
+	select {
+	case <-refresh.done:
+	case <-ctx.Done():
+		t.Fatal("shared refresh did not finish after all callers canceled")
+	}
+
+	token, err := m.AccessTokenContext(ctx)
+	require.NoError(t, err)
+	select {
+	case sent := <-requests:
+		assert.Equal(t, rotated, sent, "later refresh must use the rotated credential")
+	default:
+		t.Error("later refresh did not reach the endpoint")
+	}
+	assert.Empty(t, requests, "expected exactly two refresh requests")
+	require.Equal(t, "second-access-token", token)
 }
 
 func TestNewAuthorizationSupersedesPendingTokenRefresh(t *testing.T) {
