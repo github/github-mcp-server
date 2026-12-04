@@ -187,7 +187,7 @@ func searchHandler(
 	}
 	result, resp, err := client.Search.Issues(ctx, query, opts)
 	if err != nil {
-		return utils.NewToolResultErrorFromErr(errorPrefix, err), output, nil
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, errorPrefix, resp, err), output, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
