@@ -10,6 +10,7 @@ import (
 
 	"github.com/github/github-mcp-server/v2/internal/requeststate"
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -789,6 +790,44 @@ func TestDeleteAutomationRequiresMatchingConfirmation(t *testing.T) {
 			require.True(t, result.IsError)
 			assert.Contains(t, getErrorResult(t, result).Text, tc.wantError)
 			assert.Zero(t, requestCount)
+		})
+	}
+}
+
+func TestAgentAutomationResultsCarryIFCLabels(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		tool     inventory.ServerTool
+		args     map[string]any
+		response string
+	}{
+		{
+			name:     "single request",
+			tool:     GetAutomation(translations.NullTranslationHelper),
+			args:     map[string]any{"owner": "octo-org", "repo": "octo-repo", "automation_id": "automation-id"},
+			response: `{"id":"automation-id","name":"Issue triage"}`,
+		},
+		{
+			name:     "custom execution",
+			tool:     GetCopilotTaskStatus(translations.NullTranslationHelper),
+			args:     map[string]any{"task_id": copilotTaskIDForTest},
+			response: copilotTaskStatusResponseForTest(1, "failed"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			httpClient := MockHTTPClientWithHandler(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.response))
+			})
+			deps := BaseDeps{Client: mustNewGHClient(t, httpClient), featureChecker: featureCheckerFor(FeatureFlagIFCLabels)}
+			request := createMCPRequest(tc.args)
+			result, err := tc.tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			assert.Equal(t, ifc.PrivateUntrusted(), result.Meta["ifc"])
 		})
 	}
 }

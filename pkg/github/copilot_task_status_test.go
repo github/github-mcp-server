@@ -2,8 +2,11 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/stretchr/testify/assert"
@@ -82,6 +85,24 @@ func TestGetCopilotTaskStatusRejectsInvalidTasks(t *testing.T) {
 				`{"id":"session-1","task_id":"00000000-0000-0000-0000-000000000000","state":"failed","created_at":"2026-11-10T08:52:20Z"}]}`,
 			wantError: "a session belongs to a different task",
 		},
+		{
+			name:      "more than 100 sessions",
+			taskID:    copilotTaskIDForTest,
+			response:  copilotTaskStatusResponseForTest(copilotTaskStatusSessionLimit+1, "failed"),
+			wantError: "task has more than 100 sessions; no partial status is returned",
+		},
+		{
+			name:      "metadata over 256 KiB",
+			taskID:    copilotTaskIDForTest,
+			response:  copilotTaskStatusResponseForTest(copilotTaskStatusSessionLimit, strings.Repeat("x", 3<<10)),
+			wantError: "task status metadata exceeds 256 KiB; no partial status is returned",
+		},
+		{
+			name:      "upstream response over 4 MiB",
+			taskID:    copilotTaskIDForTest,
+			response:  copilotTaskStatusResponseForTest(1, "failed") + strings.Repeat(" ", copilotTaskStatusResponseLimit),
+			wantError: "Copilot task status response exceeds 4 MiB; no partial status is returned",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -103,4 +124,32 @@ func TestGetCopilotTaskStatusRejectsInvalidTasks(t *testing.T) {
 			assert.Contains(t, getTextResult(t, result).Text, tc.wantError)
 		})
 	}
+}
+
+func TestGetCopilotTaskStatusAppliesTimeout(t *testing.T) {
+	t.Parallel()
+
+	httpClient := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		deadline, ok := r.Context().Deadline()
+		assert.True(t, ok)
+		assert.WithinDuration(t, time.Now().Add(copilotTaskStatusTimeout), deadline, 5*time.Second)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(copilotTaskStatusResponseForTest(1, "failed")))
+	})
+	deps := BaseDeps{Client: mustNewGHClient(t, httpClient)}
+	request := createMCPRequest(map[string]any{"task_id": copilotTaskIDForTest})
+
+	tool := GetCopilotTaskStatus(translations.NullTranslationHelper)
+	result, err := tool.Handler(nil)(ContextWithDeps(context.Background(), deps), &request)
+
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+}
+
+func copilotTaskStatusResponseForTest(sessions int, errorMessage string) string {
+	parts := make([]string, sessions)
+	for i := range parts {
+		parts[i] = fmt.Sprintf(`{"id":"session-%d","state":"failed","created_at":"2026-11-10T08:52:20Z","error":{"message":%q}}`, i, errorMessage)
+	}
+	return `{"id":"` + copilotTaskIDForTest + `","state":"completed","created_at":"2026-11-10T08:52:19Z","sessions":[` + strings.Join(parts, ",") + `]}`
 }

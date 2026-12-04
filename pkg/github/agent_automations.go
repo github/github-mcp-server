@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/sanitize"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
@@ -120,7 +121,6 @@ type agentAutomationRequest struct {
 	noBody         bool
 	successMessage string
 	confirmation   *agentAutomationConfirmation
-	project        func(json.RawMessage) (json.RawMessage, error)
 	// execute replaces the single request for operations that need several requests.
 	execute func(context.Context, *github.Client) (*mcp.CallToolResult, json.RawMessage, error)
 }
@@ -183,7 +183,8 @@ func newAgentAutomationTool[Input any](
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, err
 			}
 			if request.execute != nil {
-				return request.execute(ctx, client)
+				result, output, err := request.execute(ctx, client)
+				return attachStaticIFCLabel(ctx, deps, result, ifc.PrivateUntrusted()), output, err
 			}
 
 			httpRequest, err := newAgentAutomationHTTPRequest(ctx, client, request)
@@ -229,12 +230,6 @@ func newAgentAutomationTool[Input any](
 				}
 				return utils.NewToolResultError("GitHub agent automations returned an empty response"), nil, nil
 			}
-			if request.project != nil {
-				response, err = request.project(response)
-				if err != nil {
-					return utils.NewToolResultErrorFromErr("failed to read GitHub agent automations response", err), nil, nil
-				}
-			}
 			if httpResponse.Cursor != "" {
 				response, err = withAutomationNextCursor(response, httpResponse.Cursor)
 				if err != nil {
@@ -245,7 +240,8 @@ func newAgentAutomationTool[Input any](
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to sanitize GitHub agent automation response", err), nil, nil
 			}
-			return utils.NewToolResultText(string(sanitizedResponse)), sanitizedResponse, nil
+			// Automation data can be private and include user-authored text.
+			return attachStaticIFCLabel(ctx, deps, utils.NewToolResultText(string(sanitizedResponse)), ifc.PrivateUntrusted()), sanitizedResponse, nil
 		},
 		rejectUnknownAutomationArguments(inputSchema),
 	)
