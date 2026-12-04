@@ -132,6 +132,10 @@ func (m *Manager) accessToken(ctx context.Context) (string, uint64, error) {
 			return "", 0, err
 		}
 		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return "", 0, err
+		}
 		generation := m.tokenGeneration
 		if m.source == nil {
 			m.mu.Unlock()
@@ -154,12 +158,12 @@ func (m *Manager) accessToken(ctx context.Context) (string, uint64, error) {
 			return "", 0, ctx.Err()
 		case <-refresh.done:
 		}
-		if err := ctx.Err(); err != nil {
-			return "", 0, err
-		}
 		m.mu.Lock()
 		current := m.tokenGeneration == generation
 		m.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
 		if current {
 			return refresh.accessToken, generation, nil
 		}
@@ -228,6 +232,10 @@ func (m *Manager) Authenticate(ctx context.Context, prompter Prompter) (*Outcome
 		}
 
 		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 		switch m.status {
 		case statusAwaitingUser:
 			ua := m.pending

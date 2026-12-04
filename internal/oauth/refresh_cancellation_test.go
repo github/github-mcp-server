@@ -85,6 +85,98 @@ func TestAlreadyCanceledAuthorizationDoesNotStartTokenRefresh(t *testing.T) {
 	assert.Zero(t, source.calls.Load())
 }
 
+type observedContextCheck struct {
+	context.Context
+	afterCheck func()
+}
+
+func (c observedContextCheck) Err() error {
+	err := c.Context.Err()
+	if err == nil {
+		c.afterCheck()
+	}
+	return err
+}
+
+func TestTokenLookupRechecksCancellationAfterLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token *oauth2.Token
+	}{
+		{name: "cached token", token: &oauth2.Token{AccessToken: "cached-token"}},
+		{name: "refresh needed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				source := &gatedRefreshSource{started: make(chan struct{}), release: make(chan struct{})}
+				close(source.release)
+				m := NewManager(Config{}, testLogger())
+				m.source, m.token = source, tc.token
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				checked := make(chan struct{})
+				caller := observedContextCheck{Context: ctx, afterCheck: func() { close(checked) }}
+				result := make(chan error, 1)
+
+				m.mu.Lock()
+				go func() {
+					token, err := m.AccessTokenContext(caller)
+					assert.Empty(t, token)
+					result <- err
+				}()
+				<-checked
+				cancel()
+				m.mu.Unlock()
+
+				assert.ErrorIs(t, <-result, context.Canceled)
+				synctest.Wait()
+				assert.Zero(t, source.calls.Load(), "canceled caller started a refresh")
+			})
+		})
+	}
+}
+
+func TestAuthenticateRechecksCancellationBeforeStartingLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &blockingTokenSource{entered: make(chan struct{}), release: make(chan struct{})}
+		m := NewManager(Config{}, testLogger())
+		m.source = source
+		m.inDocker = func() bool {
+			t.Error("canceled caller started preparing a login")
+			return true
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		checked := make(chan struct{})
+		resume := make(chan struct{})
+		caller := observedContextCheck{Context: ctx, afterCheck: func() {
+			select {
+			case <-source.entered:
+				// Let the refresh result finish its cancellation check before canceling.
+				close(checked)
+				<-resume
+			default:
+			}
+		}}
+		result := make(chan error, 1)
+		go func() {
+			out, err := m.Authenticate(caller, nil)
+			assert.Nil(t, out)
+			result <- err
+		}()
+		<-source.entered
+		close(source.release)
+		<-checked
+		m.mu.Lock()
+		cancel()
+		close(resume)
+		m.mu.Unlock()
+
+		assert.ErrorIs(t, <-result, context.Canceled)
+		assert.Empty(t, m.flowID, "canceled caller claimed a login flow")
+	})
+}
+
 type refreshWaitContext struct {
 	context.Context
 	waiting chan<- struct{}
