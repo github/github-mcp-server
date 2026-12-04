@@ -364,7 +364,7 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 	legacyResult, err := getMeTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
 	require.NoError(t, err)
 	assert.Equal(t, `{"login":"testuser","profile_url":"https://github.com/testuser","details":{"public_repos":0,"public_gists":0,"followers":0,"following":0,"created_at":"2020-01-02T03:04:05Z","updated_at":"0001-01-01T00:00:00Z"}}`, getTextResult(t, legacyResult).Text)
-	require.NoError(t, outputSchemas["get_me"].Validate(result.StructuredContent))
+	require.NoError(t, outputSchemas["get_me"].Validate(mustJSONValue(t, result.StructuredContent)))
 
 	result, err = clientSession.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "get_teams",
@@ -381,7 +381,7 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 	legacyResult, err = getTeamsTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
 	require.NoError(t, err)
 	assert.Equal(t, `[{"org":"testorg","teams":[{"name":"team1","slug":"team1","description":"Team 1"}]}]`, getTextResult(t, legacyResult).Text)
-	require.NoError(t, outputSchemas["get_teams"].Validate(result.StructuredContent))
+	require.NoError(t, outputSchemas["get_teams"].Validate(mustJSONValue(t, result.StructuredContent)))
 	assert.Equal(t, 2, graphQLCalls)
 
 	result, err = clientSession.CallTool(context.Background(), &mcp.CallToolParams{
@@ -399,7 +399,7 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 	legacyResult, err = teamMembersTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
 	require.NoError(t, err)
 	assert.Equal(t, `["user1","user2"]`, getTextResult(t, legacyResult).Text)
-	require.NoError(t, outputSchemas["get_team_members"].Validate(result.StructuredContent))
+	require.NoError(t, outputSchemas["get_team_members"].Validate(mustJSONValue(t, result.StructuredContent)))
 	assert.Equal(t, 4, graphQLCalls)
 
 	result, err = clientSession.CallTool(context.Background(), &mcp.CallToolParams{
@@ -450,7 +450,7 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		require.NoError(t, err)
 		assert.JSONEq(t, tc.structured, string(structuredJSON))
 		assert.JSONEq(t, string(structuredJSON), getTextResult(t, result).Text)
-		require.NoError(t, outputSchemas[tc.name].Validate(result.StructuredContent))
+		require.NoError(t, outputSchemas[tc.name].Validate(mustJSONValue(t, result.StructuredContent)))
 	}
 
 	failGetMe = true
