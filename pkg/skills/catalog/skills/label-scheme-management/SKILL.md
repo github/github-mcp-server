@@ -10,7 +10,7 @@ issue already carrying it. This is a repository-wide edit dressed up as a small 
 
 ## Sequence
 
-1. **See the whole set at once.** `list_label` returns every label ordered by issue
+1. **See the label set.** `list_label` returns a page of labels ordered by issue
    count, most used first. That ordering is the audit: the tail is where the dead
    vocabulary lives.
 2. **Find out what is actually in use.** For anything you are considering changing,

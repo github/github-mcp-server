@@ -100,14 +100,10 @@ go test ./pkg/github -run TestGetMe
 
 ### Important Scripts (script/ directory)
 
-- **script/lint** - Runs `gofmt` + `golangci-lint`. **MUST RUN** before committing
-- **script/test** - Runs `go test -race ./...` (full test suite)
-- **script/generate-docs** - Updates README.md tool documentation. Run after tool changes
 - **script/licenses** - Updates third-party license files when dependencies change
 - **script/licenses-check** - Validates license compliance (runs in CI)
 - **script/get-me** - Quick test script for get_me tool
 - **script/get-discussions** - Quick test for discussions
-- **script/tag-release** - **NEVER USE THIS** - releases are managed separately
 
 ## GitHub Workflows (CI/CD)
 
@@ -130,7 +126,7 @@ Located in `.github/workflows/`:
 
 - Use `testify` for assertions (`require` for critical checks, `assert` for non-blocking)
 - Tests are in `*_test.go` files alongside implementation (internal and external test packages)
-- Mock GitHub API with `go-github-mock` (REST) or `githubv4mock` (GraphQL)
+- Mock GitHub API with the in-repo `MockHTTPClientWithHandlers` helper (REST) or `githubv4mock` (GraphQL)
 - Test structure for tools:
   1. Test tool snapshot
   2. Verify critical schema properties (e.g., ReadOnly annotation)
@@ -241,7 +237,7 @@ after updating them, refresh its digest with
 
 ## Environment Variables
 
-- **GITHUB_PERSONAL_ACCESS_TOKEN** - Required for server operation and e2e tests
+- **GITHUB_PERSONAL_ACCESS_TOKEN** - Optional static-token authentication for stdio; alternatively configure GitHub App authentication or OAuth login.
 - **GITHUB_HOST** - For GitHub Enterprise Server (prefix with `https://`)
 - **GITHUB_TOOLSETS** - Comma-separated toolset list (overrides --toolsets flag)
 - **GITHUB_READ_ONLY** - Set to "1" for read-only mode
@@ -284,4 +280,3 @@ server.json         - MCP server registry metadata
 4. For specific test files, use `go test ./path -run TestName` not full suite
 5. Toolsnaps are API documentation - treat changes seriously
 6. Build/test/lint are very fast (~1s each) - run frequently
-7. CI failures for docs-check or license-check have simple fixes (run the script)

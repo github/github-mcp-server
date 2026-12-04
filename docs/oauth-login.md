@@ -100,7 +100,7 @@ variable equivalent). Flags apply only to the `stdio` command.
 |------|----------------------|-------------|
 | `--oauth-client-id` | `GITHUB_OAUTH_CLIENT_ID` | OAuth App or GitHub App client ID. Enables OAuth login when no token is set. Defaults to the baked-in app on github.com for official builds. |
 | `--oauth-client-secret` | `GITHUB_OAUTH_CLIENT_SECRET` | Client secret, **if your app requires one**. For distributed clients this is a public, non-confidential credential. |
-| `--oauth-scopes` | `GITHUB_OAUTH_SCOPES` | Comma-separated scopes to request. Also [filters tools](#scope-filtering) to those scopes. Defaults to the full supported set. |
+| `--oauth-scopes` | `GITHUB_OAUTH_SCOPES` | Comma-separated scopes to request. Also [filters tools](#scope-filtering) to those scopes. Defaults to a lower-risk subset; additional scopes require explicit opt-in. |
 | `--oauth-callback-port` | `GITHUB_OAUTH_CALLBACK_PORT` | Fixed local port for the callback server. Defaults to a random port; set a fixed port when mapping it through Docker. |
 
 A static token still takes precedence: if `GITHUB_PERSONAL_ACCESS_TOKEN` is set,
@@ -109,7 +109,7 @@ the server uses it and skips OAuth entirely.
 ## Scope filtering
 
 The scopes you request determine which tools are exposed. Requesting the full
-supported set (the default) hides no tools. Narrowing `--oauth-scopes` both
+supported set explicitly avoids scope-based tool hiding. Narrowing `--oauth-scopes` both
 narrows the token's grant **and** filters out tools that would need a scope you
 didn't request, so the tool list reflects what the token can actually do.
 

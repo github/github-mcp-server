@@ -299,8 +299,7 @@ type StdioServerConfig struct {
 
 	// OAuthScopes are the scopes requested during OAuth login. They double as
 	// the scope set for tool filtering: tools requiring a scope outside this set
-	// are hidden. The default set is the full supported list, which hides
-	// nothing; an explicit, narrower list filters accordingly.
+	// are hidden.
 	OAuthScopes []string
 
 	// TokenProvider supplies a token for each GitHub API request.
@@ -342,8 +341,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	logger.Info("starting server", "version", cfg.Version, "host", cfg.Host, "readOnly", cfg.ReadOnly, "lockdownEnabled", cfg.LockdownMode)
 
 	// Determine the scope set used to filter tools. Classic PATs expose their
-	// granted scopes via the API; OAuth uses the requested scopes (the default
-	// set hides nothing, a narrower explicit set filters accordingly). Other
+	// granted scopes via the API; OAuth uses the requested scopes. Other
 	// token types don't advertise scopes, so filtering is skipped.
 	var tokenScopes []string
 	switch {
