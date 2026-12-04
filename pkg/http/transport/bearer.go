@@ -42,7 +42,12 @@ func (t *BearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if !t.hostAllowed(req.URL.Host) {
 		req.Header.Del(headers.AuthorizationHeader)
 	} else if token != "" {
-		req.Header.Set(headers.AuthorizationHeader, "Bearer "+token)
+		scheme := "Bearer "
+		if req.Method == http.MethodPost && req.URL.Scheme == "https" && req.URL.Host == "uploads.github.com" && req.URL.Path == "/user-attachments/assets" {
+			// The native attachment endpoint uses the token scheme used by GitHub CLI.
+			scheme = "token "
+		}
+		req.Header.Set(headers.AuthorizationHeader, scheme+token)
 	}
 
 	// Check for GraphQL-Features in context and add header if present

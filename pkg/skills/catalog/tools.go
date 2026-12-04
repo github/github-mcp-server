@@ -26,7 +26,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"issue-authoring": {
 		required: [][]string{{"search_issues"}, {"issue_write", "create_issue"}},
-		optional: []string{"issue_read", "list_issue_types", "list_issue_fields", "list_label", "sub_issue_write", "add_sub_issue", "remove_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type"},
+		optional: []string{"issue_read", "list_issue_types", "list_issue_fields", "list_label", "sub_issue_write", "add_sub_issue", "remove_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type", "upload_attachment"},
 	},
 	"issue-backlog-triage": {
 		required: [][]string{{"list_issues"}, {"issue_write", "update_issue_state"}},
@@ -45,7 +45,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"pull-request-authoring": {
 		required: [][]string{{"create_pull_request"}},
-		optional: []string{"list_branches", "list_commits", "update_pull_request", "pull_request_read", "update_pull_request_branch", "actions_list", "merge_pull_request", "enable_pull_request_auto_merge", "fork_repository", "get_file_contents", "request_pull_request_reviewers", "update_pull_request_body", "update_pull_request_draft_state", "update_pull_request_state", "update_pull_request_title"},
+		optional: []string{"list_branches", "list_commits", "update_pull_request", "pull_request_read", "update_pull_request_branch", "actions_list", "merge_pull_request", "enable_pull_request_auto_merge", "fork_repository", "get_file_contents", "request_pull_request_reviewers", "update_pull_request_body", "update_pull_request_draft_state", "update_pull_request_state", "update_pull_request_title", "upload_attachment"},
 	},
 	"pull-request-code-review": {
 		required: [][]string{{"pull_request_read"}, {"pull_request_review_write", "create_pull_request_review"}, {"pull_request_review_write", "submit_pending_pull_request_review"}, {"add_comment_to_pending_review", "add_pull_request_review_comment"}},
