@@ -11,6 +11,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// completionResultLimit is the most values a completion response returns.
+const completionResultLimit = 100
+
+// completionPageLimit is the most list pages one branch or tag completion
+// reads. A prefix that matches nothing would otherwise read every ref.
+const completionPageLimit = 10
+
+// errTooManyRefPages is returned when a branch or tag completion reaches
+// completionPageLimit with refs left unread, rather than a list that may be
+// missing matches.
+var errTooManyRefPages = fmt.Errorf("read %d pages of refs without finishing; type a longer prefix", completionPageLimit)
+
 // CompleteHandler defines function signature for completion handlers
 type CompleteHandler func(ctx context.Context, client *github.Client, resolved map[string]string, argValue string) ([]string, error)
 
@@ -63,15 +75,19 @@ func RepositoryResourceCompletionHandler(getClient GetClientFn) func(ctx context
 		if values == nil {
 			values = []string{}
 		}
-		if len(values) > 100 {
-			values = values[:100]
+		// A resolver may stop reading once it has more than the limit, so the
+		// full count is unknown when values are cut. Leave Total unset then.
+		total, hasMore := len(values), false
+		if len(values) > completionResultLimit {
+			values = values[:completionResultLimit]
+			total, hasMore = 0, true
 		}
 
 		return &mcp.CompleteResult{
 			Completion: mcp.CompletionResultDetails{
 				Values:  values,
-				Total:   len(values),
-				HasMore: false,
+				Total:   total,
+				HasMore: hasMore,
 			},
 		}, nil
 	}
@@ -160,15 +176,25 @@ func completeBranch(ctx context.Context, client *github.Client, resolved map[str
 	if owner == "" || repo == "" {
 		return values, errors.New("owner or repo not specified")
 	}
-	branches, _, _ := client.Repositories.ListBranches(ctx, owner, repo, nil)
-
-	for _, branch := range branches {
-		if argValue == "" || strings.HasPrefix(branch.GetName(), argValue) {
-			values = append(values, branch.GetName())
+	opts := &github.BranchListOptions{PerPage: 100}
+	for page := 1; ; page++ {
+		branches, resp, err := client.Repositories.ListBranches(ctx, owner, repo, opts)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if len(values) > 100 {
-		values = values[:100]
+		for _, branch := range branches {
+			if argValue == "" || strings.HasPrefix(branch.GetName(), argValue) {
+				values = append(values, branch.GetName())
+			}
+		}
+		// One value past the limit is enough for the handler to report hasMore.
+		if len(values) > completionResultLimit || resp.NextPage == 0 {
+			break
+		}
+		if page >= completionPageLimit {
+			return nil, errTooManyRefPages
+		}
+		opts.Page = resp.NextPage
 	}
 	return values, nil
 }
@@ -200,15 +226,25 @@ func completeTag(ctx context.Context, client *github.Client, resolved map[string
 	if owner == "" || repo == "" {
 		return nil, errors.New("owner or repo not specified")
 	}
-	tags, _, _ := client.Repositories.ListTags(ctx, owner, repo, nil)
+	opts := &github.ListOptions{PerPage: 100}
 	var values []string
-	for _, tag := range tags {
-		if argValue == "" || strings.Contains(tag.GetName(), argValue) {
-			values = append(values, tag.GetName())
+	for page := 1; ; page++ {
+		tags, resp, err := client.Repositories.ListTags(ctx, owner, repo, opts)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if len(values) > 100 {
-		values = values[:100]
+		for _, tag := range tags {
+			if argValue == "" || strings.Contains(tag.GetName(), argValue) {
+				values = append(values, tag.GetName())
+			}
+		}
+		if len(values) > completionResultLimit || resp.NextPage == 0 {
+			break
+		}
+		if page >= completionPageLimit {
+			return nil, errTooManyRefPages
+		}
+		opts.Page = resp.NextPage
 	}
 	return values, nil
 }
