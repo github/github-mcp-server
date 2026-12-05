@@ -1584,6 +1584,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **search_commits** - Search commits
   - **OAuth Challenge Scopes**: `repo`
+  - `fields`: Subset of fields to return for each commit search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'commit' in particular drops the largest per-result data. (string[], optional)
   - `order`: Sort order (string, optional)
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
@@ -1592,6 +1593,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **search_repositories** - Search repositories
   - **OAuth Challenge Scopes**: `repo`
+  - `fields`: Subset of fields to return for each repository search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields (e.g. 'full_name', 'html_url', 'language'). (string[], optional)
   - `minimal_output`: Return minimal repository information (default: true). When false, modern clients receive additional curated repository details, not the complete GitHub API object. Legacy clients retain full GitHub API repository objects. (boolean, optional)
   - `order`: Sort order (string, optional)
   - `page`: Page number for pagination (min 1) (number, optional)

@@ -7,6 +7,21 @@
   "description": "Search for commits across GitHub repositories using GitHub's commit search syntax. Useful for finding specific changes, authors, or messages across one or many repositories. Searches the default branch only.",
   "inputSchema": {
     "properties": {
+      "fields": {
+        "description": "Subset of fields to return for each commit search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'commit' in particular drops the largest per-result data.",
+        "items": {
+          "enum": [
+            "sha",
+            "html_url",
+            "commit",
+            "author",
+            "committer",
+            "repository"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "order": {
         "description": "Sort order",
         "enum": [
@@ -294,41 +309,11 @@
                 "object"
               ]
             },
-            "files": {
-              "items": {
-                "additionalProperties": false,
-                "properties": {
-                  "additions": {
-                    "type": "integer"
-                  },
-                  "changes": {
-                    "type": "integer"
-                  },
-                  "deletions": {
-                    "type": "integer"
-                  },
-                  "filename": {
-                    "type": "string"
-                  },
-                  "patch": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "filename"
-                ],
-                "type": "object"
-              },
+            "html_url": {
               "type": [
                 "null",
-                "array"
+                "string"
               ]
-            },
-            "html_url": {
-              "type": "string"
             },
             "repository": {
               "additionalProperties": false,
@@ -352,31 +337,12 @@
               ]
             },
             "sha": {
-              "type": "string"
-            },
-            "stats": {
-              "additionalProperties": false,
-              "properties": {
-                "additions": {
-                  "type": "integer"
-                },
-                "deletions": {
-                  "type": "integer"
-                },
-                "total": {
-                  "type": "integer"
-                }
-              },
               "type": [
                 "null",
-                "object"
+                "string"
               ]
             }
           },
-          "required": [
-            "sha",
-            "html_url"
-          ],
           "type": "object"
         },
         "type": [

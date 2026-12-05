@@ -266,6 +266,154 @@ func Test_SearchIssues_FieldsTelemetry(t *testing.T) {
 		map[string]any{"query": "bug"})
 }
 
+// --- search_repositories --------------------------------------------------
+
+func mockRepositoriesSearchResult() *github.RepositoriesSearchResult {
+	return &github.RepositoriesSearchResult{
+		Total:             github.Ptr(1),
+		IncompleteResults: github.Ptr(false),
+		Repositories: []*github.Repository{
+			{
+				ID:              github.Ptr(int64(42)),
+				Name:            github.Ptr("my-repo"),
+				FullName:        github.Ptr("octocat/my-repo"),
+				Description:     github.Ptr("A very long repository description that inflates context size."),
+				HTMLURL:         github.Ptr("https://github.com/octocat/my-repo"),
+				Language:        github.Ptr("Go"),
+				StargazersCount: github.Ptr(100),
+				ForksCount:      github.Ptr(10),
+				OpenIssuesCount: github.Ptr(5),
+				Private:         github.Ptr(false),
+				Fork:            github.Ptr(false),
+				Archived:        github.Ptr(false),
+				DefaultBranch:   github.Ptr("main"),
+				Topics:          []string{"mcp", "go"},
+			},
+		},
+	}
+}
+
+func Test_SearchRepositories_FieldFiltering(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		minimalOutput bool
+	}{
+		{name: "minimal_output=true", minimalOutput: true},
+		{name: "minimal_output=false", minimalOutput: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverTool := SearchRepositories(translations.NullTranslationHelper)
+			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetSearchRepositories: mockResponse(t, http.StatusOK, mockRepositoriesSearchResult()),
+			}))
+			deps := BaseDeps{Client: client}
+			handler := serverTool.Handler(deps)
+
+			request := createMCPRequest(map[string]any{
+				"query":          "org:octocat",
+				"minimal_output": tc.minimalOutput,
+				"fields":         []any{"full_name", "html_url"},
+			})
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			textContent := getTextResult(t, result)
+			var parsed struct {
+				TotalCount        int              `json:"total_count"`
+				IncompleteResults bool             `json:"incomplete_results"`
+				Items             []map[string]any `json:"items"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(textContent.Text), &parsed))
+			require.Equal(t, 1, parsed.TotalCount)
+			require.Len(t, parsed.Items, 1)
+			assert.Equal(t, map[string]any{
+				"full_name": "octocat/my-repo",
+				"html_url":  "https://github.com/octocat/my-repo",
+			}, parsed.Items[0])
+		})
+	}
+}
+
+func Test_SearchRepositories_FieldsTelemetry(t *testing.T) {
+	serverTool := SearchRepositories(translations.NullTranslationHelper)
+	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetSearchRepositories: mockResponse(t, http.StatusOK, mockRepositoriesSearchResult()),
+	}))
+
+	assertFieldsTelemetry(t, serverTool, client, "search_repositories",
+		map[string]any{"query": "org:octocat", "fields": []any{"full_name", "html_url"}},
+		map[string]any{"query": "org:octocat"})
+}
+
+// --- search_commits -------------------------------------------------------
+
+func mockCommitsSearchResult() *github.CommitsSearchResult {
+	return &github.CommitsSearchResult{
+		Total:             github.Ptr(1),
+		IncompleteResults: github.Ptr(false),
+		Commits: []*github.CommitResult{
+			{
+				SHA:     github.Ptr("abc123def456"),
+				HTMLURL: github.Ptr("https://github.com/octocat/my-repo/commit/abc123def456"),
+				Commit: &github.Commit{
+					Message: github.Ptr("fix: handle edge case in parser with a detailed explanation"),
+				},
+				Author: &github.User{
+					Login: github.Ptr("octocat"),
+				},
+				Repository: &github.Repository{
+					FullName: github.Ptr("octocat/my-repo"),
+					HTMLURL:  github.Ptr("https://github.com/octocat/my-repo"),
+					Private:  github.Ptr(false),
+				},
+			},
+		},
+	}
+}
+
+func Test_SearchCommits_FieldFiltering(t *testing.T) {
+	serverTool := SearchCommits(translations.NullTranslationHelper)
+	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetSearchCommits: mockResponse(t, http.StatusOK, mockCommitsSearchResult()),
+	}))
+	deps := BaseDeps{Client: client}
+	handler := serverTool.Handler(deps)
+
+	request := createMCPRequest(map[string]any{
+		"query":  "repo:octocat/my-repo fix",
+		"fields": []any{"sha", "html_url"},
+	})
+	result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+
+	textContent := getTextResult(t, result)
+	var parsed struct {
+		TotalCount        int              `json:"total_count"`
+		IncompleteResults bool             `json:"incomplete_results"`
+		Items             []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(textContent.Text), &parsed))
+	require.Equal(t, 1, parsed.TotalCount)
+	require.Len(t, parsed.Items, 1)
+	assert.Equal(t, map[string]any{
+		"sha":      "abc123def456",
+		"html_url": "https://github.com/octocat/my-repo/commit/abc123def456",
+	}, parsed.Items[0])
+}
+
+func Test_SearchCommits_FieldsTelemetry(t *testing.T) {
+	serverTool := SearchCommits(translations.NullTranslationHelper)
+	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetSearchCommits: mockResponse(t, http.StatusOK, mockCommitsSearchResult()),
+	}))
+
+	assertFieldsTelemetry(t, serverTool, client, "search_commits",
+		map[string]any{"query": "repo:octocat/my-repo fix", "fields": []any{"sha", "html_url"}},
+		map[string]any{"query": "repo:octocat/my-repo fix"})
+}
+
 // --- list_issues (GraphQL) ------------------------------------------------
 
 // listIssuesFieldsQuery and listIssuesFieldsVars mirror the exact GraphQL query
