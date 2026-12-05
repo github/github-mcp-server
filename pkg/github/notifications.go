@@ -114,7 +114,7 @@ func ListNotifications(t translations.TranslationHelperFunc) inventory.ServerToo
 
 			// Parse time parameters if provided
 			if since != "" {
-				sinceTime, err := time.Parse(time.RFC3339, since)
+				sinceTime, err := parseISOTimestamp(since)
 				if err != nil {
 					return utils.NewToolResultError(fmt.Sprintf("invalid since time format, should be RFC3339/ISO8601: %v", err)), nil, nil
 				}
@@ -122,7 +122,7 @@ func ListNotifications(t translations.TranslationHelperFunc) inventory.ServerToo
 			}
 
 			if before != "" {
-				beforeTime, err := time.Parse(time.RFC3339, before)
+				beforeTime, err := parseISOTimestamp(before)
 				if err != nil {
 					return utils.NewToolResultError(fmt.Sprintf("invalid before time format, should be RFC3339/ISO8601: %v", err)), nil, nil
 				}
@@ -310,7 +310,7 @@ func MarkAllNotificationsRead(t translations.TranslationHelperFunc) inventory.Se
 
 			var lastReadTime time.Time
 			if lastReadAt != "" {
-				lastReadTime, err = time.Parse(time.RFC3339, lastReadAt)
+				lastReadTime, err = parseISOTimestamp(lastReadAt)
 				if err != nil {
 					return utils.NewToolResultError(fmt.Sprintf("invalid lastReadAt time format, should be RFC3339/ISO8601: %v", err)), nil, nil
 				}
