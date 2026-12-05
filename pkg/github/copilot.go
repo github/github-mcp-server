@@ -160,6 +160,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 		},
 		referenceLinks: []string{
 			"https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent",
+			"https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/changing-the-ai-model#supported-models",
 		},
 	}
 
@@ -190,6 +191,14 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 						Type:        "number",
 						Description: "Issue number",
 					},
+					"model": {
+						// Les modèles disponibles dépendent du compte et des politiques GitHub.
+						// Les exemples figurent dans le texte que les clients MCP affichent.
+						Type: "string",
+						Description: "Copilot cloud agent model ID, for example gpt-6.2-astra (GPT-6.2 Astra), gpt-6.2-sol, or claude-sonnet-5.5. " +
+							"To see which models your plan and organization allow, open the issue on GitHub and select Assignees > Copilot. " +
+							"Omit this field for automatic model selection",
+					},
 					"base_ref": {
 						Type:        "string",
 						Description: "Git reference (e.g., branch) that the agent will start its work from. If not specified, defaults to the repository's default branch",
@@ -208,6 +217,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 				Owner              string `mapstructure:"owner"`
 				Repo               string `mapstructure:"repo"`
 				IssueNumber        int32  `mapstructure:"issue_number"`
+				Model              string `mapstructure:"model"`
 				BaseRef            string `mapstructure:"base_ref"`
 				CustomInstructions string `mapstructure:"custom_instructions"`
 			}
@@ -326,6 +336,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 			// Prepare agent assignment input
 			emptyString := githubv4.String("")
 			agentAssignment := &AgentAssignmentInput{
+				Model:              githubv4.String(params.Model),
 				CustomAgent:        &emptyString,
 				CustomInstructions: &emptyString,
 				TargetRepositoryID: getIssueQuery.Repository.ID,
@@ -355,9 +366,13 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 				} `graphql:"updateIssue(input: $input)"`
 			}
 
-			// Add the GraphQL-Features header for the agent assignment API
-			// The header will be read by the HTTP transport if it's configured to do so
-			ctxWithFeatures := ghcontext.WithGraphQLFeatures(ctx, "issues_copilot_assignment_api_support")
+			// GitHub expose le champ model avec cet en-tête seul. Les appels sans
+			// modèle conservent leur en-tête historique.
+			feature := "issues_copilot_assignment_api_support"
+			if params.Model != "" {
+				feature = "coding_agent_model_selection"
+			}
+			ctxWithFeatures := ghcontext.WithGraphQLFeatures(ctx, feature)
 
 			// Capture the time before assignment to filter out older PRs during polling
 			assignmentTime := time.Now().UTC()
@@ -876,6 +891,7 @@ type AgentAssignmentInput struct {
 	BaseRef            *githubv4.String `json:"baseRef,omitempty"`
 	CustomAgent        *githubv4.String `json:"customAgent,omitempty"`
 	CustomInstructions *githubv4.String `json:"customInstructions,omitempty"`
+	Model              githubv4.String  `json:"model,omitempty"`
 	TargetRepositoryID githubv4.ID      `json:"targetRepositoryId"`
 }
 

@@ -12,6 +12,8 @@ import (
 
 	"github.com/github/github-mcp-server/v2/internal/githubv4mock"
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/http/headers"
+	"github.com/github/github-mcp-server/v2/pkg/http/transport"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -879,6 +881,83 @@ func TestAssignCopilotToIssue(t *testing.T) {
 			assert.Equal(t, "owner", response["owner"])
 			assert.Equal(t, "repo", response["repo"])
 			assert.Contains(t, response["message"], "successfully assigned copilot to issue")
+		})
+	}
+}
+
+// Un modèle vide ou omis doit conserver la mutation historique, y compris son
+// en-tête. Le test vérifie le JSON reçu par GitHub indépendamment des types Go.
+func TestAssignCopilotToIssueModel(t *testing.T) {
+	t.Parallel()
+
+	tool := AssignCopilotToIssue(translations.NullTranslationHelper)
+	for _, tc := range []struct {
+		name  string
+		model *string
+	}{
+		{name: "omitted"},
+		{name: "empty", model: new("")},
+		{name: "selected", model: new("example-model")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{
+				"owner":               "owner",
+				"repo":                "repo",
+				"issue_number":        7,
+				"base_ref":            "release",
+				"custom_instructions": "Follow the release guidelines.",
+			}
+			if tc.model != nil {
+				args["model"] = *tc.model
+			}
+
+			mutations := 0
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Query     string
+					Variables struct {
+						Input struct {
+							AgentAssignment map[string]any
+						}
+					}
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+				features := r.Header.Get(headers.GraphQLFeaturesHeader)
+				switch {
+				case strings.Contains(payload.Query, "suggestedActors"):
+					assert.Empty(t, features)
+					_, _ = w.Write([]byte(`{"data":{"repository":{"suggestedActors":{"nodes":[{"id":"BOT","login":"copilot-swe-agent","__typename":"Bot"}]}}}}`))
+				case strings.Contains(payload.Query, "issue(number:"):
+					assert.Empty(t, features)
+					_, _ = w.Write([]byte(`{"data":{"repository":{"id":"REPO","issue":{"id":"ISSUE","assignees":{"nodes":[]}}}}}`))
+				case strings.Contains(payload.Query, "updateIssue(input:"):
+					mutations++
+					wantAssignment := map[string]any{
+						"baseRef":            "release",
+						"customAgent":        "",
+						"customInstructions": "Follow the release guidelines.",
+						"targetRepositoryId": "REPO",
+					}
+					wantFeature := "issues_copilot_assignment_api_support"
+					if tc.model != nil && *tc.model != "" {
+						wantAssignment["model"] = *tc.model
+						wantFeature = "coding_agent_model_selection"
+					}
+					assert.Equal(t, wantAssignment, payload.Variables.Input.AgentAssignment)
+					assert.Equal(t, wantFeature, features)
+					_, _ = w.Write([]byte(`{"data":{"updateIssue":{"issue":{"id":"ISSUE","number":7,"url":"https://github.com/owner/repo/issues/7"}}}}`))
+				default:
+					t.Fatalf("unexpected GraphQL operation: %s", payload.Query)
+				}
+			})
+			client := &http.Client{Transport: &transport.GraphQLFeaturesTransport{Transport: recorderTransport{handler: handler}}}
+			deps := BaseDeps{GQLClient: githubv4.NewClient(client)}
+			ctx := ContextWithPollConfig(ContextWithDeps(t.Context(), deps), PollConfig{MaxAttempts: 0})
+			request := createMCPRequest(args)
+			result, err := tool.Handler(deps)(ctx, &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError, "%v", result.Content)
+			assert.Equal(t, 1, mutations)
 		})
 	}
 }
