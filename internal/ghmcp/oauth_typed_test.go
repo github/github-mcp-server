@@ -334,8 +334,12 @@ func TestOAuthTypedHTTPHeaderBoundary(t *testing.T) {
 				req.Header.Set("Mcp-Protocol-Version", inventory.ProtocolVersionMultiRoundTrip)
 				req.Header.Set("Mcp-Method", "tools/call")
 				req.Header.Set("Mcp-Name", probeToolName)
-				req.Header.Set("Mcp-Param-owner", tc.owner)
-				req.Header.Set("Mcp-Param-repo", tc.repo)
+				if tc.name != "missing-required" && tc.name != "null-owner" {
+					req.Header.Set("Mcp-Param-owner", tc.owner)
+				}
+				if tc.name != "missing-required" {
+					req.Header.Set("Mcp-Param-repo", tc.repo)
+				}
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, req)
 				return rec
