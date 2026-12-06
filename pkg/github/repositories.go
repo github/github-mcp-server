@@ -2405,10 +2405,10 @@ func ListForks(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return nil, nil, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
 			pagination := repositoryPagination(input.Page, input.PerPage)
-			repos, resp, err := client.Repositories.ListForks(ctx, input.Owner, input.Repo, &github.RepositoryListForksOptions{
-				Sort:        input.Sort,
-				ListOptions: github.ListOptions{Page: pagination.Page, PerPage: pagination.PerPage},
-			})
+			opts := &github.RepositoryListForksOptions{Sort: input.Sort}
+			opts.Page = pagination.Page
+			opts.PerPage = pagination.PerPage
+			repos, resp, err := client.Repositories.ListForks(ctx, input.Owner, input.Repo, opts)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list repository forks", resp, err), nil, nil
 			}
