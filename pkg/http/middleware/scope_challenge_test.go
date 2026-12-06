@@ -37,7 +37,9 @@ func TestWithScopeChallengeScopeLookupFailure(t *testing.T) {
 				called = true
 			})))
 			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write_file","arguments":{}}}`))
-			req = req.WithContext(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "oauth-token", TokenType: utils.TokenTypeOAuthAccessToken}))
+			req = req.WithContext(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{ //nolint:gosec // Synthetic OAuth token fixture cannot authenticate.
+				Token: "oauth-token", TokenType: utils.TokenTypeOAuthAccessToken,
+			}))
 			resp := httptest.NewRecorder()
 			handler.ServeHTTP(resp, req)
 			assert.Equal(t, tc.status, resp.Code)
@@ -59,7 +61,7 @@ func TestWithScopeChallengeVerifiedEmptyScopes(t *testing.T) {
 		called = true
 	})))
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write_file","arguments":{}}}`))
-	req = req.WithContext(ghcontext.WithTokenScopes(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "oauth-token", TokenType: utils.TokenTypeOAuthAccessToken}), nil))
+	req = req.WithContext(scopeChallengeContextWithScopes(req.Context(), nil))
 	resp := httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	assert.Equal(t, http.StatusForbidden, resp.Code)
