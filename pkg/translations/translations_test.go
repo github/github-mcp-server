@@ -1,11 +1,14 @@
 package translations
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // concurrencyTestKey returns one shared key for even i and a key of its own for odd i.
@@ -17,7 +20,8 @@ func concurrencyTestKey(i int) string {
 }
 
 func TestTranslationHelperConcurrentUse(t *testing.T) {
-	translate, _ := TranslationHelper()
+	t.Chdir(t.TempDir())
+	translate, dump := TranslationHelper()
 
 	const goroutines = 64
 	got := make([]string, goroutines)
@@ -27,11 +31,23 @@ func TestTranslationHelperConcurrentUse(t *testing.T) {
 			key := concurrencyTestKey(i)
 			got[i] = translate(key, "default "+key)
 		})
+		if i%8 == 0 {
+			wg.Go(dump)
+		}
 	}
 	wg.Wait()
 
+	want := make(map[string]string, goroutines)
 	for i := range goroutines {
 		key := concurrencyTestKey(i)
-		assert.Equal(t, "default "+key, got[i])
+		want[key] = "default " + key
+		assert.Equal(t, want[key], got[i])
 	}
+
+	dump()
+	data, err := os.ReadFile("github-mcp-server-config.json")
+	require.NoError(t, err)
+	var dumped map[string]string
+	require.NoError(t, json.Unmarshal(data, &dumped))
+	assert.Equal(t, want, dumped)
 }
