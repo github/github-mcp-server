@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// concurrencyTestKey returns one shared key for even i and a key of its own for odd i.
 func concurrencyTestKey(i int) string {
 	if i%2 == 0 {
 		return "CONCURRENCY_TEST_SHARED_KEY"
