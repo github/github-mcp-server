@@ -36,7 +36,7 @@ func WithPATScopes(logger *slog.Logger, scopeFetcher scopes.FetcherInterface) fu
 				scopesList, err := scopeFetcher.FetchTokenScopes(ctx, tokenInfo.Token)
 				if err != nil {
 					logger.Warn("failed to fetch PAT scopes", "error", err)
-					next.ServeHTTP(w, r)
+					next.ServeHTTP(w, r.WithContext(ghcontext.WithTokenScopesFetchFailed(ctx)))
 					return
 				}
 

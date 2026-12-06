@@ -2,6 +2,7 @@ package scopes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,6 +18,11 @@ const OAuthScopesHeader = "X-OAuth-Scopes"
 
 // DefaultFetchTimeout is the default timeout for scope fetching requests.
 const DefaultFetchTimeout = 10 * time.Second
+
+// ErrInvalidToken indicates GitHub rejected the credential during scope lookup.
+var ErrInvalidToken = errors.New("invalid or expired token")
+
+func IsInvalidToken(err error) bool { return errors.Is(err, ErrInvalidToken) }
 
 // FetcherOptions configures the scope fetcher.
 type FetcherOptions struct {
@@ -90,7 +96,7 @@ func (f *Fetcher) FetchTokenScopes(ctx context.Context, token string) ([]string,
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("invalid or expired token")
+		return nil, ErrInvalidToken
 	}
 
 	if resp.StatusCode != http.StatusOK {
