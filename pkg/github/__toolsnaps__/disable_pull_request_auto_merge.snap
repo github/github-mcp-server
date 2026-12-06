@@ -1,12 +1,10 @@
 {
   "annotations": {
-    "destructiveHint": false,
     "idempotentHint": false,
-    "openWorldHint": true,
     "readOnlyHint": false,
-    "title": "Disable pull request auto-merge"
+    "title": "Disable Pull Request Auto-Merge"
   },
-  "description": "Disable auto-merge on a pull request, so it no longer merges automatically when requirements are met. Requires write access to the repository. Auto-merge can only be enabled when the repository allows it, and disabling requires the pull request to have auto-merge enabled.",
+  "description": "Disable auto-merge for a pull request so it no longer merges automatically when merge requirements are met. Returns an error if auto-merge is not enabled for the repository or pull request.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -23,22 +21,23 @@
     "properties": {
       "owner": {
         "description": "Repository owner",
-        "type": "string"
+        "type": "string",
+        "x-mcp-header": "owner"
       },
-      "pullNumber": {
+      "pull_number": {
         "description": "Pull request number",
-        "minimum": 1,
         "type": "number"
       },
       "repo": {
         "description": "Repository name",
-        "type": "string"
+        "type": "string",
+        "x-mcp-header": "repo"
       }
     },
     "required": [
       "owner",
       "repo",
-      "pullNumber"
+      "pull_number"
     ],
     "type": "object"
   },
@@ -46,20 +45,13 @@
   "outputSchema": {
     "additionalProperties": false,
     "properties": {
-      "auto_merge_enabled": {
-        "type": "boolean"
-      },
-      "merge_method": {
-        "description": "The merge method auto-merge will use, in GitHub's lowercase form (merge, squash, or rebase); omitted when auto-merge is disabled or no method was reported.",
-        "type": "string"
-      },
-      "node_id": {
+      "message": {
+        "description": "Operation result message.",
         "type": "string"
       }
     },
     "required": [
-      "node_id",
-      "auto_merge_enabled"
+      "message"
     ],
     "type": "object"
   }

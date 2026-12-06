@@ -133,3 +133,80 @@ func EnablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.
 	st.FeatureRule = pullRequestsGranularFeatureRule
 	return st
 }
+
+type DisablePullRequestAutoMergeInput struct {
+	Owner      string `json:"owner"`
+	Repo       string `json:"repo"`
+	PullNumber int    `json:"pull_number"`
+}
+
+// DisablePullRequestAutoMerge creates a tool to disable auto-merge for a pull request.
+func DisablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.ServerTool {
+	st := NewTool[DisablePullRequestAutoMergeInput, *RepositoryMessageOutput](
+		ToolsetMetadataPullRequests,
+		mcp.Tool{
+			Name:         "disable_pull_request_auto_merge",
+			Description:  t("TOOL_DISABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Disable auto-merge for a pull request so it no longer merges automatically when merge requirements are met. Returns an error if auto-merge is not enabled for the repository or pull request."),
+			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
+			Annotations: &mcp.ToolAnnotations{
+				Title:        t("TOOL_DISABLE_PULL_REQUEST_AUTO_MERGE_USER_TITLE", "Disable Pull Request Auto-Merge"),
+				ReadOnlyHint: false,
+			},
+			InputSchema: &jsonschema.Schema{
+				Type: "object",
+				Properties: map[string]*jsonschema.Schema{
+					"owner": {
+						Type:        "string",
+						Description: "Repository owner",
+					},
+					"repo": {
+						Type:        "string",
+						Description: "Repository name",
+					},
+					"pull_number": {
+						Type:        "number",
+						Description: "Pull request number",
+					},
+				},
+				Required: []string{"owner", "repo", "pull_number"},
+			},
+		},
+		scopes.RequireAll(scopes.Repo),
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input DisablePullRequestAutoMergeInput) (*mcp.CallToolResult, *RepositoryMessageOutput, error) {
+			if input.PullNumber < 1 || input.PullNumber > math.MaxInt32 {
+				return utils.NewToolResultError("pull_number must be a positive 32-bit integer"), nil, nil
+			}
+			client, err := deps.GetGQLClient(ctx)
+			if err != nil {
+				return utils.NewToolResultErrorFromErr("failed to get GitHub GraphQL client", err), nil, nil
+			}
+			id, err := resolvePullRequestNodeID(ctx, client, input.Owner, input.Repo, input.PullNumber)
+			if err != nil {
+				return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to get pull request", err), nil, nil
+			}
+			if id == nil || id == "" {
+				return utils.NewToolResultError("pull request not found"), nil, nil
+			}
+			mutationInput := githubv4.DisablePullRequestAutoMergeInput{
+				PullRequestID: id,
+			}
+			var mutation struct {
+				DisablePullRequestAutoMerge struct {
+					PullRequest struct {
+						ID githubv4.ID
+					}
+				} `graphql:"disablePullRequestAutoMerge(input: $input)"`
+			}
+			if err := client.Mutate(ctx, &mutation, mutationInput, nil); err != nil {
+				return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to disable pull request auto-merge", err), nil, nil
+			}
+			if mutation.DisablePullRequestAutoMerge.PullRequest.ID == nil || mutation.DisablePullRequestAutoMerge.PullRequest.ID == "" {
+				return utils.NewToolResultError("GitHub did not return a pull request after disabling auto-merge"), nil, nil
+			}
+			return pullRequestMessageResult(utils.NewToolResultText("pull request auto-merge disabled"), nil)
+		},
+		normalizePullRequestArguments("auto_merge"),
+	)
+	st.FeatureRule = pullRequestsGranularFeatureRule
+	return st
+}

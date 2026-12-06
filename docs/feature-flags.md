@@ -431,6 +431,12 @@ as output formatting) won't appear here.
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
 
+- **disable_pull_request_auto_merge** - Disable Pull Request Auto-Merge
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `pull_number`: Pull request number (number, required)
+  - `repo`: Repository name (string, required)
+
 - **enable_pull_request_auto_merge** - Enable Pull Request Auto-Merge
   - **OAuth Challenge Scopes**: `repo`
   - `commit_message`: Extra detail for merge commit (string, optional)
