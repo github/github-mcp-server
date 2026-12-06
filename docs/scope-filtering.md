@@ -79,7 +79,9 @@ For example, `get_file_contents` is always available—you can read files from a
 
 ## Graceful Degradation
 
-If the server cannot fetch a classic PAT's scopes (e.g., network issues, rate limiting), it logs a warning and shows only tools whose visibility policies allow access without verified scopes. It does not show scope-dependent tools until a later request verifies the scopes. OAuth tool calls that require scope verification return HTTP 503 during a lookup failure, without an `insufficient_scope` challenge. A confirmed invalid OAuth token returns HTTP 401 with an `invalid_token` Bearer challenge.
+In HTTP mode, if the server cannot fetch a classic PAT's scopes (e.g., network issues, rate limiting), it logs a warning and shows only tools whose visibility policies allow access without verified scopes. Scope-dependent tools reappear after a later request verifies the scopes. OAuth tool calls that require scope verification return HTTP 503 during a lookup failure, without an `insufficient_scope` challenge. A confirmed invalid OAuth token returns HTTP 401 with an `invalid_token` Bearer challenge.
+
+In stdio mode, scope lookup happens at startup. Its existing fallback is unchanged: a lookup failure logs a warning and starts without scope filtering, so all configured tools remain visible. GitHub still enforces the token's permissions when a tool calls its API.
 
 ```
 WARN: failed to fetch PAT scopes
