@@ -6,12 +6,10 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
@@ -24,29 +22,20 @@ import (
 
 var typedPullRequestProtocols = []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25", ""}
 
-func consolidatedPullRequestSession(t *testing.T, deps BaseDeps, protocol string, ui bool, flags ...inventory.FeatureFlag) (*mcp.ClientSession, map[string]*jsonschema.Resolved) {
+func consolidatedPullRequestSession(t *testing.T, deps BaseDeps, protocol string, ui bool) (*mcp.ClientSession, map[string]*jsonschema.Resolved) {
 	t.Helper()
 	tr := translations.NullTranslationHelper
 	tools := []inventory.ServerTool{
 		PullRequestRead(tr), CreatePullRequest(tr), UpdatePullRequest(tr), MergePullRequest(tr),
-		UpdatePullRequestBranch(tr), PullRequestReviewWrite(tr), PullRequestReviewWriteWithResolutionReason(tr),
+		UpdatePullRequestBranch(tr), PullRequestReviewWrite(tr),
 		AddCommentToPendingReview(tr), AddReplyToPullRequestComment(tr),
 	}
 	canonicalSchemas := make(map[string]string)
 	for _, tool := range tools {
-		if tool.Tool.Name == "pull_request_review_write" {
-			continue
-		}
 		canonicalSchemas[tool.Tool.Name] = mustMarshalJSON(t, tool.Tool.OutputSchema)
 	}
-	review := PullRequestReviewWrite(tr)
-	if slices.Contains(flags, FeatureFlagThreadResolutionReason) {
-		review = PullRequestReviewWriteWithResolutionReason(tr)
-		require.NoError(t, toolsnaps.Test("pull_request_review_write_resolution_reason", review.Tool))
-	}
-	canonicalSchemas[review.Tool.Name] = mustMarshalJSON(t, review.Tool.OutputSchema)
 	inv, err := inventory.NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).
-		WithFeatureChecker(featureCheckerFor(flags...)).Build()
+		WithFeatureChecker(featureCheckerFor()).Build()
 	require.NoError(t, err)
 	server := mcp.NewServer(&mcp.Implementation{Name: "consolidated-pull-requests", Version: "v1"}, nil)
 	server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
@@ -85,8 +74,7 @@ func consolidatedPullRequestSession(t *testing.T, deps BaseDeps, protocol string
 	session := connectCommentVisibilityClient(t, server, version)
 	list, err := session.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	// Exactly one pull_request_review_write variant is exposed for a feature set.
-	require.Len(t, list.Tools, len(tools)-1)
+	require.Len(t, list.Tools, len(tools))
 	schemas := make(map[string]*jsonschema.Resolved)
 	for _, tool := range list.Tools {
 		if protocol != inventory.ProtocolVersionMultiRoundTrip {
@@ -130,6 +118,8 @@ func consolidatedPullRequestDeps(t *testing.T) BaseDeps {
 		case path == "/repos/owner/repo/pulls/2":
 			// A sparse PR without a head SHA still yields a valid status payload.
 			write(http.StatusOK, `{"number":2,"head":{"sha":"abc"}}`)
+		case path == "/repos/owner/repo/pulls/4":
+			write(http.StatusOK, `{"number":4,"title":"Enabled","state":"open","html_url":"https://github.com/owner/repo/pull/4","auto_merge":{"merge_method":"squash","enabled_by":{"login":"octocat"}}}`)
 		case path == "/repos/owner/repo/pulls/3":
 			// A successful null API payload is normalized to the legacy zero-value PR.
 			write(http.StatusOK, `null`)
@@ -253,7 +243,8 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 		if tc.text == "null" {
 			assert.Equal(t, "null", text)
 			// Explicit wire presence is checked by the session middleware.
-			assert.Nil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.NotNil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.JSONEq(t, "null", mustMarshalJSON(t, result.StructuredContent))
 			require.NoError(t, schema.Validate(nil))
 			continue
 		}
@@ -293,10 +284,11 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 }
 
 func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
-	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`
+	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","auto_merge":null}`
 	const prRef = `{"id":"0","url":"https://github.com/owner/repo/pull/1"}`
 	cases := []typedPullRequestCase{
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": "1"}, minimalPR},
+		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 4}, `{"number":4,"title":"Enabled","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/4","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`},
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 3}, `null`},
 		{"pull_request_read", map[string]any{"method": "get_diff", "pullNumber": 1.0}, typedPRDiff},
 		{"pull_request_read", map[string]any{"method": "get_status", "pullNumber": 1}, `{"state":"success","sha":"abc","total_count":1,"statuses":[{"state":"success","context":"ci","target_url":"https://ci"}]}`},
@@ -375,7 +367,7 @@ func TestTypedPullRequestFilesLinkPagination(t *testing.T) {
 func TestTypedPullRequestReviewWriteResolutionReasonVariant(t *testing.T) {
 	for _, protocol := range typedPullRequestProtocols {
 		t.Run("protocol="+protocol, func(t *testing.T) {
-			session, schemas := consolidatedPullRequestSession(t, consolidatedPullRequestDeps(t), protocol, false, FeatureFlagThreadResolutionReason)
+			session, schemas := consolidatedPullRequestSession(t, consolidatedPullRequestDeps(t), protocol, false)
 			list, err := session.ListTools(context.Background(), nil)
 			require.NoError(t, err)
 			for _, tool := range list.Tools {
@@ -384,7 +376,7 @@ func TestTypedPullRequestReviewWriteResolutionReasonVariant(t *testing.T) {
 				}
 			}
 			runTypedPullRequestCases(t, session, schemas, []typedPullRequestCase{
-				{"pull_request_review_write", map[string]any{"Method": "resolve_thread", "ThreadID": "T_1", "resolutionReason": "OUTDATED"}, "review thread resolved successfully"},
+				{"pull_request_review_write", map[string]any{"Method": "resolve_thread", "ThreadID": "T_1", "resolutionReason": "invalid"}, "review thread resolved successfully"},
 				{"pull_request_review_write", map[string]any{"method": "create", "pullNumber": 1.5}, "pending pull request created"},
 			})
 		})
@@ -539,10 +531,10 @@ func TestTypedPullRequestContentParity(t *testing.T) {
 				require.NotNil(t, result.Meta["ifc"])
 				if protocol == inventory.ProtocolVersionMultiRoundTrip {
 					assert.JSONEq(t, mustMarshalJSON(t, result.StructuredContent), text)
-					require.NoError(t, schemas["pull_request_read"].Validate(result.StructuredContent))
+					require.NoError(t, schemas["pull_request_read"].Validate(mustJSONValue(t, result.StructuredContent)))
 				} else {
 					assert.Nil(t, result.StructuredContent)
-					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"}}`, text)
+					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"auto_merge":null}`, text)
 				}
 			})
 		}
@@ -557,8 +549,8 @@ func TestConsolidatedPullRequestOutputSchemas(t *testing.T) {
 	}{
 		{
 			pullRequestReadOutputSchema(),
-			[]string{`null`, `{"files":[]}`, `{"commits":[]}`, `{"reviews":[]}`, `{"comments":[]}`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":""}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `{"files":[{"filename":"f"}]}`, `{"comments":[{"id":1,"html_url":""}]}`},
-			[]string{`{}`, `"diff"`, `{"diff":1}`, `[{"unknown":1}]`, `[]`, `[{"filename":"f"}]`, `{"number":1}`, `{"number":1,"title":"","state":"unknown","draft":false,"merged":false,"html_url":""}`},
+			[]string{`null`, `{"files":[]}`, `{"commits":[]}`, `{"reviews":[]}`, `{"comments":[]}`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":null}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `{"files":[{"filename":"f"}]}`, `{"comments":[{"id":1,"html_url":""}]}`},
+			[]string{`{}`, `"diff"`, `{"diff":1}`, `[{"unknown":1}]`, `[]`, `[{"filename":"f"}]`, `{"number":1}`, `{"number":1,"title":"","state":"unknown","draft":false,"merged":false,"html_url":"","auto_merge":null}`},
 		},
 		{
 			pullRequestWriteOutputSchema(),
