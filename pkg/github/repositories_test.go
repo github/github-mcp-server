@@ -5682,6 +5682,27 @@ func Test_resolveGitReference(t *testing.T) {
 	}
 }
 
+func Test_ListForks(t *testing.T) {
+	tool := ListForks(translations.NullTranslationHelper)
+	client := mustNewGHClient(t, NewMockedHTTPClient(WithRequestMatchHandler(
+		"GET /repos/{owner}/{repo}/forks",
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "stargazers", r.URL.Query().Get("sort"))
+			assert.Equal(t, "2", r.URL.Query().Get("page"))
+			assert.Equal(t, "5", r.URL.Query().Get("per_page"))
+			_, _ = w.Write([]byte(`[{"id":1,"name":"fork","full_name":"other/fork","html_url":"https://github.com/other/fork","fork":true}]`))
+		}),
+	)))
+	deps := BaseDeps{Client: client}
+	request := createMCPRequest(map[string]any{"owner": "source", "repo": "repo", "sort": "stargazers", "page": 2, "perPage": 5})
+	result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	var repos []MinimalRepository
+	require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &repos))
+	require.Len(t, repos, 1)
+	assert.Equal(t, "other/fork", repos[0].FullName)
+}
+
 func Test_ListStarredRepositories(t *testing.T) {
 	// Verify tool definition once
 	serverTool := ListStarredRepositories(translations.NullTranslationHelper)

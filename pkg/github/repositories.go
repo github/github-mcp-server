@@ -2377,6 +2377,58 @@ func sanitizeReleaseNameAndBody(release *github.RepositoryRelease) {
 	}
 }
 
+// ListForks creates a tool to list the forks of a repository.
+func ListForks(t translations.TranslationHelperFunc) inventory.ServerTool {
+	return NewTool[ListForksInput, []MinimalRepository](
+		ToolsetMetadataRepos,
+		mcp.Tool{
+			Name:        "list_forks",
+			Description: t("TOOL_LIST_FORKS_DESCRIPTION", "List forks of a repository"),
+			Annotations: &mcp.ToolAnnotations{
+				Title:        t("TOOL_LIST_FORKS_USER_TITLE", "List repository forks"),
+				ReadOnlyHint: true,
+			},
+			InputSchema: WithPagination(&jsonschema.Schema{
+				Type:     "object",
+				Required: []string{"owner", "repo"},
+				Properties: map[string]*jsonschema.Schema{
+					"owner": {Type: "string", Description: "Owner of the source repository."},
+					"repo":  {Type: "string", Description: "Name of the source repository."},
+					"sort":  {Type: "string", Description: "Order forks by creation time, stars, or watchers.", Enum: []any{"newest", "oldest", "stargazers", "watchers"}},
+				},
+			}),
+		},
+		scopes.PublicRead(scopes.Repo),
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input ListForksInput) (*mcp.CallToolResult, []MinimalRepository, error) {
+			client, err := deps.GetClient(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to get GitHub client: %w", err)
+			}
+			pagination := repositoryPagination(input.Page, input.PerPage)
+			repos, resp, err := client.Repositories.ListForks(ctx, input.Owner, input.Repo, &github.RepositoryListForksOptions{
+				Sort:        input.Sort,
+				ListOptions: github.ListOptions{Page: pagination.Page, PerPage: pagination.PerPage},
+			})
+			if err != nil {
+				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list repository forks", resp, err), nil, nil
+			}
+			minimalRepos := make([]MinimalRepository, 0, len(repos))
+			visibilities := make([]bool, 0, len(repos))
+			for _, repo := range repos {
+				minimalRepos = append(minimalRepos, minimalSearchRepository(repo))
+				visibilities = append(visibilities, repo.GetPrivate())
+			}
+			encoded, err := json.Marshal(minimalRepos)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal repository forks: %w", err)
+			}
+			result := attachJoinedIFCLabel(ctx, deps, utils.NewToolResultText(string(encoded)), visibilities, ifc.LabelSearchIssues)
+			return result, minimalRepos, nil
+		},
+		normalizeRepositoryArguments,
+	)
+}
+
 // ListStarredRepositories creates a tool to list starred repositories for the authenticated user or a specified user.
 func ListStarredRepositories(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return NewTool[ListStarredRepositoriesInput, []MinimalRepository](
