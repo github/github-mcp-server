@@ -5684,6 +5684,7 @@ func Test_resolveGitReference(t *testing.T) {
 
 func Test_ListForks(t *testing.T) {
 	tool := ListForks(translations.NullTranslationHelper)
+	testContextToolSnapshot[ListForksInput, []MinimalRepository](t, tool.Tool)
 	client := mustNewGHClient(t, NewMockedHTTPClient(WithRequestMatchHandler(
 		"GET /repos/{owner}/{repo}/forks",
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
