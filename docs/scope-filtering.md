@@ -79,10 +79,10 @@ For example, `get_file_contents` is always available—you can read files from a
 
 ## Graceful Degradation
 
-If the server cannot fetch your token's scopes (e.g., network issues, rate limiting), it logs a warning and continues **without filtering**. This ensures the server remains usable even when scope detection fails.
+If the server cannot fetch a classic PAT's scopes (e.g., network issues, rate limiting), it logs a warning and shows only tools whose visibility policies allow access without verified scopes. It does not show scope-dependent tools until a later request verifies the scopes. OAuth tool calls that require scope verification return HTTP 503 during a lookup failure, without an `insufficient_scope` challenge. A confirmed invalid OAuth token returns HTTP 401 with an `invalid_token` Bearer challenge.
 
 ```
-WARN: failed to fetch token scopes, continuing without scope filtering
+WARN: failed to fetch PAT scopes
 ```
 
 ## Classic vs Fine-Grained Personal Access Tokens
@@ -100,7 +100,7 @@ WARN: failed to fetch token scopes, continuing without scope filtering
 | Problem | Cause | Solution |
 |---------|-------|----------|
 | Missing expected tools | Token lacks required scope | [Edit your PAT's scopes](https://github.com/settings/tokens) in GitHub settings |
-| All tools visible despite limited PAT | Scope detection failed | Check logs for warnings about scope fetching |
+| Scope-dependent tools missing despite sufficient PAT scopes | Scope detection failed | Check logs for warnings about scope fetching and retry when GitHub is available |
 | "Insufficient permissions" errors | Tool visible but scope insufficient | This shouldn't happen with scope filtering; report as bug |
 
 > **Tip:** You can adjust the scopes of an existing classic PAT at any time via [GitHub's token settings](https://github.com/settings/tokens). After updating scopes, restart the MCP server to pick up the changes.

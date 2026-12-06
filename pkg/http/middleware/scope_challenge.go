@@ -87,6 +87,9 @@ func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInter
 				fetchedScopes, err := scopeFetcher.FetchTokenScopes(ctx, tokenInfo.Token)
 				if err != nil {
 					if scopes.IsInvalidToken(err) {
+						resourcePath := oauth.ResolveResourcePath(r, oauthCfg)
+						resourceMetadataURL := oauth.BuildResourceMetadataURL(r, oauthCfg, resourcePath)
+						w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="invalid_token", resource_metadata=%q`, resourceMetadataURL))
 						http.Error(w, "Unauthorized: invalid or expired token", http.StatusUnauthorized)
 					} else {
 						http.Error(w, "Scope verification unavailable", http.StatusServiceUnavailable)
