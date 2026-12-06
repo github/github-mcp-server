@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,47 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWithScopeChallengeScopeLookupFailure(t *testing.T) {
+	setScopeTestMap(t, scopes.RequireAll(scopes.Repo))
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"outage", errors.New("upstream unavailable"), http.StatusServiceUnavailable},
+		{"invalid token", scopes.ErrInvalidToken, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			handler := WithMCPParse()(WithScopeChallenge(&oauth.Config{}, &mockScopeFetcher{err: tc.err})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				called = true
+			})))
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write_file","arguments":{}}}`))
+			req = req.WithContext(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "oauth-token", TokenType: utils.TokenTypeOAuthAccessToken}))
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			assert.Equal(t, tc.status, resp.Code)
+			assert.False(t, called)
+			assert.Empty(t, resp.Header().Get("WWW-Authenticate"))
+		})
+	}
+}
+
+func TestWithScopeChallengeVerifiedEmptyScopes(t *testing.T) {
+	setScopeTestMap(t, scopes.RequireAll(scopes.Repo))
+	called := false
+	handler := WithMCPParse()(WithScopeChallenge(&oauth.Config{}, &mockScopeFetcher{err: errors.New("should not fetch")})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	})))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write_file","arguments":{}}}`))
+	req = req.WithContext(ghcontext.WithTokenScopes(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "oauth-token", TokenType: utils.TokenTypeOAuthAccessToken}), nil))
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	assert.Equal(t, http.StatusForbidden, resp.Code)
+	assert.False(t, called)
+	assert.Contains(t, resp.Header().Get("WWW-Authenticate"), "insufficient_scope")
+}
 
 // TestWithScopeChallenge_MaxBodySize covers the fallback body-parsing path,
 // used when WithMCPParse has not already populated MCPMethodInfo in context.
