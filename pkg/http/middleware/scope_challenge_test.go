@@ -42,7 +42,12 @@ func TestWithScopeChallengeScopeLookupFailure(t *testing.T) {
 			handler.ServeHTTP(resp, req)
 			assert.Equal(t, tc.status, resp.Code)
 			assert.False(t, called)
-			assert.Empty(t, resp.Header().Get("WWW-Authenticate"))
+			if tc.status == http.StatusUnauthorized {
+				assert.Contains(t, resp.Header().Get("WWW-Authenticate"), `Bearer error="invalid_token"`)
+				assert.Contains(t, resp.Header().Get("WWW-Authenticate"), "resource_metadata=")
+			} else {
+				assert.Empty(t, resp.Header().Get("WWW-Authenticate"))
+			}
 		})
 	}
 }
