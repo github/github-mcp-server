@@ -2181,14 +2181,20 @@ func SubmitPendingPullRequestReview(ctx context.Context, client *githubv4.Client
 		} `graphql:"submitPullRequestReview(input: $input)"`
 	}
 
+	submitInput := githubv4.SubmitPullRequestReviewInput{
+		PullRequestReviewID: review,
+		Event:               githubv4.PullRequestReviewEvent(params.Event),
+	}
+	// Only send a body when one is given, so submitting without a body
+	// doesn't send an empty one over a body set when the review was created.
+	if params.Body != "" {
+		submitInput.Body = githubv4.NewString(githubv4.String(params.Body))
+	}
+
 	if err := client.Mutate(
 		ctx,
 		&submitPullRequestReviewMutation,
-		githubv4.SubmitPullRequestReviewInput{
-			PullRequestReviewID: review,
-			Event:               githubv4.PullRequestReviewEvent(params.Event),
-			Body:                newGQLStringlikePtr[githubv4.String](&params.Body),
-		},
+		submitInput,
 		nil,
 	); err != nil {
 		return ghErrors.NewGitHubGraphQLErrorResponse(ctx,

@@ -4097,6 +4097,46 @@ func TestSubmitPendingPullRequestReview(t *testing.T) {
 				),
 			),
 		},
+		{
+			name: "submission without body does not send an empty body",
+			requestArgs: map[string]any{
+				"method":     "submit_pending",
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"event":      "COMMENT",
+			},
+			mockedClient: githubv4mock.NewMockedHTTPClient(
+				viewerIDQuery("U_viewer"),
+				getPendingReviewsQuery(getPendingReviewsQueryParams{
+					owner: "owner",
+					repo:  "repo",
+					prNum: 42,
+
+					reviews: []pendingReviewQueryReview{
+						{
+							id:       "PR_kwDODKw3uc6WYN1T",
+							authorID: "U_viewer",
+						},
+					},
+				}),
+				githubv4mock.NewMutationMatcher(
+					struct {
+						SubmitPullRequestReview struct {
+							PullRequestReview struct {
+								ID githubv4.ID
+							}
+						} `graphql:"submitPullRequestReview(input: $input)"`
+					}{},
+					githubv4.SubmitPullRequestReviewInput{
+						PullRequestReviewID: githubv4.NewID("PR_kwDODKw3uc6WYN1T"),
+						Event:               githubv4.PullRequestReviewEventComment,
+					},
+					nil,
+					githubv4mock.DataResponse(map[string]any{}),
+				),
+			),
+		},
 	}
 
 	for _, tc := range tests {
