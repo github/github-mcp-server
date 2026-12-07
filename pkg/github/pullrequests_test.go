@@ -13,6 +13,7 @@ import (
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -641,6 +642,10 @@ func Test_ListPullRequests(t *testing.T) {
 			Title:   new("First PR"),
 			State:   new("open"),
 			HTMLURL: new("https://github.com/owner/repo/pull/42"),
+			AutoMerge: &github.PullRequestAutoMerge{
+				MergeMethod: new("squash"),
+				EnabledBy:   &github.User{Login: new("octocat")},
+			},
 		},
 		{
 			Number:  new(43),
@@ -733,6 +738,7 @@ func Test_ListPullRequests(t *testing.T) {
 			textContent := getTextResult(t, result)
 
 			// Unmarshal and verify the result
+			assert.NotContains(t, textContent.Text, `"auto_merge"`)
 			var returnedPRs []MinimalPullRequest
 			err = json.Unmarshal([]byte(textContent.Text), &returnedPRs)
 			require.NoError(t, err)
@@ -4850,13 +4856,13 @@ func TestResolveReviewThread(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name                 string
-		requestArgs          map[string]any
-		mockedClient         *http.Client
-		withResolutionReason bool
-		expectToolError      bool
-		expectedToolErrMsg   string
-		expectedResult       string
+		name               string
+		requestArgs        map[string]any
+		mockedClient       *http.Client
+		ghes               bool
+		expectToolError    bool
+		expectedToolErrMsg string
+		expectedResult     string
 	}{
 		{
 			name: "successful resolve thread",
@@ -4894,8 +4900,7 @@ func TestResolveReviewThread(t *testing.T) {
 			expectedResult: "review thread resolved successfully",
 		},
 		{
-			name:                 "successful resolve thread with resolution reason",
-			withResolutionReason: true,
+			name: "successful resolve thread with resolution reason",
 			requestArgs: map[string]any{
 				"method":           "resolve_thread",
 				"owner":            "owner",
@@ -4916,7 +4921,7 @@ func TestResolveReviewThread(t *testing.T) {
 					}{},
 					ResolveReviewThreadInput{
 						ThreadID:         githubv4.ID("PRRT_kwDOTest123"),
-						ResolutionReason: newGQLStringlike[githubv4.String]("wont-fix"),
+						ResolutionReason: newGQLStringlike[githubv4.String]("WONT_FIX"),
 					},
 					nil,
 					githubv4mock.DataResponse(map[string]any{
@@ -4932,7 +4937,8 @@ func TestResolveReviewThread(t *testing.T) {
 			expectedResult: "review thread resolved successfully",
 		},
 		{
-			name: "default variant omits resolution reason",
+			name: "GHES omits resolution reason",
+			ghes: true,
 			requestArgs: map[string]any{
 				"method":           "resolve_thread",
 				"owner":            "owner",
@@ -5090,8 +5096,8 @@ func TestResolveReviewThread(t *testing.T) {
 			// Setup client with mock
 			client := githubv4.NewClient(tc.mockedClient)
 			serverTool := PullRequestReviewWrite(translations.NullTranslationHelper)
-			if tc.withResolutionReason {
-				serverTool = PullRequestReviewWriteWithResolutionReason(translations.NullTranslationHelper)
+			if tc.ghes {
+				serverTool = PullRequestReviewWrite(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES))
 			}
 			deps := BaseDeps{
 				GQLClient: client,

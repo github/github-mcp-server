@@ -1,12 +1,10 @@
 {
   "annotations": {
-    "destructiveHint": false,
     "idempotentHint": false,
-    "openWorldHint": true,
     "readOnlyHint": false,
-    "title": "Resolve Review Thread"
+    "title": "Enable Pull Request Auto-Merge"
   },
-  "description": "Resolve a review thread on a pull request. Resolving an already-resolved thread is a no-op.",
+  "description": "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. Returns an error if auto-merge is not enabled for the repository.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -21,34 +19,61 @@
   ],
   "inputSchema": {
     "properties": {
-      "resolutionReason": {
-        "description": "Optional reason for resolving a Copilot code review thread: addressed, wont-fix, or invalid.",
+      "commit_message": {
+        "description": "Extra detail for merge commit",
         "type": "string"
       },
-      "threadID": {
-        "description": "The node ID of the review thread to resolve (e.g., PRRT_kwDOxxx)",
+      "commit_title": {
+        "description": "Title for merge commit",
         "type": "string"
+      },
+      "expected_head_sha": {
+        "description": "The expected SHA of the pull request's HEAD ref",
+        "type": "string"
+      },
+      "merge_method": {
+        "description": "Merge method. Defaults to merge when omitted.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      },
+      "owner": {
+        "description": "Repository owner",
+        "type": "string",
+        "x-mcp-header": "owner"
+      },
+      "pull_number": {
+        "description": "Pull request number",
+        "type": "number"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string",
+        "x-mcp-header": "repo"
       }
     },
     "required": [
-      "threadID"
+      "owner",
+      "repo",
+      "pull_number"
     ],
     "type": "object"
   },
-  "name": "resolve_review_thread",
+  "name": "enable_pull_request_auto_merge",
   "outputSchema": {
     "additionalProperties": false,
     "properties": {
       "message": {
+        "description": "Operation result message.",
         "type": "string"
       }
     },
     "required": [
       "message"
     ],
-    "type": [
-      "null",
-      "object"
-    ]
+    "type": "object"
   }
 }

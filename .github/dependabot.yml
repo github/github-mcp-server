@@ -5,21 +5,38 @@
 
 version: 2
 updates:
+  # Minor and patch updates are grouped per ecosystem; major updates get individual PRs for careful review.
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      minor-gomod-dependencies:
+        update-types: [minor, patch]
   - package-ecosystem: "npm"
     directory: "/ui"
     schedule:
       interval: "weekly"
+    groups:
+      minor-npm-dependencies:
+        update-types: [minor, patch]
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      minor-docker-dependencies:
+        update-types: [minor, patch]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      codeql:
+        patterns:
+          - "github/codeql-action"
+          - "github/codeql-action/*"
+      minor-actions-dependencies:
+        update-types: [minor, patch]
     cooldown:
       default-days: 7
