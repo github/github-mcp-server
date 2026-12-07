@@ -15,10 +15,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Quoted text and escaped characters are literal search terms. Mask them while
+// looking for filters, keeping a value for qualifiers such as repo:"owner/repo".
+var searchLiterals = regexp.MustCompile(`\\.|"(?:[^"\\]|\\.)*"`)
+
 func hasFilter(query, filterType string) bool {
 	// Match filter at start of string, after whitespace, or after non-word characters like '('
 	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
+	matched, _ := regexp.MatchString(pattern, searchLiterals.ReplaceAllString(query, "_"))
 	return matched
 }
 
@@ -26,7 +30,7 @@ func hasSpecificFilter(query, filterType, filterValue string) bool {
 	// Match specific filter:value at start, after whitespace, or after non-word characters
 	// End with word boundary, whitespace, or non-word characters like ')'
 	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
+	matched, _ := regexp.MatchString(pattern, searchLiterals.ReplaceAllString(query, "_"))
 	return matched
 }
 
