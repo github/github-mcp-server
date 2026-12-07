@@ -226,67 +226,95 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 			{false, false}, {false, true}, {true, false}, {true, true},
 		} {
 			granular, parent := tc.granular, tc.parent
-			t.Run(fmt.Sprintf("%s/granular=%t/parent=%t", protocol, granular, parent), func(t *testing.T) {
-				calls := 0
-				rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					calls++
-					assert.Equal(t, http.MethodPost, r.Method)
-					assert.Equal(t, "/repos/owner/repo/issues", r.URL.Path)
-					var body map[string]any
-					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-					assert.Equal(t, "In review", body["status"])
-					assert.Equal(t, "Subject", body["title"])
-					assert.Equal(t, "Body", body["body"])
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusCreated)
-					_, _ = w.Write([]byte(`{"id":123,"number":42,"html_url":"https://github.com/owner/repo/issues/42","status":{"id":5,"name":"In review","category":"started"}}`))
-				})}}
-				gql := defaultGQLClient
-				if parent {
-					parentID, statusID := githubv4.ID("I_parent"), githubv4.ID("IS_review")
-					gql = githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
-						createIssueParentMatcher(3, "owner", "repo", "R_repo", "I_parent"),
-						githubv4mock.NewQueryMatcher(
-							"query($owner:String!$repo:String!){repository(owner: $owner, name: $repo){planningStatuses(first: 10){nodes{id,name}}}}",
-							map[string]any{"owner": "owner", "repo": "repo"},
-							githubv4mock.DataResponse(map[string]any{"repository": map[string]any{"planningStatuses": map[string]any{"nodes": []any{map[string]any{"id": "IS_review", "name": "In review"}}}}}),
-						),
-						githubv4mock.NewMutationMatcher(createIssueMutation{}, CreateIssueInput{
-							RepositoryID: githubv4.ID("R_repo"), Title: githubv4.String("Subject"), Body: githubv4.NewString("Body"),
-							ParentIssueID: &parentID, StatusID: &statusID,
-						}, nil, githubv4mock.DataResponse(map[string]any{"createIssue": map[string]any{"issue": map[string]any{
-							"fullDatabaseId": "123", "url": "https://github.com/owner/repo/issues/42",
-						}}})),
-					))
-				}
-				deps := BaseDeps{Client: mustNewGHClient(t, rest), GQLClient: gql}
-				var flags []inventory.FeatureFlag
-				name := "issue_write"
-				args := map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "body": "Body", "status": "in review"}
-				if granular {
-					flags = append(flags, inventory.FeatureFlag(FeatureFlagIssuesGranular))
-					name = "create_issue"
-				} else {
-					args["method"] = "create"
-				}
-				if parent {
-					args["parent_issue_number"] = 3
-				}
-				session, _ := issueStatusSession(t, deps, protocol, flags...)
-				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
-				require.NoError(t, err)
-				require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
-				if protocol == inventory.ProtocolVersionMultiRoundTrip && !granular {
-					assert.JSONEq(t, `{"method":"create","issue":{"id":"123","url":"https://github.com/owner/repo/issues/42"}}`, getTextResult(t, result).Text)
-				} else {
-					assert.JSONEq(t, `{"id":"123","url":"https://github.com/owner/repo/issues/42"}`, getTextResult(t, result).Text)
-				}
-				if parent {
-					assert.Zero(t, calls, "parent and status must be created atomically, without a REST write")
-				} else {
-					assert.Equal(t, 1, calls)
-				}
-			})
+			for _, applied := range []string{"In review", "Backlog", ""} {
+				t.Run(fmt.Sprintf("%s/granular=%t/parent=%t/applied=%s", protocol, granular, parent, applied), func(t *testing.T) {
+					var status any
+					var gqlStatus any
+					if applied != "" {
+						status = map[string]any{"id": 5, "name": applied, "category": "started"}
+						gqlStatus = map[string]any{"name": applied}
+					}
+					calls := 0
+					rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						calls++
+						assert.Equal(t, http.MethodPost, r.Method)
+						assert.Equal(t, "/repos/owner/repo/issues", r.URL.Path)
+						var body map[string]any
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+						assert.Equal(t, "In review", body["status"])
+						assert.Equal(t, "Subject", body["title"])
+						assert.Equal(t, "Body", body["body"])
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusCreated)
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+							"id": 123, "number": 42, "html_url": "https://github.com/owner/repo/issues/42", "status": status,
+						}))
+					})}}
+					gql := defaultGQLClient
+					if parent {
+						parentID, statusID := githubv4.ID("I_parent"), githubv4.ID("IS_review")
+						gql = githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
+							createIssueParentMatcher(3, "owner", "repo", "R_repo", "I_parent"),
+							githubv4mock.NewQueryMatcher(
+								"query($owner:String!$repo:String!){repository(owner: $owner, name: $repo){planningStatuses(first: 10){nodes{id,name}}}}",
+								map[string]any{"owner": "owner", "repo": "repo"},
+								githubv4mock.DataResponse(map[string]any{"repository": map[string]any{"planningStatuses": map[string]any{"nodes": []any{map[string]any{"id": "IS_review", "name": "In review"}}}}}),
+							),
+							githubv4mock.NewMutationMatcher(createIssueWithStatusMutation{}, CreateIssueInput{
+								RepositoryID: githubv4.ID("R_repo"), Title: githubv4.String("Subject"), Body: githubv4.NewString("Body"),
+								ParentIssueID: &parentID, StatusID: &statusID,
+							}, nil, githubv4mock.DataResponse(map[string]any{"createIssue": map[string]any{"issue": map[string]any{
+								"fullDatabaseId": "123", "url": "https://github.com/owner/repo/issues/42", "status": gqlStatus,
+							}}})),
+						))
+					}
+					deps := BaseDeps{Client: mustNewGHClient(t, rest), GQLClient: gql}
+					var flags []inventory.FeatureFlag
+					name := "issue_write"
+					args := map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "body": "Body", "status": "in review"}
+					if granular {
+						flags = append(flags, inventory.FeatureFlag(FeatureFlagIssuesGranular))
+						name = "create_issue"
+					} else {
+						args["method"] = "create"
+					}
+					if parent {
+						args["parent_issue_number"] = 3
+					}
+					session, _ := issueStatusSession(t, deps, protocol, flags...)
+					result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+					require.NoError(t, err)
+					require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
+					if protocol == inventory.ProtocolVersionMultiRoundTrip {
+						assert.JSONEq(t, getTextResult(t, result).Text, mustMarshalJSON(t, result.StructuredContent))
+					} else {
+						assert.Nil(t, result.StructuredContent)
+					}
+					var output map[string]any
+					require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &output))
+					if protocol == inventory.ProtocolVersionMultiRoundTrip && !granular {
+						assert.Equal(t, "create", output["method"])
+						output = output["issue"].(map[string]any)
+					}
+					assert.Equal(t, "123", output["id"])
+					assert.Equal(t, "https://github.com/owner/repo/issues/42", output["url"])
+					if applied == "In review" {
+						assert.NotContains(t, output, "status_warning")
+					} else {
+						warning, ok := output["status_warning"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, "In review", warning["requested"])
+						assert.Equal(t, applied, warning["applied"])
+						assert.Contains(t, warning["message"], "update_issue_status")
+						assert.Contains(t, warning["message"], "instead of creating it again")
+					}
+					if parent {
+						assert.Zero(t, calls, "parent and status must be created atomically, without a REST write")
+					} else {
+						assert.Equal(t, 1, calls)
+					}
+				})
+			}
 		}
 	}
 }

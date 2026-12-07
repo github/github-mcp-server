@@ -1299,10 +1299,16 @@ func TestIssuePlanningStatusCreationNotApplied(t *testing.T) {
 			req := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "method": "create", "status": "Todo"})
 			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &req)
 			require.NoError(t, err)
-			require.True(t, result.IsError)
-			text := getTextResult(t, result).Text
-			assert.Contains(t, text, "issue created but requested status was not applied")
-			assert.Contains(t, text, `requested="Todo", applied="Backlog", issue_id=123, issue_url="https://github.com/owner/repo/issues/42"`)
+			require.False(t, result.IsError)
+			var output map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &output))
+			assert.Equal(t, "123", output["id"])
+			assert.Equal(t, "https://github.com/owner/repo/issues/42", output["url"])
+			warning, ok := output["status_warning"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "Todo", warning["requested"])
+			assert.Equal(t, "Backlog", warning["applied"])
+			assert.Contains(t, warning["message"], "update_issue_status")
 		})
 	}
 }

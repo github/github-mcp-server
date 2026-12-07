@@ -3075,6 +3075,18 @@ type createIssueMutation struct {
 	} `graphql:"createIssue(input: $input)"`
 }
 
+type createIssueWithStatusMutation struct {
+	CreateIssue struct {
+		Issue struct {
+			FullDatabaseID githubv4.String `graphql:"fullDatabaseId"`
+			URL            githubv4.URI
+			Status         *struct {
+				Name string
+			}
+		}
+	} `graphql:"createIssue(input: $input)"`
+}
+
 type createIssueParentMetadataQuery struct {
 	ChildRepository struct {
 		ID            githubv4.ID
@@ -3110,7 +3122,7 @@ func CreateIssueWithParent(
 }
 
 // createIssueWithParent sets the initial planning status unless status is empty.
-func createIssueWithParent(ctx context.Context, client *github.Client, gqlClient *githubv4.Client, owner, repo, title, body string, assignees, labels []string, milestoneNumber int, issueType string, parentIssueNumber int, parentOwner, parentRepo, status string) (*mcp.CallToolResult, *MinimalResponse, error) {
+func createIssueWithParent(ctx context.Context, client *github.Client, gqlClient *githubv4.Client, owner, repo, title, body string, assignees, labels []string, milestoneNumber int, issueType string, parentIssueNumber int, parentOwner, parentRepo, status string) (*mcp.CallToolResult, *IssueWriteResponse, error) {
 	if title == "" {
 		return utils.NewToolResultError("missing required parameter: title"), nil, nil
 	}
@@ -3179,6 +3191,20 @@ func createIssueWithParent(ctx context.Context, client *github.Client, gqlClient
 			return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to resolve planning status", err), nil, nil
 		}
 		input.StatusID = &statusID
+
+		var mutation createIssueWithStatusMutation
+		if err := gqlClient.Mutate(ctx, &mutation, input, nil); err != nil {
+			return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to create issue", err), nil, nil
+		}
+		issue := mutation.CreateIssue.Issue
+		if issue.FullDatabaseID == "" || issue.URL.URL == nil {
+			return utils.NewToolResultError("failed to create issue: response did not include the created issue"), nil, nil
+		}
+		applied := ""
+		if issue.Status != nil {
+			applied = issue.Status.Name
+		}
+		return issueCreationResult(string(issue.FullDatabaseID), issue.URL.String(), status, applied)
 	}
 
 	var mutation createIssueMutation
@@ -3189,15 +3215,7 @@ func createIssueWithParent(ctx context.Context, client *github.Client, gqlClient
 		return utils.NewToolResultError("failed to create issue: response did not include the created issue"), nil, nil
 	}
 
-	response := MinimalResponse{
-		ID:  string(mutation.CreateIssue.Issue.FullDatabaseID),
-		URL: mutation.CreateIssue.Issue.URL.String(),
-	}
-	encoded, err := json.Marshal(response)
-	if err != nil {
-		return utils.NewToolResultErrorFromErr("failed to marshal response", err), nil, nil
-	}
-	return utils.NewToolResultText(string(encoded)), &response, nil
+	return issueCreationResult(string(mutation.CreateIssue.Issue.FullDatabaseID), mutation.CreateIssue.Issue.URL.String(), "", "")
 }
 
 func parentRepository(owner, repo, parentOwner, parentRepo string) (string, string) {
@@ -3355,7 +3373,7 @@ func CreateIssue(ctx context.Context, client *github.Client, owner string, repo 
 }
 
 // createIssue sets the initial planning status unless status is empty.
-func createIssue(ctx context.Context, client *github.Client, owner string, repo string, title string, body string, assignees []string, labels []string, milestoneNum int, issueType string, issueFieldValues []*github.IssueRequestFieldValue, status string) (*mcp.CallToolResult, *MinimalResponse, error) {
+func createIssue(ctx context.Context, client *github.Client, owner string, repo string, title string, body string, assignees []string, labels []string, milestoneNum int, issueType string, issueFieldValues []*github.IssueRequestFieldValue, status string) (*mcp.CallToolResult, *IssueWriteResponse, error) {
 	if title == "" {
 		return utils.NewToolResultError("missing required parameter: title"), nil, nil
 	}
@@ -3399,22 +3417,11 @@ func createIssue(ctx context.Context, client *github.Client, owner string, repo 
 		}
 	}
 
-	if err := unappliedIssueStatusError(status, issue); err != nil {
-		return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested status was not applied", resp, err), nil, nil
+	applied := ""
+	if planningStatus := issue.planningStatus(); planningStatus != nil {
+		applied = planningStatus.Name
 	}
-
-	// Return minimal response with just essential information
-	minimalResponse := MinimalResponse{
-		ID:  fmt.Sprintf("%d", issue.GetID()),
-		URL: issue.GetHTMLURL(),
-	}
-
-	r, err := json.Marshal(minimalResponse)
-	if err != nil {
-		return utils.NewToolResultErrorFromErr("failed to marshal response", err), nil, nil
-	}
-
-	return utils.NewToolResultText(string(r)), &minimalResponse, nil
+	return issueCreationResult(fmt.Sprintf("%d", issue.GetID()), issue.GetHTMLURL(), status, applied)
 }
 
 // UpdateIssueOptions controls which optional fields are included in an issue update request.
@@ -3432,7 +3439,7 @@ func UpdateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 	return result, err
 }
 
-func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4.Client, owner string, repo string, issueNumber int, title string, body string, assignees []string, labels []string, milestoneNum int, issueType string, issueFieldValues []*github.IssueRequestFieldValue, fieldIDsToDelete []int64, state string, stateReason string, duplicateOf int, opts ...UpdateIssueOptions) (*mcp.CallToolResult, *MinimalResponse, error) {
+func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4.Client, owner string, repo string, issueNumber int, title string, body string, assignees []string, labels []string, milestoneNum int, issueType string, issueFieldValues []*github.IssueRequestFieldValue, fieldIDsToDelete []int64, state string, stateReason string, duplicateOf int, opts ...UpdateIssueOptions) (*mcp.CallToolResult, *IssueWriteResponse, error) {
 	// UpdateIssue is exported and may be called without the tool handler.
 	if err := validateDuplicateState(state, stateReason, duplicateOf); err != nil {
 		return utils.NewToolResultError(err.Error()), nil, nil
@@ -3640,7 +3647,7 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 	}
 
 	// Return minimal response with just essential information
-	minimalResponse := MinimalResponse{
+	minimalResponse := IssueWriteResponse{
 		ID:  fmt.Sprintf("%d", updatedIssue.GetID()),
 		URL: updatedIssue.GetHTMLURL(),
 	}

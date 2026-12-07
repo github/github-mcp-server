@@ -99,7 +99,7 @@ func issueUpdateTool[In interface {
 
 // GranularCreateIssue creates a tool to create a new issue.
 func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerTool {
-	st := NewTool[GranularCreateIssueInput, *MinimalResponse](
+	st := NewTool[GranularCreateIssueInput, *IssueWriteResponse](
 		ToolsetMetadataIssues,
 		mcp.Tool{
 			Name:        "create_issue",
@@ -147,7 +147,7 @@ func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerT
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GranularCreateIssueInput) (*mcp.CallToolResult, *MinimalResponse, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GranularCreateIssueInput) (*mcp.CallToolResult, *IssueWriteResponse, error) {
 			owner, repo, title, body := args.Owner, args.Repo, args.Title, args.Body
 			parentProvided := args.ParentIssueNumber != nil
 			parentIssueNumber := 0
@@ -180,14 +180,11 @@ func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerT
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to create issue", resp, err), nil, nil
 			}
-			if err := unappliedIssueStatusError(args.Status, issue); err != nil {
-				return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested status was not applied", resp, err), nil, nil
+			applied := ""
+			if status := issue.planningStatus(); status != nil {
+				applied = status.Name
 			}
-
-			return granularIssueMinimalResult(&MinimalResponse{
-				ID:  fmt.Sprintf("%d", issue.GetID()),
-				URL: issue.GetHTMLURL(),
-			})
+			return issueCreationResult(fmt.Sprintf("%d", issue.GetID()), issue.GetHTMLURL(), args.Status, applied)
 		},
 		granularIssueInputNormalizer(normalizeIssueCreationStatus(normalizeGranularCreateIssueArguments, false)),
 	)

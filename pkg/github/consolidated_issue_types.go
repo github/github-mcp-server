@@ -233,8 +233,14 @@ type IssueLabelsOutput struct {
 
 type IssueWriteOutput struct {
 	Method   string                    `json:"method"`
-	Issue    *MinimalResponse          `json:"issue,omitempty"`
+	Issue    *IssueWriteResponse       `json:"issue,omitempty"`
 	Awaiting *IssueWriteAwaitingOutput `json:"awaiting,omitempty"`
+}
+
+type IssueWriteResponse struct {
+	ID            string              `json:"id"`
+	URL           string              `json:"url"`
+	StatusWarning *IssueStatusWarning `json:"status_warning,omitempty"`
 }
 
 type IssueWriteAwaitingOutput struct {
@@ -273,8 +279,8 @@ var issueWriteOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	return schema
 })
 
-func issueWriteResult(method string) func(*mcp.CallToolResult, *MinimalResponse, error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
-	return func(result *mcp.CallToolResult, output *MinimalResponse, err error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
+func issueWriteResult(method string) func(*mcp.CallToolResult, *IssueWriteResponse, error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
+	return func(result *mcp.CallToolResult, output *IssueWriteResponse, err error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
 		if output == nil {
 			return result, nil, err
 		}

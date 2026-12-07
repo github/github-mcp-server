@@ -64,7 +64,10 @@ do it.
 - `assignees` — assigning someone is a claim on their time. Only from an instruction.
 - `status` — on `issue_write` or `create_issue`, creation accepts Backlog, Todo,
   In progress or In review. The parent and initial status can be set atomically.
-  Closed statuses cannot be assigned at creation.
+  Closed statuses cannot be assigned at creation. A `status_warning` in the
+  created issue response means the issue exists but its requested status was
+  not applied. Correct it with `update_issue_status`, using the issue number from
+  its URL, rather than creating another issue.
 - `sub_issue_id` on `sub_issue_write` — the internal identifier, which is not the issue
   number. Read it from the issue rather than assuming the number will work.
 

@@ -207,6 +207,29 @@
           "id": {
             "type": "string"
           },
+          "status_warning": {
+            "additionalProperties": false,
+            "properties": {
+              "applied": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "requested": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "requested",
+              "applied",
+              "message"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
           "url": {
             "type": "string"
           }

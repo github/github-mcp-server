@@ -304,21 +304,28 @@ func createRESTIssue(ctx context.Context, client *github.Client, owner, repo str
 	return &issue, resp, err
 }
 
-// unappliedIssueStatusError reports a created issue whose status differs from
-// the requested one, so callers can fix that issue instead of creating another.
-func unappliedIssueStatusError(requested string, issue *issueWithStatus) error {
-	if requested == "" {
-		return nil
+type IssueStatusWarning struct {
+	Requested string `json:"requested"`
+	Applied   string `json:"applied"`
+	Message   string `json:"message"`
+}
+
+func issueCreationResult(id, url, requested, applied string) (*mcp.CallToolResult, *IssueWriteResponse, error) {
+	response := &IssueWriteResponse{ID: id, URL: url}
+	if requested != "" && requested != applied {
+		response.StatusWarning = &IssueStatusWarning{
+			Requested: requested,
+			Applied:   applied,
+			Message: fmt.Sprintf("Issue created, but requested status %q was not applied (applied: %q). "+
+				"The caller may lack permission to set statuses, or statuses may be unavailable in this repository. "+
+				"Use update_issue_status with the issue number from the URL to correct the existing issue instead of creating it again.", requested, applied),
+		}
 	}
-	applied := ""
-	if status := issue.planningStatus(); status != nil {
-		applied = status.Name
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		return utils.NewToolResultErrorFromErr("failed to marshal response", err), nil, nil
 	}
-	if applied == requested {
-		return nil
-	}
-	return fmt.Errorf("requested=%q, applied=%q, issue_id=%d, issue_url=%q; issue statuses may be unavailable in this repository; use update_issue_status to correct the issue instead of creating it again",
-		requested, applied, issue.GetID(), issue.GetHTMLURL())
+	return utils.NewToolResultText(string(encoded)), response, nil
 }
 
 func resolveIssueStatusID(ctx context.Context, client *githubv4.Client, owner, repo, status string) (githubv4.ID, error) {
