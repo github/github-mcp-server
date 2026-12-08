@@ -132,6 +132,29 @@ func filterEachField[T any](items []T, fields []string) ([]map[string]any, error
 	return filtered, nil
 }
 
+// filterStructFields returns a copy of v that keeps only the named JSON
+// fields, applying the same selection as filterFields and decoding the
+// result back into the typed value. It lets a typed (structured) output
+// honor the same `fields` selection as the JSON text payload.
+func filterStructFields[T any](v T, fields []string) (T, error) {
+	picked, err := filterFields(v, fields)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	data, err := json.Marshal(picked)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	var out T
+	if err := json.Unmarshal(data, &out); err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}
+
 // fieldsSchemaProperty builds the optional `fields` array parameter shared by
 // every fields-enabled tool: an array of strings constrained to the given enum
 // of selectable field names, with a per-tool description.

@@ -7,6 +7,13 @@
   "description": "Get information about a specific issue in a GitHub repository.",
   "inputSchema": {
     "properties": {
+      "fields": {
+        "description": "Subset of response fields to return, scoped to the method (for example `title`, `labels` and `body` for get; `name` and `color` for get_labels). If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' in particular drops the largest data. A field that is not valid for the chosen method returns an error listing the allowed fields.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "issue_number": {
         "description": "The number of the issue",
         "type": "number"

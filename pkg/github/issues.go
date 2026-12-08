@@ -790,6 +790,52 @@ func isUnsupportedListIssuesIssueFieldsError(err error) bool {
 }
 
 // IssueRead creates a tool to get details of a specific issue in a GitHub repository.
+// issueReadFieldsByMethod lists the fields callers may select with the
+// `fields` parameter of issue_read, per method. The names are the JSON keys
+// of each method's response payload, mirroring the `fields` support in
+// list_issues and search_issues.
+var issueReadFieldsByMethod = map[string][]string{
+	"get": {
+		"number", "title", "body", "state", "state_reason", "draft", "locked",
+		"html_url", "user", "author_association", "labels", "assignees",
+		"milestone", "comments", "reactions", "created_at", "updated_at",
+		"closed_at", "closed_by", "issue_type", "field_values", "has_parent",
+		"has_children", "parent", "sub_issues_summary", "closed_by_pull_requests",
+	},
+	"get_comments": {
+		"id", "body", "html_url", "user", "author_association", "reactions",
+		"created_at", "updated_at",
+	},
+	"get_sub_issues": {
+		"id", "number", "title", "body", "state", "state_reason", "html_url",
+		"user", "labels", "assignees", "milestone", "comments", "created_at",
+		"updated_at", "closed_at", "issue_type", "sub_issues_summary",
+		"field_values",
+	},
+	"get_parent": {
+		"number", "title", "state", "url", "repository",
+	},
+	"get_labels": {
+		"id", "name", "color", "description",
+	},
+}
+
+// validateIssueReadFields rejects fields that are not selectable for the
+// given issue_read method, naming the allowed set so the caller can correct
+// the request. Unknown methods pass: the dispatcher rejects them separately.
+func validateIssueReadFields(method string, fields []string) error {
+	allowed, ok := issueReadFieldsByMethod[method]
+	if !ok {
+		return nil
+	}
+	for _, field := range fields {
+		if !slices.Contains(allowed, field) {
+			return fmt.Errorf("invalid field %q for issue_read method %q: allowed fields are %s", field, method, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
+}
+
 func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 	schema := &jsonschema.Schema{
 		Type: "object",
@@ -816,6 +862,17 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 			"issue_number": {
 				Type:        "number",
 				Description: "The number of the issue",
+			},
+			"fields": {
+				Type: "array",
+				Description: "Subset of response fields to return, scoped to the method (for example " +
+					"`title`, `labels` and `body` for get; `name` and `color` for get_labels). " +
+					"If omitted, all fields are returned. Use this to reduce response size when you " +
+					"only need specific fields; omitting 'body' in particular drops the largest data. " +
+					"A field that is not valid for the chosen method returns an error listing the allowed fields.",
+				Items: &jsonschema.Schema{
+					Type: "string",
+				},
 			},
 		},
 		Required: []string{"method", "owner", "repo", "issue_number"},
@@ -863,6 +920,10 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 
+			if err := validateIssueReadFields(method, input.Fields); err != nil {
+				return utils.NewToolResultError(err.Error()), nil, nil
+			}
+
 			client, err := deps.GetClient(ctx)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
@@ -880,19 +941,19 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			switch method {
 			case "get":
-				result, output, err := getIssue(ctx, client, deps, owner, repo, issueNumber)
+				result, output, err := getIssue(ctx, client, deps, owner, repo, issueNumber, input.Fields)
 				return attachIFC(result), output, err
 			case "get_comments":
-				result, output, err := getIssueComments(ctx, client, deps, owner, repo, issueNumber, pagination)
+				result, output, err := getIssueComments(ctx, client, deps, owner, repo, issueNumber, pagination, input.Fields)
 				return attachIFC(result), output, err
 			case "get_sub_issues":
-				result, output, err := getSubIssues(ctx, client, deps, owner, repo, issueNumber, pagination)
+				result, output, err := getSubIssues(ctx, client, deps, owner, repo, issueNumber, pagination, input.Fields)
 				return attachIFC(result), output, err
 			case "get_parent":
-				result, output, err := getIssueParent(ctx, gqlClient, deps, owner, repo, issueNumber)
+				result, output, err := getIssueParent(ctx, gqlClient, deps, owner, repo, issueNumber, input.Fields)
 				return attachIFC(result), output, err
 			case "get_labels":
-				result, output, err := getIssueLabels(ctx, gqlClient, owner, repo, issueNumber)
+				result, output, err := getIssueLabels(ctx, gqlClient, owner, repo, issueNumber, input.Fields)
 				return attachIFC(result), output, err
 			default:
 				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
@@ -901,11 +962,11 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 }
 
 func GetIssue(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int) (*mcp.CallToolResult, error) {
-	result, _, err := getIssue(ctx, client, deps, owner, repo, issueNumber)
+	result, _, err := getIssue(ctx, client, deps, owner, repo, issueNumber, nil)
 	return result, err
 }
 
-func getIssue(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int) (*mcp.CallToolResult, *IssueReadOutput, error) {
+func getIssue(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, fields []string) (*mcp.CallToolResult, *IssueReadOutput, error) {
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
@@ -947,7 +1008,20 @@ func getIssue(ctx context.Context, client *github.Client, deps ToolDependencies,
 		}
 	}
 
-	return MarshalledTextResult(minimalIssue), &IssueReadOutput{Method: "get", Issue: issueDetailsOutput(minimalIssue)}, nil
+	output := &IssueReadOutput{Method: "get", Issue: issueDetailsOutput(minimalIssue)}
+	if len(fields) == 0 {
+		return MarshalledTextResult(minimalIssue), output, nil
+	}
+	filtered, err := filterFields(minimalIssue, fields)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to filter issue fields: %w", err)
+	}
+	filteredIssue, err := filterStructFields(*output.Issue, fields)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to filter issue fields: %w", err)
+	}
+	output.Issue = &filteredIssue
+	return MarshalledTextResult(filtered), output, nil
 }
 
 // applyIssueReadEnrichment populates the hierarchy relationship signals (has_parent/has_children,
@@ -1014,11 +1088,11 @@ func isSafeRefContent(ctx context.Context, cache *lockdown.RepoAccessCache, repo
 }
 
 func GetIssueComments(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams) (*mcp.CallToolResult, error) {
-	result, _, err := getIssueComments(ctx, client, deps, owner, repo, issueNumber, pagination)
+	result, _, err := getIssueComments(ctx, client, deps, owner, repo, issueNumber, pagination, nil)
 	return result, err
 }
 
-func getIssueComments(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams) (*mcp.CallToolResult, *IssueReadOutput, error) {
+func getIssueComments(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams, fields []string) (*mcp.CallToolResult, *IssueReadOutput, error) {
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
@@ -1074,15 +1148,32 @@ func getIssueComments(ctx context.Context, client *github.Client, deps ToolDepen
 	}
 
 	output := issueCommentOutputs(minimalComments)
-	return MarshalledTextResult(minimalComments), &IssueReadOutput{Method: "get_comments", Comments: &output}, nil
+	result := &IssueReadOutput{Method: "get_comments", Comments: &output}
+	if len(fields) == 0 {
+		return MarshalledTextResult(minimalComments), result, nil
+	}
+	filtered, err := filterEachField(minimalComments, fields)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to filter comment fields: %w", err)
+	}
+	filteredOutput := make([]IssueReadCommentOutput, 0, len(output))
+	for _, comment := range output {
+		filteredComment, err := filterStructFields(comment, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter comment fields: %w", err)
+		}
+		filteredOutput = append(filteredOutput, filteredComment)
+	}
+	result.Comments = &filteredOutput
+	return MarshalledTextResult(filtered), result, nil
 }
 
 func GetSubIssues(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams) (*mcp.CallToolResult, error) {
-	result, _, err := getSubIssues(ctx, client, deps, owner, repo, issueNumber, pagination)
+	result, _, err := getSubIssues(ctx, client, deps, owner, repo, issueNumber, pagination, nil)
 	return result, err
 }
 
-func getSubIssues(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams) (*mcp.CallToolResult, *IssueReadOutput, error) {
+func getSubIssues(ctx context.Context, client *github.Client, deps ToolDependencies, owner string, repo string, issueNumber int, pagination PaginationParams, fields []string) (*mcp.CallToolResult, *IssueReadOutput, error) {
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
@@ -1157,7 +1248,43 @@ func getSubIssues(ctx context.Context, client *github.Client, deps ToolDependenc
 		}
 		output = append(output, item)
 	}
-	return utils.NewToolResultText(string(r)), &IssueReadOutput{Method: "get_sub_issues", SubIssues: &output}, nil
+	if len(fields) == 0 || output == nil {
+		return utils.NewToolResultText(string(r)), &IssueReadOutput{Method: "get_sub_issues", SubIssues: &output}, nil
+	}
+	// With fields selected, the text payload is built from the typed
+	// sub-issue outputs rather than the raw REST objects, so the selected
+	// field names apply to both representations.
+	filteredOutput := make([]*SubIssueOutput, 0, len(output))
+	for _, item := range output {
+		if item == nil {
+			filteredOutput = append(filteredOutput, nil)
+			continue
+		}
+		filteredItem, err := filterStructFields(*item, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter sub-issue fields: %w", err)
+		}
+		filteredOutput = append(filteredOutput, &filteredItem)
+	}
+	// The text payload is filtered as maps: several output fields have no
+	// omitempty, so a filtered struct would still serialize their zero values.
+	filteredMaps := make([]map[string]any, 0, len(output))
+	for _, item := range output {
+		if item == nil {
+			filteredMaps = append(filteredMaps, nil)
+			continue
+		}
+		picked, err := filterFields(*item, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter sub-issue fields: %w", err)
+		}
+		filteredMaps = append(filteredMaps, picked)
+	}
+	filteredText, err := json.Marshal(filteredMaps)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+	}
+	return utils.NewToolResultText(string(filteredText)), &IssueReadOutput{Method: "get_sub_issues", SubIssues: &filteredOutput}, nil
 }
 
 // GetIssueParent returns the parent issue of the given issue, or a null
@@ -1168,11 +1295,11 @@ func getSubIssues(ctx context.Context, client *github.Client, deps ToolDependenc
 // lockdown mode the parent is only returned when its author has push
 // access to the parent repo (mirroring GetIssue); otherwise it is omitted.
 func GetIssueParent(ctx context.Context, client *githubv4.Client, deps ToolDependencies, owner string, repo string, issueNumber int) (*mcp.CallToolResult, error) {
-	result, _, err := getIssueParent(ctx, client, deps, owner, repo, issueNumber)
+	result, _, err := getIssueParent(ctx, client, deps, owner, repo, issueNumber, nil)
 	return result, err
 }
 
-func getIssueParent(ctx context.Context, client *githubv4.Client, deps ToolDependencies, owner string, repo string, issueNumber int) (*mcp.CallToolResult, *IssueReadOutput, error) {
+func getIssueParent(ctx context.Context, client *githubv4.Client, deps ToolDependencies, owner string, repo string, issueNumber int, fields []string) (*mcp.CallToolResult, *IssueReadOutput, error) {
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
@@ -1238,15 +1365,30 @@ func getIssueParent(ctx context.Context, client *githubv4.Client, deps ToolDepen
 		State: string(parent.State), URL: string(parent.URL),
 		Repository: string(parent.Repository.NameWithOwner),
 	}}
+	if len(fields) > 0 {
+		filteredParent, err := filterStructFields(*output.Parent, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter parent fields: %w", err)
+		}
+		output.Parent = &filteredParent
+		// The text payload is filtered as a map: IssueParentRef fields have
+		// no omitempty, so the filtered struct would still serialize the
+		// zero values of unselected fields.
+		picked, err := filterFields(filteredParent, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter parent fields: %w", err)
+		}
+		return MarshalledTextResult(map[string]any{"parent": picked}), &IssueReadOutput{Method: "get_parent", Parent: output.Parent}, nil
+	}
 	return MarshalledTextResult(output), &IssueReadOutput{Method: "get_parent", Parent: output.Parent}, nil
 }
 
 func GetIssueLabels(ctx context.Context, client *githubv4.Client, owner string, repo string, issueNumber int) (*mcp.CallToolResult, error) {
-	result, _, err := getIssueLabels(ctx, client, owner, repo, issueNumber)
+	result, _, err := getIssueLabels(ctx, client, owner, repo, issueNumber, nil)
 	return result, err
 }
 
-func getIssueLabels(ctx context.Context, client *githubv4.Client, owner string, repo string, issueNumber int) (*mcp.CallToolResult, *IssueReadOutput, error) {
+func getIssueLabels(ctx context.Context, client *githubv4.Client, owner string, repo string, issueNumber int, fields []string) (*mcp.CallToolResult, *IssueReadOutput, error) {
 	// Get current labels on the issue using GraphQL
 	var query struct {
 		Repository struct {
@@ -1287,9 +1429,34 @@ func getIssueLabels(ctx context.Context, client *githubv4.Client, owner string, 
 		Labels: issueLabels, TotalCount: int(query.Repository.Issue.Labels.TotalCount),
 	}
 
-	out, err := json.Marshal(response)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+	var out []byte
+	if len(fields) > 0 {
+		filteredLabels := make([]IssueLabelOutput, 0, len(issueLabels))
+		for _, label := range issueLabels {
+			filteredLabel, err := filterStructFields(label, fields)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to filter label fields: %w", err)
+			}
+			filteredLabels = append(filteredLabels, filteredLabel)
+		}
+		response.Labels = filteredLabels
+		// The text payload is filtered as maps: IssueLabelOutput fields
+		// have no omitempty, so a filtered struct would still serialize
+		// the zero values of unselected fields.
+		filteredMaps, err := filterEachField(issueLabels, fields)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to filter label fields: %w", err)
+		}
+		out, err = json.Marshal(map[string]any{"labels": filteredMaps, "totalCount": response.TotalCount})
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+		}
+	} else {
+		var err error
+		out, err = json.Marshal(response)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+		}
 	}
 
 	return utils.NewToolResultText(string(out)), &IssueReadOutput{Method: "get_labels", Labels: &response.Labels, TotalCount: &response.TotalCount}, nil
