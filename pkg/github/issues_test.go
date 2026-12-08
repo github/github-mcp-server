@@ -7447,3 +7447,107 @@ func Test_ListIssueTypes(t *testing.T) {
 		})
 	}
 }
+
+func Test_IssueRead_Fields(t *testing.T) {
+	t.Parallel()
+
+	serverTool := IssueRead(translations.NullTranslationHelper)
+	deps := consolidatedIssueDeps(t)
+	handler := serverTool.Handler(deps)
+	ctx := ContextWithDeps(context.Background(), deps)
+
+	call := func(t *testing.T, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		if _, ok := args["owner"]; !ok {
+			args["owner"] = "owner"
+		}
+		if _, ok := args["repo"]; !ok {
+			args["repo"] = "repo"
+		}
+		request := createMCPRequest(args)
+		result, err := handler(ctx, &request)
+		require.NoError(t, err)
+		return result
+	}
+
+	t.Run("get returns only the selected fields", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get", "issue_number": float64(1),
+			"fields": []any{"title", "html_url"},
+		})
+		require.False(t, result.IsError)
+		assert.JSONEq(t, `{"html_url":"https://github.com/owner/repo/issues/1","title":"Subject"}`,
+			getTextResult(t, result).Text)
+	})
+
+	t.Run("get_comments returns only the selected fields", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get_comments", "issue_number": float64(1),
+			"fields": []any{"id", "body"},
+		})
+		require.False(t, result.IsError)
+		assert.JSONEq(t, `[{"body":"hello","id":42}]`, getTextResult(t, result).Text)
+	})
+
+	t.Run("get_sub_issues returns only the selected fields", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get_sub_issues", "issue_number": float64(1),
+			"page": float64(2), "perPage": float64(5),
+			"fields": []any{"number", "title"},
+		})
+		require.False(t, result.IsError)
+		assert.JSONEq(t, `[{"number":7,"title":"Child"}]`, getTextResult(t, result).Text)
+	})
+
+	t.Run("get_parent returns only the selected fields", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get_parent", "issue_number": float64(1),
+			"fields": []any{"number", "title"},
+		})
+		require.False(t, result.IsError)
+		assert.JSONEq(t, `{"parent":{"number":7,"title":"Parent"}}`, getTextResult(t, result).Text)
+	})
+
+	t.Run("get_labels returns only the selected fields", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get_labels", "issue_number": float64(1),
+			"fields": []any{"name"},
+		})
+		require.False(t, result.IsError)
+		assert.JSONEq(t, `{"labels":[{"name":"bug"}],"totalCount":1}`, getTextResult(t, result).Text)
+	})
+
+	t.Run("invalid field names the allowed set", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get", "issue_number": float64(1),
+			"fields": []any{"bogus"},
+		})
+		require.True(t, result.IsError)
+		text := getTextResult(t, result).Text
+		assert.Contains(t, text, `invalid field "bogus" for issue_read method "get"`)
+		assert.Contains(t, text, "allowed fields are")
+		assert.Contains(t, text, "title")
+	})
+
+	t.Run("field valid for another method is rejected", func(t *testing.T) {
+		result := call(t, map[string]any{
+			"method": "get_labels", "issue_number": float64(1),
+			"fields": []any{"title"},
+		})
+		require.True(t, result.IsError)
+		assert.Contains(t, getTextResult(t, result).Text, `invalid field "title" for issue_read method "get_labels"`)
+	})
+}
+
+func TestValidateIssueReadFields(t *testing.T) {
+	t.Parallel()
+
+	assert.NoError(t, validateIssueReadFields("get", nil))
+	assert.NoError(t, validateIssueReadFields("get", []string{"title", "body"}))
+	assert.NoError(t, validateIssueReadFields("get_parent", []string{"url", "repository"}))
+	assert.NoError(t, validateIssueReadFields("unknown_method", []string{"anything"}))
+
+	err := validateIssueReadFields("get_comments", []string{"title"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "allowed fields are id, body, html_url, user, author_association, reactions, created_at, updated_at")
+}

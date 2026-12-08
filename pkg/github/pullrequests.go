@@ -155,7 +155,7 @@ Possible options:
 				result, output, err := getPullRequestReviews(ctx, client, deps, owner, repo, pullNumber, pagination)
 				return attachIFC(result), output, err
 			case "get_comments":
-				result, output, err := getIssueComments(ctx, client, deps, owner, repo, pullNumber, pagination)
+				result, output, err := getIssueComments(ctx, client, deps, owner, repo, pullNumber, pagination, nil)
 				return attachIFC(result), pullRequestCommentsOutput(output), err
 			case "get_check_runs":
 				result, output, err := getPullRequestCheckRuns(ctx, client, owner, repo, pullNumber, pagination)

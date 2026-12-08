@@ -1063,6 +1063,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **issue_read** - Get issue details
   - **OAuth Challenge Scopes**: `repo`
+  - `fields`: Subset of response fields to return, scoped to the method (for example `title`, `labels` and `body` for get; `name` and `color` for get_labels). If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' in particular drops the largest data. A field that is not valid for the chosen method returns an error listing the allowed fields. (string[], optional)
   - `issue_number`: The number of the issue (number, required)
   - `method`: The read operation to perform on a single issue.
     Options are:
