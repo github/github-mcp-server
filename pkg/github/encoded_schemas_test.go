@@ -227,7 +227,10 @@ func BenchmarkEncodedSchemas(b *testing.B) {
 	ctx := schemaListContext(inventory.ProtocolVersionMultiRoundTrip, false)
 	inv, err := NewInventory(translations.NullTranslationHelper).
 		WithToolsets([]string{"all"}).
-		WithFeatureChecker(func(context.Context, string) (bool, error) { return true, nil }).
+		WithFeatureChecker(func(_ context.Context, flag string) (bool, error) {
+			// Keep the icons in the measured payload.
+			return flag != FeatureFlagOmitIcons, nil
+		}).
 		Build()
 	require.NoError(b, err)
 	for _, optimized := range []bool{false, true} {

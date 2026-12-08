@@ -227,7 +227,10 @@ func TestTypedRepositoryOutputs(t *testing.T) {
 		inputContracts[tool.Tool.Name] = mustMarshalJSON(t, tool.Tool.InputSchema)
 	}
 	inv, err := inventory.NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).
-		WithFeatureChecker(func(context.Context, string) (bool, error) { return true, nil }).Build()
+		WithFeatureChecker(func(_ context.Context, flag string) (bool, error) {
+			// The snapshots keep the toolset icons.
+			return flag != FeatureFlagOmitIcons, nil
+		}).Build()
 	require.NoError(t, err)
 	coord := func(extra map[string]any) map[string]any {
 		args := map[string]any{"owner": "owner", "repo": "repo"}

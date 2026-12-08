@@ -125,6 +125,8 @@ toolCopy.Icons = tool.Toolset.Icons()
 
 This means you only need to set the icon once on the toolset, and all tools in that toolset will display the same icon.
 
+The `omit_icons` feature flag removes the icons from list results (see [Server Configuration](./server-configuration.md#tool-icons)).
+
 ## How Icons Work in MCP
 
 The MCP protocol supports tool icons via the `icons` field. We provide icons in two formats:

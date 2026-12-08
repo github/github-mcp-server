@@ -62,6 +62,9 @@ type Inventory struct {
 	instructions string
 	// configuration preserves tool availability before per-method registration narrowing.
 	configuration *Inventory
+	// mcpMethod is the method ForMCPRequest narrowed this inventory for, empty
+	// when it was not narrowed.
+	mcpMethod string
 }
 
 // UnrecognizedToolsets returns toolset IDs that were passed to WithToolsets but don't
@@ -119,6 +122,7 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 		filters:              r.filters, // shared, not modified
 		unrecognizedToolsets: r.unrecognizedToolsets,
 		instructions:         r.instructions, // server identity; preserved for all methods
+		mcpMethod:            method,
 	}
 
 	// Helper to clear all item types
@@ -178,7 +182,8 @@ func (r *Inventory) ToolsetDescriptions() map[ToolsetID]string {
 
 // ToolsForRegistration returns AvailableTools(ctx) post-processed exactly as
 // RegisterTools would expose them: with MCP Apps UI metadata stripped when
-// the client cannot consume it. Useful for documentation generators and
+// the client cannot consume it, and without icons when FeatureFlagOmitIcons is
+// enabled (see shouldOmitIcons). Useful for documentation generators and
 // diagnostics that need the same view of the tool surface the server would
 // register.
 //
@@ -194,6 +199,9 @@ func (r *Inventory) ToolsForRegistration(ctx context.Context) []ServerTool {
 	tools := r.availableTools(ctx)
 	if shouldStripMCPAppsMetadata(ctx) {
 		tools = stripMCPAppsMetadata(tools)
+	}
+	if toolsHaveIcons(tools) && shouldOmitIcons(ctx, r.featureChecker) {
+		tools = withoutToolIcons(tools)
 	}
 	return tools
 }
@@ -220,6 +228,9 @@ func (r *Inventory) RequiredFeatures() []FeatureFlag {
 	}
 	for i := range r.prompts {
 		features = appendFeatureDeclaration(features, r.prompts[i].FeatureRule)
+	}
+	if r.listsItems() && (toolsHaveIcons(r.tools) || resourceTemplatesHaveIcons(r.resourceTemplates) || promptsHaveIcons(r.prompts)) {
+		features = appendUniqueFeature(features, FeatureFlagOmitIcons)
 	}
 	slices.Sort(features)
 	return features
@@ -302,14 +313,19 @@ func (r *Inventory) registerTools(ctx context.Context, s *mcp.Server, deps any, 
 
 // RegisterResourceTemplates registers all available resource templates with the server.
 // The context is used for feature flag evaluation.
-// Icons are automatically applied from the toolset metadata if not already set.
+// Icons are automatically applied from the toolset metadata if not already set,
+// and omitted when FeatureFlagOmitIcons is enabled.
 func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server, deps any) {
 	ctx = WithFeatureState(ctx, r.featureChecker)
-	for _, res := range r.availableResourceTemplates(ctx) {
+	templates := r.availableResourceTemplates(ctx)
+	omit := resourceTemplatesHaveIcons(templates) && shouldOmitIcons(ctx, r.featureChecker)
+	for _, res := range templates {
 		// Make a shallow copy to avoid mutating the original
 		templateCopy := res.Template
-		// Apply icons from toolset metadata if not already set
-		if len(templateCopy.Icons) == 0 {
+		if omit {
+			templateCopy.Icons = nil
+		} else if len(templateCopy.Icons) == 0 {
+			// Apply icons from toolset metadata if not already set
 			templateCopy.Icons = res.Toolset.Icons()
 		}
 		s.AddResourceTemplate(&templateCopy, res.Handler(deps))
@@ -318,14 +334,19 @@ func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server
 
 // RegisterPrompts registers all available prompts with the server.
 // The context is used for feature flag evaluation.
-// Icons are automatically applied from the toolset metadata if not already set.
+// Icons are automatically applied from the toolset metadata if not already set,
+// and omitted when FeatureFlagOmitIcons is enabled.
 func (r *Inventory) RegisterPrompts(ctx context.Context, s *mcp.Server) {
 	ctx = WithFeatureState(ctx, r.featureChecker)
-	for _, prompt := range r.availablePrompts(ctx) {
+	prompts := r.availablePrompts(ctx)
+	omit := promptsHaveIcons(prompts) && shouldOmitIcons(ctx, r.featureChecker)
+	for _, prompt := range prompts {
 		// Make a shallow copy to avoid mutating the original
 		promptCopy := prompt.Prompt
-		// Apply icons from toolset metadata if not already set
-		if len(promptCopy.Icons) == 0 {
+		if omit {
+			promptCopy.Icons = nil
+		} else if len(promptCopy.Icons) == 0 {
+			// Apply icons from toolset metadata if not already set
 			promptCopy.Icons = prompt.Toolset.Icons()
 		}
 		s.AddPrompt(&promptCopy, prompt.Handler)
