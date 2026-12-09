@@ -369,6 +369,42 @@ func Test_UpdatePullRequest(t *testing.T) {
 			expectedErrMsg: "failed to update pull request",
 		},
 		{
+			name: "PR update confirms fields after server error",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PatchReposPullsByOwnerByRepoByPullNumber: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message": "Internal Server Error"}`))
+				},
+				GetReposPullsByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, mockUpdatedPR),
+			}),
+			requestArgs: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"body":       "Updated test PR body.",
+			},
+			expectError: false,
+			expectedPR:  mockUpdatedPR,
+		},
+		{
+			name: "PR update preserves server error when fields do not match",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PatchReposPullsByOwnerByRepoByPullNumber: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message": "Internal Server Error"}`))
+				},
+				GetReposPullsByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, mockPRWithReviewers),
+			}),
+			requestArgs: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"body":       "Requested body that was not saved",
+			},
+			expectError:    true,
+			expectedErrMsg: "failed to update pull request",
+		},
+		{
 			name: "request reviewers fails",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PostReposPullsRequestedReviewersByOwnerByRepoByPullNumber: func(w http.ResponseWriter, _ *http.Request) {
@@ -4994,6 +5030,45 @@ func TestResolveReviewThread(t *testing.T) {
 			),
 			expectToolError:    true,
 			expectedToolErrMsg: "Could not resolve to a PullRequestReviewThread",
+		},
+		{
+			name: "resolve error confirms thread is resolved",
+			requestArgs: map[string]any{
+				"method":     "resolve_thread",
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"threadId":   "PRRT_kwDOTest123",
+			},
+			mockedClient: githubv4mock.NewMockedHTTPClient(
+				githubv4mock.NewMutationMatcher(
+					struct {
+						ResolveReviewThread struct {
+							Thread struct {
+								ID         githubv4.ID
+								IsResolved githubv4.Boolean
+							}
+						} `graphql:"resolveReviewThread(input: $input)"`
+					}{},
+					ResolveReviewThreadInput{ThreadID: githubv4.ID("PRRT_kwDOTest123")},
+					nil,
+					githubv4mock.ErrorResponse("Internal server error after applying mutation"),
+				),
+				githubv4mock.NewQueryMatcher(
+					struct {
+						Node struct {
+							PullRequestReviewThread struct {
+								IsResolved githubv4.Boolean
+							} `graphql:"... on PullRequestReviewThread"`
+						} `graphql:"node(id: $id)"`
+					}{},
+					map[string]any{"id": githubv4.ID("PRRT_kwDOTest123")},
+					githubv4mock.DataResponse(map[string]any{
+						"node": map[string]any{"isResolved": true},
+					}),
+				),
+			),
+			expectedResult: "review thread resolved successfully",
 		},
 	}
 
