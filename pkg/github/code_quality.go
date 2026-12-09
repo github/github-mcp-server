@@ -54,8 +54,14 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 			if args.Owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
 			}
+			if args.Owner == "." || args.Owner == ".." {
+				return utils.NewToolResultError("owner cannot be a dot path segment"), nil, nil
+			}
 			if args.Repo == "" {
 				return utils.NewToolResultError("missing required parameter: repo"), nil, nil
+			}
+			if args.Repo == "." || args.Repo == ".." {
+				return utils.NewToolResultError("repo cannot be a dot path segment"), nil, nil
 			}
 			if args.FindingNumber == 0 {
 				return utils.NewToolResultError("missing required parameter: findingNumber"), nil, nil

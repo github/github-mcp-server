@@ -132,6 +132,50 @@ func Test_GetCodeQualityFinding(t *testing.T) {
 			expectedErrMsg: "findingNumber must be a positive integer",
 		},
 		{
+			name:         "dot owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         ".",
+				"repo":          "repo",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "..",
+				"repo":          "repo",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "dot repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "owner",
+				"repo":          ".",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "owner",
+				"repo":          "..",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
+		{
 			name: "escapes owner and repo path segments",
 			mockedClient: MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/repos/my%2Fowner/my%20repo%231/code-quality/findings/42", r.URL.EscapedPath())
