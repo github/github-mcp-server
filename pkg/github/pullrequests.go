@@ -1103,7 +1103,7 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 						update.Base == nil && update.MaintainerCanModify == nil && !draftProvided && len(reviewers) == 0
 					if bodyOnly && resp != nil && resp.StatusCode >= 500 && resp.StatusCode < 600 {
 						current, _, readErr := client.PullRequests.Get(ctx, owner, repo, pullNumber)
-						if readErr == nil && current.Body != nil && *current.Body == *update.Body {
+						if readErr == nil && current != nil && current.GetBody() == *update.Body {
 							return updatedPullRequestResult(current)
 						}
 					}

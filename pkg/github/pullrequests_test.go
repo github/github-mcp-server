@@ -433,16 +433,17 @@ func Test_UpdatePullRequest(t *testing.T) {
 func Test_UpdatePullRequest_AmbiguousBodyEdit(t *testing.T) {
 	const desired = "Revised description"
 	for _, tc := range []struct {
-		name                                 string
+		name, requestedBody                  string
 		editStatus, readStatus               int
 		applyEdit, includeTitle, wantSuccess bool
 		wantReads                            int
 	}{
-		{"server error after commit", 500, 200, true, false, true, 1},
-		{"server error before commit", 500, 200, false, false, false, 1},
-		{"readback fails", 502, 503, true, false, false, 1},
-		{"validation error", 422, 200, false, false, false, 0},
-		{"mixed edit", 500, 200, true, true, false, 0},
+		{"clear description", "", 500, 200, true, false, true, 1},
+		{"server error after commit", desired, 500, 200, true, false, true, 1},
+		{"server error before commit", desired, 500, 200, false, false, false, 1},
+		{"readback fails", desired, 502, 503, true, false, false, 1},
+		{"validation error", desired, 422, 200, false, false, false, 0},
+		{"mixed edit", desired, 500, 200, true, true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var edits, reads int
@@ -452,7 +453,7 @@ func Test_UpdatePullRequest_AmbiguousBodyEdit(t *testing.T) {
 					edits++
 					var patch github.PullRequest
 					require.NoError(t, json.NewDecoder(r.Body).Decode(&patch))
-					require.Equal(t, desired, patch.GetBody())
+					require.Equal(t, new(tc.requestedBody), patch.Body)
 					if tc.applyEdit {
 						stored = patch.GetBody()
 					}
@@ -460,11 +461,15 @@ func Test_UpdatePullRequest_AmbiguousBodyEdit(t *testing.T) {
 				},
 				GetReposPullsByOwnerByRepoByPullNumber: func(w http.ResponseWriter, r *http.Request) {
 					reads++
-					mockResponse(t, tc.readStatus, &github.PullRequest{ID: new(int64(42)), HTMLURL: new("https://github.com/owner/repo/pull/42"), Body: new(stored)})(w, r)
+					var body *string
+					if stored != "" {
+						body = &stored
+					}
+					mockResponse(t, tc.readStatus, map[string]any{"id": 42, "html_url": "https://github.com/owner/repo/pull/42", "body": body})(w, r)
 				},
 			}))
 			deps := BaseDeps{Client: client}
-			args := map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42, "body": desired}
+			args := map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42, "body": tc.requestedBody}
 			if tc.includeTitle {
 				args["title"] = "Updated title"
 			}
