@@ -18,7 +18,7 @@ import (
 func hasFilter(query, filterType string) bool {
 	// Match filter at start of string, after whitespace, or after non-word characters like '('
 	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
+	matched, _ := regexp.MatchString(pattern, maskQuotedText(query))
 	return matched
 }
 
@@ -26,8 +26,40 @@ func hasSpecificFilter(query, filterType, filterValue string) bool {
 	// Match specific filter:value at start, after whitespace, or after non-word characters
 	// End with word boundary, whitespace, or non-word characters like ')'
 	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
+	matched, _ := regexp.MatchString(pattern, maskQuotedText(query))
 	return matched
+}
+
+// maskQuotedText replaces quoted content with spaces so qualifier-like text in
+// a quoted value is not mistaken for an active search qualifier. Spaces keep
+// tokens on either side of a quoted string from being joined together.
+func maskQuotedText(query string) string {
+	chars := []rune(query)
+	inQuotes := false
+	escaped := false
+	for i, char := range chars {
+		if escaped {
+			if inQuotes {
+				chars[i] = ' '
+			}
+			escaped = false
+			continue
+		}
+		if inQuotes && char == '\\' {
+			chars[i] = ' '
+			escaped = true
+			continue
+		}
+		if char == '"' {
+			chars[i] = ' '
+			inQuotes = !inQuotes
+			continue
+		}
+		if inQuotes {
+			chars[i] = ' '
+		}
+	}
+	return string(chars)
 }
 
 func hasRepoFilter(query string) bool {
