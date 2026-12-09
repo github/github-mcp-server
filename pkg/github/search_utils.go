@@ -51,7 +51,6 @@ func maskQuotedText(query string) string {
 			continue
 		}
 		if char == '"' {
-			chars[i] = ' '
 			inQuotes = !inQuotes
 			continue
 		}
