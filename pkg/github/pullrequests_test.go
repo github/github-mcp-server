@@ -642,6 +642,10 @@ func Test_ListPullRequests(t *testing.T) {
 			Title:   new("First PR"),
 			State:   new("open"),
 			HTMLURL: new("https://github.com/owner/repo/pull/42"),
+			AutoMerge: &github.PullRequestAutoMerge{
+				MergeMethod: new("squash"),
+				EnabledBy:   &github.User{Login: new("octocat")},
+			},
 		},
 		{
 			Number:  new(43),
@@ -734,6 +738,7 @@ func Test_ListPullRequests(t *testing.T) {
 			textContent := getTextResult(t, result)
 
 			// Unmarshal and verify the result
+			assert.NotContains(t, textContent.Text, `"auto_merge"`)
 			var returnedPRs []MinimalPullRequest
 			err = json.Unmarshal([]byte(textContent.Text), &returnedPRs)
 			require.NoError(t, err)
