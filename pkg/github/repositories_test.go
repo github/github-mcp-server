@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -699,6 +700,42 @@ func Test_GetFileContents_SymlinkDisclosure(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("internal text in a SHA-256 repository", func(t *testing.T) {
+		target, content := "../target/text", []byte("resolved text")
+		linkSHA := hashGitBlob(sha256.New(), []byte(target))
+		require.Len(t, linkSHA, 64)
+		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
+			contents: &github.RepositoryContent{
+				Type: new("file"), Path: new("docs/link"), SHA: new(linkSHA),
+				Content:  new(base64.StdEncoding.EncodeToString(content)),
+				Encoding: new("base64"), Size: new(len(content)),
+			},
+			blobs: map[string][]byte{linkSHA: []byte(target)},
+		}, args("docs/link"))
+		require.False(t, result.IsError)
+		assert.Equal(t, 2, requests)
+		metadata := repositoryPathMetadataFromResult(t, result)
+		assert.Equal(t, "symlink", metadata.Type)
+		assert.Equal(t, linkSHA, metadata.SHA)
+		assert.Equal(t, target, metadata.Target)
+		assert.Equal(t, "target/text", metadata.ResolvedTargetPath)
+		assert.Equal(t, string(content), getResourceResult(t, result).Text)
+	})
+
+	t.Run("SHA-256 blob that does not match its ID fails closed", func(t *testing.T) {
+		content := []byte("resolved text")
+		linkSHA := hashGitBlob(sha256.New(), []byte("../target/text"))
+		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
+			contents: &github.RepositoryContent{
+				Type: new("file"), Path: new("docs/link"), SHA: new(linkSHA),
+				Content: new(string(content)), Size: new(len(content)),
+			},
+			blobs: map[string][]byte{linkSHA: []byte("../target/other")},
+		}, args("docs/link"))
+		assert.Equal(t, 2, requests)
+		assert.Contains(t, getErrorResult(t, result).Text, "does not match SHA")
+	})
 
 	t.Run("explicit dangling or outside link", func(t *testing.T) {
 		target := "../../outside"
