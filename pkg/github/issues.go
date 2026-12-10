@@ -1386,7 +1386,7 @@ func ListIssueTypes(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			issueTypes, resp, err := client.Organizations.ListIssueTypes(ctx, owner)
 			if err != nil {
-				return utils.NewToolResultErrorFromErr("failed to list issue types", err), nil, nil
+				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list issue types", resp, err), nil, nil
 			}
 			defer func() { _ = resp.Body.Close() }()
 
@@ -2570,7 +2570,7 @@ func searchIssuesHandler(ctx context.Context, deps ToolDependencies, input Searc
 	}
 	result, resp, err := client.Search.Issues(ctx, query, opts)
 	if err != nil {
-		return utils.NewToolResultErrorFromErr(errorPrefix, err), output, nil
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, errorPrefix, resp, err), output, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
