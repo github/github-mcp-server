@@ -1243,6 +1243,36 @@ func Test_SearchIssues(t *testing.T) {
 			expectedResult: mockSearchResult,
 		},
 		{
+			name: "qualifiers inside a label do not override the requested search scope",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetSearchIssues: expectQueryParams(t, map[string]string{
+					"q":           `repo:octo/service is:issue label:"triage repo:backend is:issue"`,
+					"page":        "1",
+					"per_page":    "30",
+					"search_type": "semantic",
+				}).andThen(mockResponse(t, http.StatusOK, mockSearchResult)),
+			}),
+			requestArgs: map[string]any{
+				"owner": "octo", "repo": "service", "query": `label:"triage repo:backend is:issue"`,
+			},
+			expectedResult: mockSearchResult,
+		},
+		{
+			name: "quoted free text does not introduce a second repository",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetSearchIssues: expectQueryParams(t, map[string]string{
+					"q":           `repo:octo/service is:issue "repo:backend/service"`,
+					"page":        "1",
+					"per_page":    "30",
+					"search_type": "semantic",
+				}).andThen(mockResponse(t, http.StatusOK, mockSearchResult)),
+			}),
+			requestArgs: map[string]any{
+				"owner": "octo", "repo": "service", "query": `"repo:backend/service"`,
+			},
+			expectedResult: mockSearchResult,
+		},
+		{
 			name: "issues search with only owner parameter (should ignore it)",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetSearchIssues: expectQueryParams(
