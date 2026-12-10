@@ -36,6 +36,9 @@ func newIssueArtifactTool[In, Out any](t translations.TranslationHelperFunc, nam
 			property.MinLength = new(1)
 		}
 	}
+	if property := schema.Properties["name"]; property != nil {
+		property.Pattern = `^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$`
+	}
 	if property := schema.Properties["perPage"]; property != nil {
 		property.Maximum = new(100.0)
 	}

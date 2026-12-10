@@ -593,7 +593,7 @@ as output formatting) won't appear here.
   - `body`: Required for create, optional for update: artifact content (HTML source for embedded_html); an empty string clears it (string, optional)
   - `issue_number`: Positive issue number (integer, required)
   - `method`:  (string, required)
-  - `name`: Required for create, optional for update: nonempty artifact name (string, optional)
+  - `name`: Required for create, optional for update: artifact name must start and end with a letter or number and contain only letters, numbers, spaces, periods, hyphens, and underscores (string, optional)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
   - `type`:  (string, optional)

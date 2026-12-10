@@ -120,6 +120,47 @@ func callArtifactTool(t *testing.T, tool inventory.ServerTool, deps BaseDeps, ar
 	return result
 }
 
+func TestIssueArtifactNameSchema(t *testing.T) {
+	tool := IssueArtifactWrite(translations.NullTranslationHelper)
+	schema, err := tool.Tool.InputSchema.(*jsonschema.Schema).Resolve(nil)
+	require.NoError(t, err)
+	for _, method := range []string{"create", "update"} {
+		for _, tc := range []struct {
+			name  string
+			valid bool
+		}{
+			{"A", true},
+			{"0", true},
+			{"Plan v1.2_final-draft 3", true},
+			{"", false},
+			{" Plan", false},
+			{"Plan ", false},
+			{"-Plan", false},
+			{"Plan.", false},
+			{"Plan_", false},
+			{"Plan/report", false},
+			{"Plan: draft", false},
+			{"Plan\nreport", false},
+			{"Plan\n", false},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				args := map[string]any{"owner": "o", "repo": "r", "issue_number": 12, "method": method, "name": tc.name}
+				if method == "create" {
+					args["type"], args["body"] = "plan", ""
+				} else {
+					args["artifact_number"] = 3
+				}
+				err := schema.Validate(args)
+				if tc.valid {
+					assert.NoError(t, err)
+				} else {
+					assert.Error(t, err)
+				}
+			})
+		}
+	}
+}
+
 func TestIssueArtifactRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -215,6 +256,7 @@ func TestIssueArtifactInvalidInputs(t *testing.T) {
 	}{
 		{"missing body", 0, map[string]any{"type": "plan", "name": "Plan"}},
 		{"empty name", 0, map[string]any{"type": "plan", "name": "  ", "body": ""}},
+		{"invalid create name", 0, map[string]any{"type": "plan", "name": "Plan: draft", "body": ""}},
 		{"unsupported type", 0, map[string]any{"type": "unknown", "name": "Plan", "body": ""}},
 		{"instruction create", 0, map[string]any{"type": "instruction", "name": "Instructions", "body": "content"}},
 		{"skill create", 0, map[string]any{"type": "skill", "name": "Skill", "body": "content"}},
@@ -224,6 +266,7 @@ func TestIssueArtifactInvalidInputs(t *testing.T) {
 		{"null update", 1, map[string]any{"artifact_number": 3, "body": nil}},
 		{"immutable type", 1, map[string]any{"artifact_number": 3, "type": "plan", "body": ""}},
 		{"blank replacement", 1, map[string]any{"artifact_number": 3, "name": " "}},
+		{"invalid replacement name", 1, map[string]any{"artifact_number": 3, "name": "Plan."}},
 		{"global id not number", 4, map[string]any{"id": 999}},
 		{"negative number", 4, map[string]any{"artifact_number": -1}},
 		{"zero number", 2, map[string]any{"artifact_number": 0}},

@@ -33,7 +33,7 @@ type IssueArtifactWriteInput struct {
 	Method         string  `json:"method" jsonschema:"Write operation: create, update, or delete"`
 	ArtifactNumber int     `json:"artifact_number,omitempty" jsonschema:"Required for update and delete: positive issue-scoped artifact number, not its global ID"`
 	Type           string  `json:"type,omitempty" jsonschema:"Required for create only: artifact type; immutable after creation"`
-	Name           *string `json:"name,omitempty" jsonschema:"Required for create, optional for update: nonempty artifact name"`
+	Name           *string `json:"name,omitempty" jsonschema:"Required for create, optional for update: artifact name must start and end with a letter or number and contain only letters, numbers, spaces, periods, hyphens, and underscores"`
 	Body           *string `json:"body,omitempty" jsonschema:"Required for create, optional for update: artifact content (HTML source for embedded_html); an empty string clears it"`
 }
 
