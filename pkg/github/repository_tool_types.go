@@ -101,6 +101,14 @@ type ListStarredRepositoriesInput struct {
 	PerPage   *int   `json:"perPage,omitempty"`
 }
 
+type ListForksInput struct {
+	Owner   string `json:"owner"`
+	Repo    string `json:"repo"`
+	Sort    string `json:"sort,omitempty"`
+	Page    *int   `json:"page,omitempty"`
+	PerPage *int   `json:"perPage,omitempty"`
+}
+
 type GetFileBlameInput struct {
 	Owner     string `json:"owner"`
 	Repo      string `json:"repo"`

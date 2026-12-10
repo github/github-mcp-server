@@ -1560,6 +1560,14 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `since`: Only commits after this date will be returned (ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DD) (string, optional)
   - `until`: Only commits before this date will be returned (ISO 8601 format: YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DD) (string, optional)
 
+- **list_forks** - List repository forks
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Owner of the source repository. (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `repo`: Name of the source repository. (string, required)
+  - `sort`: Order forks by creation time, stars, or watchers. (string, optional)
+
 - **list_releases** - List releases
   - **OAuth Challenge Scopes**: `repo`
   - `fields`: Subset of fields to return for each release. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' in particular drops the largest per-release data. (string[], optional)

@@ -65,7 +65,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"repository-discovery": {
 		required: [][]string{{"search_repositories"}},
-		optional: []string{"search_orgs", "list_starred_repositories", "star_repository", "unstar_repository", "get_file_contents"},
+		optional: []string{"search_orgs", "list_starred_repositories", "list_forks", "star_repository", "unstar_repository", "get_file_contents"},
 	},
 	"repository-health-review": {
 		required: [][]string{{"list_commits"}, {"list_issues"}, {"list_pull_requests"}},
