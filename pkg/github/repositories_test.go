@@ -839,6 +839,8 @@ func Test_gitBlobSHAMatches(t *testing.T) {
 	assert.True(t, gitBlobSHAMatches(nil, sha256EmptyBlob))
 	assert.False(t, gitBlobSHAMatches([]byte("other\n"), sha256HelloBlob))
 	assert.False(t, gitBlobSHAMatches(hello, sha256EmptyBlob))
+	// A SHA-1 ID zero-padded to 64 characters must not pass as a SHA-256 ID.
+	assert.False(t, gitBlobSHAMatches(hello, sha1HelloBlob+strings.Repeat("0", 24)))
 }
 
 func Test_GetFileContents_ContentlessRequestCounts(t *testing.T) {
