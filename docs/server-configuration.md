@@ -428,6 +428,22 @@ For the local server, pass it to `--features`.
 
 ---
 
+### Tool Icons
+
+Tools, resource templates and prompts carry their toolset's icon, unless they
+set their own, as base64 PNG data URIs in a light and a dark variant (see
+[Toolsets and Icons](./toolsets-and-icons.md)). To list them without icons,
+enable the `omit_icons` feature flag. For the remote server, send the flag in
+the request header:
+
+```http
+X-MCP-Features: omit_icons
+```
+
+For the local server, pass it to `--features`.
+
+---
+
 ### Scope Filtering
 
 **Automatic feature:** The server handles OAuth scopes differently depending on authentication type:

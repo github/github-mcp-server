@@ -10,6 +10,10 @@ import (
 // to MCP App forms while preserving MCP Apps UI metadata and result views.
 const MCPAppsDisableFormDeferralFeatureFlag = "mcp_apps_disable_form_deferral"
 
+// FeatureFlagOmitIcons removes the icons from tools, resource templates and
+// prompts. See inventory.FeatureFlagOmitIcons.
+const FeatureFlagOmitIcons = string(inventory.FeatureFlagOmitIcons)
+
 // FeatureFlagCSVOutput is the feature flag name for CSV output on list tools.
 const FeatureFlagCSVOutput = "csv_output"
 
@@ -67,6 +71,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagAgentAutomations,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
+	FeatureFlagOmitIcons,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.
