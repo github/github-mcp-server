@@ -181,7 +181,8 @@ func UpdateIssueStatus(t translations.TranslationHelperFunc) inventory.ServerToo
 		ToolsetMetadataIssues,
 		mcp.Tool{
 			Name: "update_issue_status",
-			Description: t("TOOL_UPDATE_ISSUE_STATUS_DESCRIPTION", "Update an issue's planning status. "+
+			Description: t("TOOL_UPDATE_ISSUE_STATUS_DESCRIPTION", "Update an issue's native planning status, not a GitHub Projects Status field. "+
+				"Read the current status with issue_read. "+
 				"Done, Not planned and Duplicate close the issue; the other statuses keep it open or reopen it. "+
 				"Duplicate requires duplicate_of, the canonical issue number in the same repository. A status cannot be removed."),
 			InputSchema: &jsonschema.Schema{
