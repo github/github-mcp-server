@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -405,6 +406,7 @@ func TestRepositoryResourceCompletionHandler_MaxResults(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 	assert.LessOrEqual(t, len(result.Completion.Values), 100)
+	assert.True(t, result.Completion.HasMore)
 
 	// Restore original resolver
 	RepositoryResourceArgumentResolvers["owner"] = originalResolver
@@ -490,4 +492,252 @@ func TestRepositoryResourceCompletionHandler_NilContext(t *testing.T) {
 
 	// Restore original resolver
 	RepositoryResourceArgumentResolvers["repo"] = originalResolver
+}
+
+// paginatedNames serves names one page at a time the way the GitHub list
+// endpoints do: 30 per page unless per_page is set, with a Link header that
+// points at the next page. Each request's query string is recorded.
+func paginatedNames(t *testing.T, names []string, toBody func([]string) any, queries *[]string) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		*queries = append(*queries, r.URL.RawQuery)
+		perPage, page := 30, 1
+		if v := r.URL.Query().Get("per_page"); v != "" {
+			perPage, _ = strconv.Atoi(v)
+		}
+		if v := r.URL.Query().Get("page"); v != "" {
+			page, _ = strconv.Atoi(v)
+		}
+		start := min((page-1)*perPage, len(names))
+		end := min(start+perPage, len(names))
+		if end < len(names) {
+			w.Header().Set("Link", fmt.Sprintf(`<https://api.github.com%s?per_page=%d&page=%d>; rel="next"`, r.URL.Path, perPage, page+1))
+		}
+		mockResponse(t, http.StatusOK, toBody(names[start:end]))(w, r)
+	}
+}
+
+func numberedNames(prefix string, n int) []string {
+	names := make([]string, n)
+	for i := range n {
+		names[i] = fmt.Sprintf("%s%03d", prefix, i+1)
+	}
+	return names
+}
+
+func branchesBody(names []string) any {
+	branches := make([]*github.Branch, len(names))
+	for i, name := range names {
+		branches[i] = &github.Branch{Name: new(name)}
+	}
+	return branches
+}
+
+func tagsBody(names []string) any {
+	tags := make([]*github.RepositoryTag, len(names))
+	for i, name := range names {
+		tags[i] = &github.RepositoryTag{Name: new(name)}
+	}
+	return tags
+}
+
+func TestCompleteBranch_ReadsPastFirstPage(t *testing.T) {
+	var queries []string
+	names := numberedNames("branch-", 31)
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatchHandler(GetReposBranchesByOwnerByRepo, paginatedNames(t, names, branchesBody, &queries)),
+	))
+
+	values, err := completeBranch(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, names, values)
+	assert.Contains(t, values, "branch-031")
+}
+
+func TestCompleteTag_ReadsSecondPage(t *testing.T) {
+	var queries []string
+	names := numberedNames("v1.0.", 130)
+	names[119] = "v2.0.0"
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatchHandler(GetReposTagsByOwnerByRepo, paginatedNames(t, names, tagsBody, &queries)),
+	))
+
+	values, err := completeTag(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "v2.")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v2.0.0"}, values)
+	assert.Len(t, queries, 2)
+}
+
+func TestCompleteBranch_StopsAfterLimit(t *testing.T) {
+	var queries []string
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatchHandler(GetReposBranchesByOwnerByRepo, paginatedNames(t, numberedNames("branch-", 450), branchesBody, &queries)),
+	))
+
+	values, err := completeBranch(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "")
+	require.NoError(t, err)
+	assert.Greater(t, len(values), 100)
+	// The second page already gives more than the limit, so pages 3-5 are not read.
+	assert.Len(t, queries, 2)
+}
+
+func TestRepositoryResourceCompletionHandler_BranchHasMore(t *testing.T) {
+	tests := []struct {
+		name        string
+		branches    int
+		wantValues  int
+		wantTotal   int
+		wantHasMore bool
+	}{
+		{name: "fits in one response", branches: 31, wantValues: 31, wantTotal: 31, wantHasMore: false},
+		{name: "more than the limit", branches: 150, wantValues: 100, wantTotal: 0, wantHasMore: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(GetReposBranchesByOwnerByRepo, paginatedNames(t, numberedNames("branch-", tc.branches), branchesBody, &queries)),
+			))
+			handler := RepositoryResourceCompletionHandler(func(_ context.Context) (*github.Client, error) {
+				return client, nil
+			})
+
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{
+					Ref:      &mcp.CompleteReference{Type: "ref/resource"},
+					Context:  &mcp.CompleteContext{Arguments: map[string]string{"owner": "owner", "repo": "repo"}},
+					Argument: mcp.CompleteParamsArgument{Name: "branch", Value: ""},
+				},
+			})
+			require.NoError(t, err)
+			assert.Len(t, result.Completion.Values, tc.wantValues)
+			assert.Equal(t, tc.wantTotal, result.Completion.Total)
+			assert.Equal(t, tc.wantHasMore, result.Completion.HasMore)
+		})
+	}
+}
+
+func TestCompleteBranch_ExactlyLimitMatches(t *testing.T) {
+	var queries []string
+	names := append(numberedNames("feature-", 100), numberedNames("release-", 50)...)
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatchHandler(GetReposBranchesByOwnerByRepo, paginatedNames(t, names, branchesBody, &queries)),
+	))
+	handler := RepositoryResourceCompletionHandler(func(_ context.Context) (*github.Client, error) {
+		return client, nil
+	})
+
+	result, err := handler(t.Context(), &mcp.CompleteRequest{
+		Params: &mcp.CompleteParams{
+			Ref:      &mcp.CompleteReference{Type: "ref/resource"},
+			Context:  &mcp.CompleteContext{Arguments: map[string]string{"owner": "owner", "repo": "repo"}},
+			Argument: mcp.CompleteParamsArgument{Name: "branch", Value: "feature-"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Len(t, result.Completion.Values, 100)
+	assert.Equal(t, 100, result.Completion.Total)
+	assert.False(t, result.Completion.HasMore)
+	assert.Len(t, queries, 2)
+}
+
+func TestCompleteRefs_LaterPageErrorIsReturned(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint EndpointPattern
+		toBody   func([]string) any
+		complete CompleteHandler
+	}{
+		{name: "branch", endpoint: GetReposBranchesByOwnerByRepo, toBody: branchesBody, complete: completeBranch},
+		{name: "tag", endpoint: GetReposTagsByOwnerByRepo, toBody: tagsBody, complete: completeTag},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			pages := paginatedNames(t, numberedNames("ref-", 150), tc.toBody, &queries)
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(tc.endpoint, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("page") == "2" {
+						mockResponse(t, http.StatusForbidden, map[string]string{"message": "rate limited"})(w, r)
+						return
+					}
+					pages(w, r)
+				}),
+			))
+
+			values, err := tc.complete(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "")
+			require.Error(t, err)
+			assert.Nil(t, values)
+			assert.Contains(t, err.Error(), "rate limited")
+		})
+	}
+}
+
+func TestCompletion_PageBudgetBoundsRequests(t *testing.T) {
+	tests := []struct {
+		name    string
+		argName string
+		pattern EndpointPattern
+		body    func([]string) any
+	}{
+		{name: "branch", argName: "branch", pattern: GetReposBranchesByOwnerByRepo, body: branchesBody},
+		{name: "tag", argName: "tag", pattern: GetReposTagsByOwnerByRepo, body: tagsBody},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			// 15 pages of refs; the only match is on page 12, past the budget.
+			names := numberedNames("ref-", 1500)
+			names[1150] = "only-match"
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(tc.pattern, paginatedNames(t, names, tc.body, &queries)),
+			))
+			handler := RepositoryResourceCompletionHandler(func(_ context.Context) (*github.Client, error) {
+				return client, nil
+			})
+
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{
+					Ref:      &mcp.CompleteReference{Type: "ref/resource"},
+					Context:  &mcp.CompleteContext{Arguments: map[string]string{"owner": "owner", "repo": "repo"}},
+					Argument: mcp.CompleteParamsArgument{Name: tc.argName, Value: "only-"},
+				},
+			})
+			require.ErrorIs(t, err, errTooManyRefPages)
+			assert.Nil(t, result)
+			assert.Len(t, queries, completionPageLimit)
+		})
+	}
+}
+
+func TestCompletion_LastPageWithinBudgetIsComplete(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern EndpointPattern
+		body    func([]string) any
+		resolve CompleteHandler
+	}{
+		{name: "branch", pattern: GetReposBranchesByOwnerByRepo, body: branchesBody, resolve: completeBranch},
+		{name: "tag", pattern: GetReposTagsByOwnerByRepo, body: tagsBody, resolve: completeTag},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queries []string
+			// Exactly completionPageLimit pages, with the match on the last one.
+			names := numberedNames("ref-", completionPageLimit*100)
+			names[len(names)-1] = "only-match"
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatchHandler(tc.pattern, paginatedNames(t, names, tc.body, &queries)),
+			))
+
+			values, err := tc.resolve(t.Context(), client, map[string]string{"owner": "owner", "repo": "repo"}, "only-")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"only-match"}, values)
+			assert.Len(t, queries, completionPageLimit)
+		})
+	}
 }
