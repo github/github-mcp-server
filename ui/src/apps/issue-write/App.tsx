@@ -24,19 +24,9 @@ import {
 } from "@primer/octicons-react";
 import { AppProvider } from "../../components/AppProvider";
 import { useMcpApp } from "../../hooks/useMcpApp";
-import { completedToolResult } from "../../lib/toolResult";
+import { completedIssueWriteResult, type IssueWriteResult } from "../../lib/toolResult";
 import { parseUIGetResult } from "../../lib/uiGetResult";
 import { MarkdownEditor } from "../../components/MarkdownEditor";
-
-interface IssueResult {
-  ID?: string;
-  number?: number;
-  title?: string;
-  body?: string;
-  url?: string;
-  html_url?: string;
-  URL?: string;
-}
 
 interface LabelItem {
   id: string;
@@ -115,6 +105,8 @@ const stateReasonOptions: Array<{ value: StateReason; label: string; description
   { value: "not_planned", label: "Not planned", description: "The issue won't be worked on" },
   { value: "duplicate", label: "Duplicate", description: "Another issue tracks this" },
 ];
+
+const issueCreationStatuses = ["Backlog", "Todo", "In progress", "In review"];
 
 function normalizeSwatchColor(color: string): string {
   const trimmed = color.trim();
@@ -286,7 +278,7 @@ function SuccessView({
   isUpdate,
   openLink,
 }: {
-  issue: IssueResult;
+  issue: IssueWriteResult;
   owner: string;
   repo: string;
   submittedTitle: string;
@@ -328,9 +320,16 @@ function SuccessView({
           <CheckCircleIcon size={16} />
         </div>
         <Text style={{ fontWeight: 500 }}>
-          {isUpdate ? "Issue updated successfully" : "Issue created successfully"}
+          {isUpdate ? "Issue updated successfully" : issue.status_warning ? "Issue created" : "Issue created successfully"}
         </Text>
       </div>
+
+      {issue.status_warning && (
+        <Banner variant="warning" style={{ marginBottom: 16 }}>
+          <Banner.Title>Issue created with a status warning</Banner.Title>
+          <Banner.Description>{issue.status_warning.message}</Banner.Description>
+        </Banner>
+      )}
 
       <div
         style={{
@@ -429,7 +428,7 @@ function CreateIssueApp() {
   const [body, setBody] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successIssue, setSuccessIssue] = useState<IssueResult | null>(null);
+  const [successIssue, setSuccessIssue] = useState<IssueWriteResult | null>(null);
 
   // Labels state
   const [availableLabels, setAvailableLabels] = useState<LabelItem[]>([]);
@@ -453,6 +452,8 @@ function CreateIssueApp() {
   const [selectedIssueType, setSelectedIssueType] = useState<IssueTypeItem | null>(null);
   const [issueTypeCleared, setIssueTypeCleared] = useState(false);
   const [issueTypesLoading, setIssueTypesLoading] = useState(false);
+
+  const [selectedStatus, setSelectedStatus] = useState("");
 
   // State transition state
   const [currentState, setCurrentState] = useState<IssueState>("open");
@@ -482,7 +483,7 @@ function CreateIssueApp() {
   // is already done. The deferral sentinel (awaiting_user_submission) returns
   // null here, keeping the form for the normal deferred flow.
   // See github/copilot-mcp-core#1864.
-  const resultIssue = useMemo(() => completedToolResult<IssueResult>(toolResult), [toolResult]);
+  const resultIssue = useMemo(() => completedIssueWriteResult(toolResult), [toolResult]);
   const shownIssue = successIssue ?? resultIssue;
 
   // Get method and issue_number from toolInput
@@ -758,6 +759,12 @@ function CreateIssueApp() {
       typeof inputIssueType === "string" ? { id: inputIssueType, text: inputIssueType } : null
     );
     setIssueTypeCleared(inputIssueType === null);
+    const inputStatus = toolInput?.status;
+    setSelectedStatus(
+      typeof inputStatus === "string"
+        ? issueCreationStatuses.find((status) => status.toLowerCase() === inputStatus.toLowerCase()) ?? inputStatus
+        : ""
+    );
     setCurrentState("open");
     setStateReason("completed");
     setDuplicateOf("");
@@ -1053,11 +1060,15 @@ function CreateIssueApp() {
       delete params.duplicate_of;
       delete params.issue_fields;
       delete params.type;
+      delete params.status;
 
       if (isUpdateMode && issueNumber) {
         params.issue_number = issueNumber;
       }
 
+      if (!isUpdateMode && selectedStatus) {
+        params.status = selectedStatus;
+      }
       if (selectedLabels.length > 0) {
         params.labels = selectedLabels.map((l) => l.text);
       }
@@ -1115,30 +1126,26 @@ function CreateIssueApp() {
           (textContent as { text?: string })?.text || "Failed to create issue"
         );
       } else {
-        const textContent = result.content?.find(
-          (c: { type: string }) => c.type === "text"
-        );
-        if (textContent && "text" in textContent) {
-          try {
-            const issueData = JSON.parse(textContent.text as string);
-            setSuccessIssue(issueData);
-            // Per the MCP Apps 2026-01-26 spec, push the created/updated issue
-            // into the model's context so subsequent agent turns have it.
-            void setModelContext({
-              structuredContent: issueData,
-              content: [
-                {
-                  type: "text",
-                  text: isUpdateMode
-                    ? `Issue #${issueNumber} in ${owner}/${repo} was updated by the user via the issue-write view.`
-                    : `A new issue was created in ${owner}/${repo} by the user via the issue-write view.`,
-                },
-              ],
-            });
-          } catch {
-            setSuccessIssue({ title, body });
-          }
+        const issueData = completedIssueWriteResult(result);
+        if (!issueData) {
+          // The write succeeded, so never offer the form again.
+          setSuccessIssue({ title, body });
+          return;
         }
+        setSuccessIssue(issueData);
+        // Per the MCP Apps 2026-01-26 spec, push the created/updated issue
+        // into the model's context so subsequent agent turns have it.
+        void setModelContext({
+          structuredContent: { ...issueData },
+          content: [
+            {
+              type: "text",
+              text: isUpdateMode
+                ? `Issue #${issueNumber} in ${owner}/${repo} was updated by the user via the issue-write view.`
+                : `A new issue was created in ${owner}/${repo} by the user via the issue-write view.`,
+            },
+          ],
+        });
       }
     } catch (e) {
       setError(`Error: ${e instanceof Error ? e.message : String(e)}`);
@@ -1155,6 +1162,7 @@ function CreateIssueApp() {
     selectedMilestone,
     selectedIssueType,
     issueTypeCleared,
+    selectedStatus,
     isUpdateMode,
     issueNumber,
     stateReason,
@@ -1665,6 +1673,31 @@ function CreateIssueApp() {
             </ActionList>
           </ActionMenu.Overlay>
         </ActionMenu>
+
+        {!isUpdateMode && (
+          <ActionMenu>
+            <ActionMenu.Button size="small">
+              {`Status: ${selectedStatus || "Default (Backlog)"}`}
+            </ActionMenu.Button>
+            <ActionMenu.Overlay width="medium">
+              <ActionList selectionVariant="single">
+                <ActionList.Item selected={!selectedStatus} onSelect={() => setSelectedStatus("")}>
+                  Default (Backlog)
+                </ActionList.Item>
+                <ActionList.Divider />
+                {issueCreationStatuses.map((status) => (
+                  <ActionList.Item
+                    key={status}
+                    selected={selectedStatus === status}
+                    onSelect={() => setSelectedStatus(status)}
+                  >
+                    {status}
+                  </ActionList.Item>
+                ))}
+              </ActionList>
+            </ActionMenu.Overlay>
+          </ActionMenu>
+        )}
       </div>
 
       {/* Fields section */}
