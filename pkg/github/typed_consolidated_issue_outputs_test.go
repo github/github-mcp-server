@@ -169,7 +169,7 @@ func TestUpdateIssueStatusIFCLabel(t *testing.T) {
 
 func TestIssuePlanningStatusRead(t *testing.T) {
 	const inProgress = `{"id":4,"name":"In progress","category":"started"}`
-	const draft = `{"id":0,"name":"Draft","category":"draft"}`
+	const draft = `{"id":0,"name":"Draft","category":"backlog"}`
 	unrecognized := []string{`{"id":9,"name":"Blocked","category":"started"}`, `{"id":9,"name":"Todo","category":"custom"}`, `"Todo"`}
 	for _, protocol := range []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25"} {
 		for _, status := range append([]string{inProgress, draft, "null", ""}, unrecognized...) {

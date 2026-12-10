@@ -24,7 +24,7 @@ var (
 	issueStatusNames = []string{"Draft", "Backlog", "Todo", "In progress", "In review", "Done", "Not planned", "Duplicate"}
 	// Issues can only be created with an open status.
 	issueCreationStatusNames = issueStatusNames[:5:5]
-	issueStatusCategories    = []string{"draft", "backlog", "planned", "started", "completed", "not_planned", "duplicate"}
+	issueStatusCategories    = []string{"backlog", "planned", "started", "completed", "not_planned", "duplicate"}
 )
 
 type IssuePlanningStatus struct {
@@ -79,7 +79,7 @@ func issuePlanningStatusSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Types: []string{"object", "null"},
 		Description: "The issue's planning status, or null when it has none or it is not recognized. " +
-			"Draft is draft; Backlog is backlog; Todo is planned; In progress and In review are started; " +
+			"Draft and Backlog are backlog; Todo is planned; In progress and In review are started; " +
 			"Done is completed; Not planned is not_planned; Duplicate is duplicate.",
 		Properties: map[string]*jsonschema.Schema{
 			"id":       {Type: "integer", Description: "The status ID."},
@@ -259,7 +259,7 @@ func issueCreationStatusProperty() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type: "string", Enum: enumValues(issueCreationStatusNames),
 		Description: "Initial planning status (create only). Only open statuses are supported. " +
-			"Draft is draft; Backlog is backlog; Todo is planned; In progress and In review are started. " +
+			"Draft and Backlog are backlog; Todo is planned; In progress and In review are started. " +
 			"Omit to use the default status, Backlog.",
 	}
 }
