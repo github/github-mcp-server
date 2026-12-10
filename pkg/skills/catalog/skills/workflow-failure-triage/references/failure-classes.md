@@ -22,8 +22,7 @@ step holds the first failed `conclusion`.
 
 ### 2. Did sibling jobs in the same run fail too?
 
-`actions_list` with `method: list_workflow_jobs` gives every job's `conclusion` in one
-call.
+Page `actions_list` with `method: list_workflow_jobs` to collect every job's `conclusion`.
 
 - **One job failed, the rest succeeded** — the failure belongs to that job. Look at what
   is specific to it: its matrix values, its inputs, the step that broke.

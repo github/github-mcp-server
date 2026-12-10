@@ -5,7 +5,7 @@
 ## Prerequisites
 
 1. Zed installed (latest version — Zed v0.224.0+ recommended for the modern `agent.tool_permissions` settings shape)
-2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes
+2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes, if using PAT authentication
 3. For local installation: [Docker](https://www.docker.com/) installed and running
 
 ## Installation Methods

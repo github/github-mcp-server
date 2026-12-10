@@ -5,7 +5,7 @@
 ## Prerequisites
 
 1. OpenCode installed (`brew install sst/tap/opencode` or see [OpenCode install docs](https://opencode.ai/docs/))
-2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes
+2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes, if using PAT authentication
 3. For local installation: [Docker](https://www.docker.com/) installed and running
 
 > [!IMPORTANT]

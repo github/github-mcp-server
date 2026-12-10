@@ -3,7 +3,7 @@
 ## Prerequisites
 
 1. OpenAI Codex (MCP-enabled) installed / available
-2. A [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new)
+2. A [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new), if using PAT authentication
 
 > The remote GitHub MCP server is hosted by GitHub at `https://api.githubcopilot.com/mcp/` and supports Streamable HTTP.
 

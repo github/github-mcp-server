@@ -4,7 +4,7 @@
 
 ### Prerequisites
 - Claude Code CLI installed
-- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new)
+- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new), if using PAT authentication
 - For local setup: [Docker](https://www.docker.com/) installed and running
 - Open Claude Code inside the directory for your project (recommended for best experience and clear scope of configuration)
 
@@ -132,7 +132,7 @@ claude mcp add github --transport http https://api.githubcopilot.com/mcp/ -H "Au
 
 ### Prerequisites
 - Claude Desktop installed (latest version)
-- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new)
+- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new), if using PAT authentication
 - [Docker](https://www.docker.com/) installed and running
 
 > **Note**: Claude Desktop supports MCP servers that are both local (stdio) and remote ("connectors"). Remote servers can generally be added via Settings → Connectors → "Add custom connector". However, the GitHub remote MCP server requires OAuth authentication through a registered GitHub App (or OAuth App), which is not currently supported. Use the local Docker setup instead.
