@@ -41,7 +41,7 @@ You can configure the GitHub MCP server in Copilot CLI using either the interact
 
 ### Prerequisites
 
-1. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes
+1. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes, if using PAT authentication
 2. For local server: [Docker](https://www.docker.com/) installed and running
 
 <details>
