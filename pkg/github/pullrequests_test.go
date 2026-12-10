@@ -430,6 +430,65 @@ func Test_UpdatePullRequest(t *testing.T) {
 	}
 }
 
+func Test_UpdatePullRequest_AmbiguousBodyEdit(t *testing.T) {
+	const desired = "Revised description"
+	for _, tc := range []struct {
+		name, requestedBody                  string
+		editStatus, readStatus               int
+		applyEdit, includeTitle, wantSuccess bool
+		wantReads                            int
+	}{
+		{"clear description", "", 500, 200, true, false, true, 1},
+		{"server error after commit", desired, 500, 200, true, false, true, 1},
+		{"server error before commit", desired, 500, 200, false, false, false, 1},
+		{"readback fails", desired, 502, 503, true, false, false, 1},
+		{"validation error", desired, 422, 200, false, false, false, 0},
+		{"mixed edit", desired, 500, 200, true, true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits, reads int
+			stored := "Previous description"
+			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PatchReposPullsByOwnerByRepoByPullNumber: func(w http.ResponseWriter, r *http.Request) {
+					edits++
+					var patch github.PullRequest
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&patch))
+					require.Equal(t, new(tc.requestedBody), patch.Body)
+					if tc.applyEdit {
+						stored = patch.GetBody()
+					}
+					mockResponse(t, tc.editStatus, map[string]string{"message": "original edit error"})(w, r)
+				},
+				GetReposPullsByOwnerByRepoByPullNumber: func(w http.ResponseWriter, r *http.Request) {
+					reads++
+					var body *string
+					if stored != "" {
+						body = &stored
+					}
+					mockResponse(t, tc.readStatus, map[string]any{"id": 42, "html_url": "https://github.com/owner/repo/pull/42", "body": body})(w, r)
+				},
+			}))
+			deps := BaseDeps{Client: client}
+			args := map[string]any{"owner": "owner", "repo": "repo", "pullNumber": 42, "body": tc.requestedBody}
+			if tc.includeTitle {
+				args["title"] = "Updated title"
+			}
+			req := createMCPRequest(args)
+			tool := UpdatePullRequest(translations.NullTranslationHelper)
+			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &req)
+			require.NoError(t, err)
+			require.Equal(t, 1, edits)
+			assert.Equal(t, tc.wantReads, reads)
+			require.Equal(t, !tc.wantSuccess, result.IsError)
+			if tc.wantSuccess {
+				assert.Contains(t, getTextResult(t, result).Text, "https://github.com/owner/repo/pull/42")
+			} else {
+				assert.Contains(t, getErrorResult(t, result).Text, "original edit error")
+			}
+		})
+	}
+}
+
 func Test_UpdatePullRequest_Draft(t *testing.T) {
 	// Setup mock PR for success case
 	mockUpdatedPR := &github.PullRequest{

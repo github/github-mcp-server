@@ -1097,6 +1097,16 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 
 				_, resp, err := client.PullRequests.Edit(ctx, owner, repo, pullNumber, update)
 				if err != nil {
+					// A 5xx can arrive after GitHub has stored the edit. For a
+					// body-only edit, one read can confirm the requested state.
+					bodyOnly := update.Body != nil && update.Title == nil && update.State == nil &&
+						update.Base == nil && update.MaintainerCanModify == nil && !draftProvided && len(reviewers) == 0
+					if bodyOnly && resp != nil && resp.StatusCode >= 500 && resp.StatusCode < 600 {
+						current, _, readErr := client.PullRequests.Get(ctx, owner, repo, pullNumber)
+						if readErr == nil && current != nil && current.GetBody() == *update.Body {
+							return updatedPullRequestResult(current)
+						}
+					}
 					return ghErrors.NewGitHubAPIErrorResponse(ctx,
 						"failed to update pull request",
 						resp,
@@ -1232,21 +1242,25 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 				}
 			}()
 
-			// Return minimal response with just essential information
-			minimalResponse := MinimalResponse{
-				ID:  fmt.Sprintf("%d", finalPR.GetID()),
-				URL: finalPR.GetHTMLURL(),
-			}
-
-			r, err := json.Marshal(minimalResponse)
-			if err != nil {
-				return utils.NewToolResultErrorFromErr("Failed to marshal response", err), nil, nil
-			}
-
-			return utils.NewToolResultText(string(r)), &PullRequestWriteOutput{PullRequest: pullRequestMutationReference(minimalResponse)}, nil
+			return updatedPullRequestResult(finalPR)
 		}, normalizePullRequestArguments("update"))
 	st.FeatureRule = pullRequestsConsolidatedRule
 	return st
+}
+
+func updatedPullRequestResult(finalPR *github.PullRequest) (*mcp.CallToolResult, *PullRequestWriteOutput, error) {
+	// Return minimal response with just essential information
+	minimalResponse := MinimalResponse{
+		ID:  fmt.Sprintf("%d", finalPR.GetID()),
+		URL: finalPR.GetHTMLURL(),
+	}
+
+	r, err := json.Marshal(minimalResponse)
+	if err != nil {
+		return utils.NewToolResultErrorFromErr("Failed to marshal response", err), nil, nil
+	}
+
+	return utils.NewToolResultText(string(r)), &PullRequestWriteOutput{PullRequest: pullRequestMutationReference(minimalResponse)}, nil
 }
 
 // AddReplyToPullRequestComment creates a tool to add a reply or reaction to an existing pull request comment.
