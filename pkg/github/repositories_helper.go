@@ -235,7 +235,7 @@ func gitBlobSHA(content []byte) string {
 // hash function follows the length of sha: 64 characters means a SHA-256
 // repository, otherwise SHA-1.
 func gitBlobSHAMatches(content []byte, sha string) bool {
-	var h hash.Hash = sha1.New() //nolint:gosec // Git object IDs use SHA-1 by definition.
+	h := sha1.New() //nolint:gosec // Git object IDs use SHA-1 by definition.
 	if len(sha) == sha256.Size*2 {
 		h = sha256.New()
 	}
