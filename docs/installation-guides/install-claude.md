@@ -4,7 +4,7 @@
 
 ### Prerequisites
 - Claude Code CLI installed
-- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new)
+- [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new), if using PAT authentication
 - For local setup: [Docker](https://www.docker.com/) installed and running
 - Open Claude Code inside the directory for your project (recommended for best experience and clear scope of configuration)
 
