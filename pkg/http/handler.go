@@ -487,10 +487,13 @@ func PATScopeFilter(b *inventory.Builder, r *http.Request, fetcher scopes.Fetche
 		if ok {
 			return b.WithFilter(github.CreateToolScopeFilter(existingScopes))
 		}
+		if ghcontext.TokenScopesFetchFailed(ctx) {
+			return b.WithFilter(github.CreateToolScopeFilter(nil))
+		}
 
 		scopesList, err := fetcher.FetchTokenScopes(ctx, tokenInfo.Token)
 		if err != nil {
-			return b
+			return b.WithFilter(github.CreateToolScopeFilter(nil))
 		}
 
 		return b.WithFilter(github.CreateToolScopeFilter(scopesList))
