@@ -241,7 +241,7 @@ after updating them, refresh its digest with
 
 ## Environment Variables
 
-- **GITHUB_PERSONAL_ACCESS_TOKEN** - Required for server operation and e2e tests
+- **GITHUB_PERSONAL_ACCESS_TOKEN** - Supported server token authentication; OAuth and GitHub App authentication are alternatives. E2e tests read `GITHUB_MCP_SERVER_E2E_TOKEN` and map it to this variable for Docker.
 - **GITHUB_HOST** - For GitHub Enterprise Server (prefix with `https://`)
 - **GITHUB_TOOLSETS** - Comma-separated toolset list (overrides --toolsets flag)
 - **GITHUB_READ_ONLY** - Set to "1" for read-only mode
