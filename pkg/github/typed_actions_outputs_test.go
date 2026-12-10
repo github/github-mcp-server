@@ -513,7 +513,10 @@ func TestActionsAdvertisedInputMetadata(t *testing.T) {
 	assert.Equal(t, "object", runs.Type)
 	assert.Empty(t, runs.AnyOf)
 	assert.Len(t, runs.Properties["event"].Enum, 32)
-	assert.Equal(t, []any{"queued", "in_progress", "completed", "requested", "waiting"}, runs.Properties["status"].Enum)
+	assert.Equal(t, []any{
+		"queued", "in_progress", "completed", "requested", "waiting", "pending",
+		"action_required", "cancelled", "failure", "neutral", "skipped", "stale", "success", "timed_out",
+	}, runs.Properties["status"].Enum)
 	assert.Equal(t, []any{"latest", "all"}, list.Properties["workflow_jobs_filter"].Properties["filter"].Enum)
 	require.NotNil(t, list.Properties["page"].Minimum)
 	require.NotNil(t, list.Properties["perPage"].Minimum)
