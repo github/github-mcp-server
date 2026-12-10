@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,7 +115,7 @@ func findLinkedCopilotPR(ctx context.Context, client *githubv4.Client, owner, re
 							}
 						} `graphql:"... on CrossReferencedEvent"`
 					}
-				} `graphql:"timelineItems(first: 20, itemTypes: [CROSS_REFERENCED_EVENT])"`
+				} `graphql:"timelineItems(last: 20, itemTypes: [CROSS_REFERENCED_EVENT])"`
 			} `graphql:"issue(number: $number)"`
 		} `graphql:"repository(owner: $owner, name: $name)"`
 	}
@@ -129,8 +130,12 @@ func findLinkedCopilotPR(ctx context.Context, client *githubv4.Client, owner, re
 		return nil, err
 	}
 
-	// Look for a PR from copilot-swe-agent created after the assignment time
-	for _, node := range query.Repository.Issue.TimelineItems.Nodes {
+	// Look for the most recent PR from copilot-swe-agent created after the assignment time.
+	// timelineItems(last: 20) returns items in chronological order (oldest first), so iterate
+	// in reverse to prefer the newest matching PR.
+	nodes := query.Repository.Issue.TimelineItems.Nodes
+	for i := range slices.Backward(nodes) {
+		node := &nodes[i]
 		if node.TypeName != "CrossReferencedEvent" {
 			continue
 		}
