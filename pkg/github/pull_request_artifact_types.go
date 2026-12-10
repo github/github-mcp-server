@@ -41,8 +41,8 @@ type PullRequestArtifactReadInput struct {
 type PullRequestArtifactWriteInput struct {
 	PullRequestArtifactCoordinates
 	Method    string  `json:"method" jsonschema:"Write operation: upsert or delete"`
-	Name      string  `json:"name,omitempty" jsonschema:"Exact artifact name for creation or addressing; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
-	NameKey   string  `json:"name_key,omitempty" jsonschema:"Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding"`
+	Name      string  `json:"name,omitempty" jsonschema:"Exact artifact name for creation or addressing; mutually exclusive with name_key. At most 231 characters; start with a Unicode letter or number and use only Unicode letters and numbers with optional combining marks separated by spaces, periods, hyphens, or underscores. Must not end with a separator or consist only of ASCII digits. Do not copy sanitized display names from read results"`
+	NameKey   string  `json:"name_key,omitempty" jsonschema:"Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding. The decoded name must satisfy the same restrictions as name"`
 	Body      *string `json:"body,omitempty" jsonschema:"Required for upsert: artifact content; an empty string is sent unchanged. Not supported for delete"`
 	CommitOID *string `json:"commit_oid,omitempty" jsonschema:"Optional commit OID for upsert only; omission preserves the API default"`
 }

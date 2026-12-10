@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -216,41 +217,101 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 	}
 }
 
-func TestPullRequestArtifactEscapedNames(t *testing.T) {
-	for _, method := range []string{"upsert", "delete"} {
-		t.Run(method, func(t *testing.T) {
-			name := "report #1?%draft"
-			calls := 0
-			client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repos/") {
-					_, _ = w.Write([]byte(`{"id":42}`))
-					return
-				}
-				assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/"+url.PathEscape(name), r.URL.EscapedPath())
-				assert.Empty(t, r.URL.RawQuery)
-				if method == "delete" {
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-				_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":""}`, name)
-			})
-			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method, "name": name}
-			if method == "upsert" {
-				args["body"] = ""
+func TestPullRequestArtifactNameSchema(t *testing.T) {
+	tool := PullRequestArtifactWrite(translations.NullTranslationHelper)
+	schema, err := tool.Tool.InputSchema.(*jsonschema.Schema).Resolve(nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"A", true},
+		{"Plan v1.2_final-draft 3", true},
+		{"\u00e9\u6570\u5b57\u0661", true},
+		{"e\u0301", true},
+		{"\u0661\u0662", true},
+		{strings.Repeat("\u00e9", 231), true},
+		{strings.Repeat("a", 232), false},
+		{strings.Repeat("\u00e9", 232), false},
+		{"123", false},
+		{" Plan", false},
+		{"Plan ", false},
+		{"-Plan", false},
+		{"Plan.", false},
+		{"\u0301Plan", false},
+		{"Plan \u0301draft", false},
+		{"Plan/report", false},
+		{"Plan: draft", false},
+		{"Plan\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "upsert", "name": tc.name, "body": ""}
+			err := schema.Validate(args)
+			if tc.valid {
+				assert.NoError(t, err)
+				return
 			}
-			deps := BaseDeps{Client: client}
-			result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
-			require.False(t, result.IsError, mustMarshalJSON(t, result))
-			expectedCalls := 2
-			if method == "delete" {
-				expectedCalls++
-			}
-			assert.Equal(t, expectedCalls, calls)
-			if method == "upsert" {
-				assert.Contains(t, getTextResult(t, result).Text, `"id":9007199254740993`)
+			assert.Error(t, err)
+			for _, method := range []string{"upsert", "delete"} {
+				for _, field := range []string{"name", "name_key"} {
+					args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method}
+					if method == "upsert" {
+						args["body"] = ""
+					}
+					args[field] = tc.name
+					if field == "name_key" {
+						args[field] = base64.RawURLEncoding.EncodeToString([]byte(tc.name))
+					}
+					result := callArtifactTool(t, tool, BaseDeps{}, args)
+					assert.True(t, result.IsError, "%s/%s", method, field)
+					assert.Contains(t, getTextResult(t, result).Text, "name", "%s/%s", method, field)
+				}
 			}
 		})
+	}
+}
+
+func TestPullRequestArtifactEscapedNames(t *testing.T) {
+	for _, method := range []string{"upsert", "delete"} {
+		for _, field := range []string{"name", "name_key"} {
+			t.Run(method+"/"+field, func(t *testing.T) {
+				name := "report \u00e9.1_draft-2"
+				calls := 0
+				client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repos/") {
+						_, _ = w.Write([]byte(`{"id":42}`))
+						return
+					}
+					assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/"+url.PathEscape(name), r.URL.EscapedPath())
+					assert.Empty(t, r.URL.RawQuery)
+					if method == "delete" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":""}`, name)
+				})
+				args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method}
+				args[field] = name
+				if field == "name_key" {
+					args[field] = base64.RawURLEncoding.EncodeToString([]byte(name))
+				}
+				if method == "upsert" {
+					args["body"] = ""
+				}
+				deps := BaseDeps{Client: client}
+				result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
+				require.False(t, result.IsError, mustMarshalJSON(t, result))
+				expectedCalls := 2
+				if method == "delete" {
+					expectedCalls++
+				}
+				assert.Equal(t, expectedCalls, calls)
+				if method == "upsert" {
+					assert.Contains(t, getTextResult(t, result).Text, `"id":9007199254740993`)
+				}
+			})
+		}
 	}
 }
 
@@ -289,6 +350,9 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		{"traversal name", "delete", map[string]any{"name": ".."}},
 		{"slash name", "delete", map[string]any{"name": "../x"}},
 		{"backslash name", "delete", map[string]any{"name": `a\b`}},
+		{"numeric name", "upsert", map[string]any{"name": "123", "body": ""}},
+		{"long name", "upsert", map[string]any{"name": strings.Repeat("\u00e9", 232), "body": ""}},
+		{"invalid name punctuation", "upsert", map[string]any{"name": "report: draft", "body": ""}},
 		{"delete body", "delete", map[string]any{"body": ""}},
 		{"delete commit", "delete", map[string]any{"commit_oid": "abc"}},
 		{"both name and key", "upsert", map[string]any{"name_key": "cmVwb3J0", "body": ""}},
@@ -297,6 +361,8 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		{"invalid UTF-8 key", "upsert", map[string]any{"name": "", "name_key": "_w", "body": ""}},
 		{"slash key", "upsert", map[string]any{"name": "", "name_key": "YS9i", "body": ""}},
 		{"traversal key", "delete", map[string]any{"name": "", "name_key": "Li4"}},
+		{"numeric key", "delete", map[string]any{"name": "", "name_key": base64.RawURLEncoding.EncodeToString([]byte("123"))}},
+		{"long key", "upsert", map[string]any{"name": "", "name_key": base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("\u00e9", 232))), "body": ""}},
 		{"negative pull", "list", map[string]any{"pull_number": -1}},
 		{"missing pull", "list", map[string]any{"pull_number": 0}},
 		{"empty owner", "list", map[string]any{"owner": " "}},

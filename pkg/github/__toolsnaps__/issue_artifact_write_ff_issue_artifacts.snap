@@ -44,8 +44,9 @@
         "type": "string"
       },
       "name": {
-        "description": "Required for create, optional for update: nonempty artifact name",
+        "description": "Required for create, optional for update: artifact name must start and end with a letter or number and contain only letters, numbers, spaces, periods, hyphens, and underscores",
         "minLength": 1,
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$",
         "type": "string"
       },
       "owner": {
