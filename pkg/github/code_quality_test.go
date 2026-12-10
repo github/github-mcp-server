@@ -110,6 +110,85 @@ func Test_GetCodeQualityFinding(t *testing.T) {
 			expectError:    true,
 			expectedErrMsg: "failed to get finding",
 		},
+		{
+			name:         "missing findingNumber",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+			},
+			expectError:    true,
+			expectedErrMsg: "missing required parameter: findingNumber",
+		},
+		{
+			name:         "negative findingNumber",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "owner",
+				"repo":          "repo",
+				"findingNumber": float64(-1),
+			},
+			expectError:    true,
+			expectedErrMsg: "findingNumber must be a positive integer",
+		},
+		{
+			name:         "dot owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         ".",
+				"repo":          "repo",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "..",
+				"repo":          "repo",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "dot repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "owner",
+				"repo":          ".",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner":         "owner",
+				"repo":          "..",
+				"findingNumber": float64(42),
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
+		{
+			name: "escapes owner and repo path segments",
+			mockedClient: MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/my%2Fowner/my%20repo%231/code-quality/findings/42", r.URL.EscapedPath())
+				mockResponse(t, http.StatusOK, mockFinding)(w, r)
+			}),
+			requestArgs: map[string]any{
+				"owner":         "my/owner",
+				"repo":          "my repo#1",
+				"findingNumber": float64(42),
+			},
+			expectError:     false,
+			expectedFinding: mockFinding,
+		},
 	}
 
 	for _, tc := range tests {
@@ -149,7 +228,53 @@ func Test_GetCodeQualityFinding(t *testing.T) {
 			assert.Equal(t, *tc.expectedFinding.Number, *returnedFinding.Number)
 			assert.Equal(t, *tc.expectedFinding.State, *returnedFinding.State)
 			assert.Equal(t, *tc.expectedFinding.Rule.ID, *returnedFinding.Rule.ID)
+		})
+	}
+}
 
+func Test_GetCodeQualityFinding_IFCLabels(t *testing.T) {
+	toolDef := GetCodeQualityFinding(translations.NullTranslationHelper)
+	findingJSON := json.RawMessage(`{"number":42,"state":"open","rule":{"id":"test-rule"}}`)
+
+	tests := []struct {
+		name      string
+		enableIFC bool
+	}{
+		{
+			name:      "attaches security alert IFC label when enabled",
+			enableIFC: true,
+		},
+		{
+			name:      "omits IFC label when disabled",
+			enableIFC: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposCodeQualityFindingsByOwnerByRepoByFindingNumber: mockResponse(t, http.StatusOK, findingJSON),
+			}))
+			deps := BaseDeps{Client: client}
+			if tc.enableIFC {
+				deps.featureChecker = featureCheckerFor(FeatureFlagIFCLabels)
+			}
+			handler := toolDef.Handler(deps)
+			request := createMCPRequest(map[string]any{
+				"owner":         "owner",
+				"repo":          "repo",
+				"findingNumber": float64(42),
+			})
+
+			result, err := handler(ContextWithDeps(t.Context(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			if tc.enableIFC {
+				assert.JSONEq(t, mustMarshalJSON(t, ifc.LabelSecurityAlert()), mustMarshalJSON(t, result.Meta["ifc"]))
+			} else {
+				assert.Nil(t, result.Meta)
+			}
 		})
 	}
 }
