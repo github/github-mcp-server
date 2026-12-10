@@ -81,6 +81,7 @@ const (
 	MCPMethodResourcesTemplatesList = "resources/templates/list"
 	MCPMethodPromptsList            = "prompts/list"
 	MCPMethodPromptsGet             = "prompts/get"
+	MCPMethodCompletionComplete     = "completion/complete"
 )
 
 // ForMCPRequest returns a Registry optimized for a specific MCP request.
@@ -99,6 +100,7 @@ const (
 //   - MCPMethodResourcesRead: All resources (SDK handles URI template matching)
 //   - MCPMethodPromptsList: All available prompts (no tools/resources)
 //   - MCPMethodPromptsGet: Only the named prompt
+//   - MCPMethodCompletionComplete: All available resources (no tools/prompts), so completions can be limited to enabled templates
 //   - Unknown methods: Empty (no items registered)
 //
 // All existing filters (read-only, toolsets, etc.) still apply to the returned items.
@@ -145,6 +147,9 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 		result.tools, result.prompts = nil, nil
 	case MCPMethodResourcesRead:
 		// Keep all resources registered - SDK handles URI template matching internally
+		result.tools, result.prompts = nil, nil
+	case MCPMethodCompletionComplete:
+		// Keep resource templates so completion can be limited to enabled templates
 		result.tools, result.prompts = nil, nil
 	case MCPMethodPromptsList:
 		result.tools, result.resourceTemplates = nil, nil
