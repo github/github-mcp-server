@@ -442,6 +442,12 @@ as output formatting) won't appear here.
   - `pull_number`: Pull request number (number, required)
   - `repo`: Repository name (string, required)
 
+- **get_pull_request_agent_merge_enrollment** - Get Pull Request Agent Merge Enrollment
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (username or organization) (string, required)
+  - `pullNumber`: The pull request number (integer, required)
+  - `repo`: Repository name (string, required)
+
 - **hide_pull_request_review** - Hide Pull Request Review
   - **OAuth Challenge Scopes**: `repo`
   - `classifier`: The reason for hiding the comment (string, required)
@@ -500,6 +506,13 @@ as output formatting) won't appear here.
 - **unresolve_review_thread** - Unresolve Review Thread
   - **OAuth Challenge Scopes**: `repo`
   - `threadID`: The node ID of the review thread to unresolve (e.g., PRRT_kwDOxxx) (string, required)
+
+- **update_pull_request_agent_merge_enrollment** - Update Pull Request Agent Merge Enrollment
+  - **OAuth Challenge Scopes**: `repo`
+  - `allowedActions`: Actions Copilot may perform: fix_ci and/or resolve_merge_conflicts. Replaces the existing action selection. An empty array disables Agent Merge. (string[], required)
+  - `owner`: Repository owner (username or organization) (string, required)
+  - `pullNumber`: The pull request number (integer, required)
+  - `repo`: Repository name (string, required)
 
 - **update_pull_request_body** - Update Pull Request Body
   - **OAuth Challenge Scopes**: `repo`
