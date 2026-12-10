@@ -1267,7 +1267,7 @@ func TestIssuePlanningStatusInvalidInput(t *testing.T) {
 		{UpdateIssueStatus(translate), map[string]any{"status": "Todo", "owner": ".."}, "repository path segments"},
 		{GranularCreateIssue(translate), map[string]any{"status": "Todo", "owner": `owner\x`}, "repository path segments"},
 		{IssueWrite(translate), map[string]any{"status": "Todo", "repo": "."}, "repository path segments"},
-		{GranularCreateIssue(translate), map[string]any{"status": "Done"}, "status must be one of: Backlog, Todo, In progress, In review"},
+		{GranularCreateIssue(translate), map[string]any{"status": "Done"}, "status must be one of: Draft, Backlog, Todo, In progress, In review"},
 		{IssueWrite(translate), map[string]any{"method": "update", "status": "Todo"}, "status is only supported with the create method"},
 		{IssueWrite(translate), map[string]any{"status": "Todo", "state": "closed"}, "status cannot be combined with state"},
 	}

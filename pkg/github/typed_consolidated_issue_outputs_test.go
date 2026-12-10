@@ -169,9 +169,10 @@ func TestUpdateIssueStatusIFCLabel(t *testing.T) {
 
 func TestIssuePlanningStatusRead(t *testing.T) {
 	const inProgress = `{"id":4,"name":"In progress","category":"started"}`
+	const draft = `{"id":0,"name":"Draft","category":"draft"}`
 	unrecognized := []string{`{"id":9,"name":"Blocked","category":"started"}`, `{"id":9,"name":"Todo","category":"custom"}`, `"Todo"`}
 	for _, protocol := range []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25"} {
-		for _, status := range append([]string{inProgress, "null", ""}, unrecognized...) {
+		for _, status := range append([]string{inProgress, draft, "null", ""}, unrecognized...) {
 			t.Run(fmt.Sprintf("%s/status=%s", protocol, status), func(t *testing.T) {
 				calls := 0
 				rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +211,7 @@ func TestIssuePlanningStatusRead(t *testing.T) {
 				}
 				value, present := output["status"]
 				assert.True(t, present)
-				if status == inProgress {
+				if status == inProgress || status == draft {
 					assert.JSONEq(t, status, mustMarshalJSON(t, value))
 				} else {
 					assert.Nil(t, value, "missing and unrecognized statuses must be null")

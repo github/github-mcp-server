@@ -588,10 +588,11 @@
           },
           "status": {
             "additionalProperties": false,
-            "description": "The issue's planning status, or null when it has none or it is not recognized. Backlog is backlog; Todo is planned; In progress and In review are started; Done is completed; Not planned is not_planned; Duplicate is duplicate.",
+            "description": "The issue's planning status, or null when it has none or it is not recognized. Draft is draft; Backlog is backlog; Todo is planned; In progress and In review are started; Done is completed; Not planned is not_planned; Duplicate is duplicate.",
             "properties": {
               "category": {
                 "enum": [
+                  "draft",
                   "backlog",
                   "planned",
                   "started",
@@ -607,6 +608,7 @@
               },
               "name": {
                 "enum": [
+                  "Draft",
                   "Backlog",
                   "Todo",
                   "In progress",

@@ -106,7 +106,7 @@ const stateReasonOptions: Array<{ value: StateReason; label: string; description
   { value: "duplicate", label: "Duplicate", description: "Another issue tracks this" },
 ];
 
-const issueCreationStatuses = ["Backlog", "Todo", "In progress", "In review"];
+const issueCreationStatuses = ["Draft", "Backlog", "Todo", "In progress", "In review"];
 
 function normalizeSwatchColor(color: string): string {
   const trimmed = color.trim();
