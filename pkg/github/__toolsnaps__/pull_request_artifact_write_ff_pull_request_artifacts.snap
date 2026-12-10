@@ -37,12 +37,17 @@
         "type": "string"
       },
       "name": {
-        "description": "Exact artifact name for creation or addressing; mutually exclusive with name_key. Do not copy sanitized display names from read results",
+        "description": "Exact artifact name for creation or addressing; mutually exclusive with name_key. At most 231 characters; start with a Unicode letter or number and use only Unicode letters and numbers with optional combining marks separated by spaces, periods, hyphens, or underscores. Must not end with a separator or consist only of ASCII digits. Do not copy sanitized display names from read results",
+        "maxLength": 231,
         "minLength": 1,
+        "not": {
+          "pattern": "^[0-9]+$"
+        },
+        "pattern": "^[\\p{L}\\p{N}]\\p{M}*([ ._-]*[\\p{L}\\p{N}]\\p{M}*)*$",
         "type": "string"
       },
       "name_key": {
-        "description": "Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding",
+        "description": "Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding. The decoded name must satisfy the same restrictions as name",
         "minLength": 1,
         "type": "string"
       },
