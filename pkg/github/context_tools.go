@@ -330,28 +330,41 @@ func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub GQL client", err), nil, nil
 			}
 
-			var q struct {
+			type teamMembersQuery struct {
 				Organization struct {
 					Team struct {
 						Members struct {
 							Nodes []struct {
 								Login githubv4.String
 							}
-						} `graphql:"members(first: 100)"`
+							PageInfo struct {
+								HasNextPage bool
+								EndCursor   string
+							}
+						} `graphql:"members(first: 100, after: $endCursor)"`
 					} `graphql:"team(slug: $teamSlug)"`
 				} `graphql:"organization(login: $org)"`
 			}
 			vars := map[string]any{
-				"org":      githubv4.String(args.Org),
-				"teamSlug": githubv4.String(args.TeamSlug),
-			}
-			if err := gqlClient.Query(ctx, &q, vars); err != nil {
-				return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to get team members", err), nil, nil
+				"org":       githubv4.String(args.Org),
+				"teamSlug":  githubv4.String(args.TeamSlug),
+				"endCursor": (*githubv4.String)(nil),
 			}
 
+			// GraphQL caps a page at 100 members, so follow the cursor to return the whole team.
 			var members []string
-			for _, member := range q.Organization.Team.Members.Nodes {
-				members = append(members, string(member.Login))
+			for {
+				var q teamMembersQuery
+				if err := gqlClient.Query(ctx, &q, vars); err != nil {
+					return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to get team members", err), nil, nil
+				}
+				for _, member := range q.Organization.Team.Members.Nodes {
+					members = append(members, string(member.Login))
+				}
+				if !q.Organization.Team.Members.PageInfo.HasNextPage {
+					break
+				}
+				vars["endCursor"] = githubv4.String(q.Organization.Team.Members.PageInfo.EndCursor)
 			}
 
 			result := MarshalledTextResult(members)
