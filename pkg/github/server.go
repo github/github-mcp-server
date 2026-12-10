@@ -95,7 +95,7 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 	serverOpts := &mcp.ServerOptions{
 		Instructions:      inv.Instructions(),
 		Logger:            cfg.Logger,
-		CompletionHandler: CompletionsHandler(deps.GetClient),
+		CompletionHandler: completionsForEnabledResourceTemplates(inv.AvailableResourceTemplates(ctx), CompletionsHandler(deps.GetClient)),
 		// Advertise tools, prompts, and resources without list-changed
 		// notifications. The server has a static set of tools/prompts/resources
 		// and never mutates them at runtime, so it never emits list_changed
@@ -232,6 +232,27 @@ func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server
 	}, opts)
 
 	return s
+}
+
+// completionsForEnabledResourceTemplates limits resource completions to the
+// resource templates enabled for this server. Without it, completion/complete
+// for repo:// templates still reaches the GitHub API (repository names, branch
+// names, file paths) when the repos toolset is disabled by --toolsets/--tools
+// or the X-MCP-* headers, even though resources/read and
+// resources/templates/list correctly hide those templates.
+func completionsForEnabledResourceTemplates(enabled []inventory.ServerResourceTemplate, next func(context.Context, *mcp.CompleteRequest) (*mcp.CompleteResult, error)) func(context.Context, *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
+	allowed := make(map[string]struct{}, len(enabled))
+	for _, t := range enabled {
+		allowed[t.Template.URITemplate] = struct{}{}
+	}
+	return func(ctx context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
+		if req != nil && req.Params != nil && req.Params.Ref != nil && req.Params.Ref.Type == "ref/resource" {
+			if _, ok := allowed[req.Params.Ref.URI]; !ok {
+				return &mcp.CompleteResult{Completion: mcp.CompletionResultDetails{Values: []string{}}}, nil
+			}
+		}
+		return next(ctx, req)
+	}
 }
 
 func CompletionsHandler(getClient GetClientFn) func(ctx context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {

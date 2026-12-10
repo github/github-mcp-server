@@ -543,7 +543,7 @@ func TestCompletionsHandler(t *testing.T) {
 		},
 		{
 			name:       "repository resource completion",
-			ref:        &mcp.CompleteReference{Type: "ref/resource", URI: "repo://{owner}/{repo}/contents/{path}"},
+			ref:        &mcp.CompleteReference{Type: "ref/resource", URI: "repo://{owner}/{repo}/contents{/path*}"},
 			wantErr:    clientErr.Error(),
 			wantClient: true,
 		},
