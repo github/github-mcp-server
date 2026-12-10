@@ -271,7 +271,7 @@ func TestGranularBatchUpdateIssueLabelsModernTypedSession(t *testing.T) {
 	assert.JSONEq(t, expected, getTextResult(t, result).Text)
 	require.NotNil(t, result.StructuredContent)
 	assert.JSONEq(t, expected, mustMarshalJSON(t, result.StructuredContent))
-	require.NoError(t, resolved.Validate(result.StructuredContent))
+	require.NoError(t, resolved.Validate(mustJSONValue(t, result.StructuredContent)))
 	assert.Equal(t, 1, calls)
 
 	invalid, err := session.CallTool(context.Background(), &mcp.CallToolParams{

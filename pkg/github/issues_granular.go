@@ -101,7 +101,7 @@ func issueUpdateTool[In interface {
 
 // GranularCreateIssue creates a tool to create a new issue.
 func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerTool {
-	st := NewTool[GranularCreateIssueInput, *MinimalResponse](
+	st := NewTool[GranularCreateIssueInput, *IssueWriteResponse](
 		ToolsetMetadataIssues,
 		mcp.Tool{
 			Name:        "create_issue",
@@ -149,7 +149,7 @@ func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerT
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GranularCreateIssueInput) (*mcp.CallToolResult, *MinimalResponse, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GranularCreateIssueInput) (*mcp.CallToolResult, *IssueWriteResponse, error) {
 			owner, repo, title, body := args.Owner, args.Repo, args.Title, args.Body
 			parentProvided := args.ParentIssueNumber != nil
 			parentIssueNumber := 0
@@ -172,23 +172,27 @@ func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerT
 				if err != nil {
 					return utils.NewToolResultErrorFromErr("failed to get GitHub GraphQL client", err), nil, nil
 				}
-				result, output, err := createIssueWithParent(ctx, client, gqlClient, owner, repo, title, body, nil, nil, 0, "", parentIssueNumber, parentOwner, parentRepo)
-				return result, output, err
+				return createIssueWithParent(ctx, client, gqlClient, owner, repo, title, body, nil, nil, 0, "", parentIssueNumber, parentOwner, parentRepo, args.Status)
 			}
 
-			issue, resp, err := client.Issues.Create(ctx, owner, repo, issueReq)
+			issue, resp, err := createRESTIssue(ctx, client, owner, repo, issueReq, args.Status)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to create issue", resp, err), nil, nil
 			}
-			defer func() { _ = resp.Body.Close() }()
-
-			return granularIssueMinimalResult(&MinimalResponse{
-				ID:  fmt.Sprintf("%d", issue.GetID()),
-				URL: issue.GetHTMLURL(),
-			})
+			applied := ""
+			if status := issue.planningStatus(); status != nil {
+				applied = status.Name
+			}
+			return issueCreationResult(fmt.Sprintf("%d", issue.GetID()), issue.GetHTMLURL(), args.Status, applied)
 		},
-		granularIssueInputNormalizer(normalizeGranularCreateIssueArguments),
+		granularIssueInputNormalizer(normalizeIssueCreationStatus(normalizeGranularCreateIssueArguments, false)),
 	)
+	schema := inventory.CloneSchema(st.Tool.InputSchema.(*jsonschema.Schema))
+	schema.Properties["status"] = issueCreationStatusProperty()
+	st.Tool.InputSchema = schema
 	st.FeatureRule = issuesGranularFeatureRule
 	return st
 }

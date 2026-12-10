@@ -30,7 +30,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"issue-backlog-triage": {
 		required: [][]string{{"list_issues"}, {"issue_write", "update_issue_state"}},
-		optional: []string{"search_issues", "issue_read", "sub_issue_write", "add_issue_comment", "list_label", "list_issue_types", "find_duplicate", "add_sub_issue", "remove_sub_issue", "reprioritize_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "batch_update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type"},
+		optional: []string{"search_issues", "issue_read", "sub_issue_write", "add_issue_comment", "list_label", "list_issue_types", "find_duplicate", "add_sub_issue", "remove_sub_issue", "reprioritize_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "batch_update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type", "update_issue_status"},
 	},
 	"label-scheme-management": {
 		required: [][]string{{"list_label"}, {"label_write"}},
@@ -45,7 +45,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"pull-request-authoring": {
 		required: [][]string{{"create_pull_request"}},
-		optional: []string{"list_branches", "list_commits", "update_pull_request", "pull_request_read", "update_pull_request_branch", "actions_list", "merge_pull_request", "fork_repository", "get_file_contents", "request_pull_request_reviewers", "update_pull_request_body", "update_pull_request_draft_state", "update_pull_request_state", "update_pull_request_title"},
+		optional: []string{"list_branches", "list_commits", "update_pull_request", "pull_request_read", "update_pull_request_branch", "actions_list", "merge_pull_request", "enable_pull_request_auto_merge", "fork_repository", "get_file_contents", "request_pull_request_reviewers", "update_pull_request_body", "update_pull_request_draft_state", "update_pull_request_state", "update_pull_request_title"},
 	},
 	"pull-request-code-review": {
 		required: [][]string{{"pull_request_read"}, {"pull_request_review_write", "create_pull_request_review"}, {"pull_request_review_write", "submit_pending_pull_request_review"}, {"add_comment_to_pending_review", "add_pull_request_review_comment"}},
@@ -69,11 +69,11 @@ var requirements = map[string]toolRequirements{
 	},
 	"repository-health-review": {
 		required: [][]string{{"list_commits"}, {"list_issues"}, {"list_pull_requests"}},
-		optional: []string{"list_branches", "list_releases", "list_repository_collaborators", "actions_list", "list_code_scanning_alerts", "list_dependabot_alerts"},
+		optional: []string{"list_branches", "list_releases", "list_repository_collaborators", "actions_list", "list_code_scanning_alerts", "list_dependabot_alerts", "list_code_quality_findings"},
 	},
 	"security-alert-triage": {
 		required: [][]string{{"list_code_scanning_alerts", "list_dependabot_alerts", "list_secret_scanning_alerts", "list_repository_security_advisories", "list_org_repository_security_advisories"}},
-		optional: []string{"get_code_scanning_alert", "get_dependabot_alert", "get_secret_scanning_alert", "list_global_security_advisories", "get_global_security_advisory", "get_file_contents", "search_code"},
+		optional: []string{"get_code_scanning_alert", "update_code_scanning_alert", "get_dependabot_alert", "update_dependabot_alert", "get_secret_scanning_alert", "update_secret_scanning_alert", "list_global_security_advisories", "get_global_security_advisory", "get_file_contents", "search_code"},
 	},
 	"workflow-failure-triage": {
 		required: [][]string{{"actions_list"}, {"actions_get"}, {"get_job_logs"}},
