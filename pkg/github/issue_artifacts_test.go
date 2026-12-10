@@ -155,6 +155,12 @@ func TestIssueArtifactNameSchema(t *testing.T) {
 					assert.NoError(t, err)
 				} else {
 					assert.Error(t, err)
+					request := createMCPRequest(args)
+					deps := BaseDeps{}
+					result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+					require.NoError(t, err)
+					require.True(t, result.IsError)
+					assert.Contains(t, getTextResult(t, result).Text, "name must")
 				}
 			})
 		}

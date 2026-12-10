@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var issueArtifactTypes = []string{"generic", "link", "plan", "embedded_html"}
+const issueArtifactNamePattern = `^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$`
+
+var (
+	issueArtifactTypes      = []string{"generic", "link", "plan", "embedded_html"}
+	issueArtifactNameRegexp = regexp.MustCompile(issueArtifactNamePattern)
+)
 
 func newIssueArtifactTool[In, Out any](t translations.TranslationHelperFunc, name, title, description string, readOnly, destructive bool, enums []inventory.SchemaEnum,
 	handler func(context.Context, ToolDependencies, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error),
@@ -37,7 +43,7 @@ func newIssueArtifactTool[In, Out any](t translations.TranslationHelperFunc, nam
 		}
 	}
 	if property := schema.Properties["name"]; property != nil {
-		property.Pattern = `^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$`
+		property.Pattern = issueArtifactNamePattern
 	}
 	if property := schema.Properties["perPage"]; property != nil {
 		property.Maximum = new(100.0)
@@ -78,8 +84,8 @@ func IssueArtifactWrite(t translations.TranslationHelperFunc) inventory.ServerTo
 				if !slices.Contains(issueArtifactTypes, input.Type) {
 					return utils.NewToolResultError("unsupported artifact type"), nil, nil
 				}
-				if input.Name == nil || strings.TrimSpace(*input.Name) == "" {
-					return utils.NewToolResultError("name must not be empty"), nil, nil
+				if input.Name == nil || !issueArtifactNameRegexp.MatchString(*input.Name) {
+					return utils.NewToolResultError("name must start and end with a letter or number and contain only letters, numbers, spaces, periods, hyphens, and underscores"), nil, nil
 				}
 				if input.Body == nil {
 					return utils.NewToolResultError("body is required for create; use an empty string for an empty body"), nil, nil
@@ -102,8 +108,8 @@ func IssueArtifactWrite(t translations.TranslationHelperFunc) inventory.ServerTo
 				if input.Name == nil && input.Body == nil {
 					return utils.NewToolResultError("supply name, body, or both"), nil, nil
 				}
-				if input.Name != nil && strings.TrimSpace(*input.Name) == "" {
-					return utils.NewToolResultError("name must not be empty"), nil, nil
+				if input.Name != nil && !issueArtifactNameRegexp.MatchString(*input.Name) {
+					return utils.NewToolResultError("name must start and end with a letter or number and contain only letters, numbers, spaces, periods, hyphens, and underscores"), nil, nil
 				}
 				body := struct {
 					Name *string `json:"name,omitempty"`
