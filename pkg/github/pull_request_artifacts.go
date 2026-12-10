@@ -81,7 +81,7 @@ func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFun
 // PullRequestArtifactRead lists artifacts or gets one artifact with its retained versions, including bodies.
 func PullRequestArtifactRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return newPullRequestArtifactTool(t, "pull_request_artifact_read", "Read pull request artifacts",
-		"List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for upsert. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+		"List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for publish. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
 		true, []string{"list", "get"},
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input PullRequestArtifactReadInput) (*mcp.CallToolResult, *PullRequestArtifactReadOutput, error) {
 			if input.Method != "list" && input.Method != "get" {
@@ -165,16 +165,16 @@ func PullRequestArtifactRead(t translations.TranslationHelperFunc) inventory.Ser
 		})
 }
 
-// PullRequestArtifactWrite upserts by name or updates or deletes by number.
+// PullRequestArtifactWrite publishes by name or updates or deletes by number.
 func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return newPullRequestArtifactTool(t, "pull_request_artifact_write", "Write pull request artifacts",
-		"Upsert a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Upsert requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when upserting HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
-		false, []string{"upsert", "update", "delete"},
+		"Publish (create or replace) a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Publish requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when publishing HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+		false, []string{"publish", "update", "delete"},
 		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, input PullRequestArtifactWriteInput) (*mcp.CallToolResult, *PullRequestArtifactWriteOutput, error) {
 			switch input.Method {
-			case "upsert":
+			case "publish":
 				if input.ArtifactNumber != 0 {
-					return utils.NewToolResultError("artifact_number is not supported for upsert"), nil, nil
+					return utils.NewToolResultError("artifact_number is not supported for publish"), nil, nil
 				}
 				if input.Type != "" && input.Type != "generic" && input.Type != "embedded_html" {
 					return utils.NewToolResultError("type must be generic or embedded_html"), nil, nil
@@ -193,7 +193,7 @@ func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.Se
 					return utils.NewToolResultError("name must be nonempty, cannot be . or .., and cannot contain slashes"), nil, nil
 				}
 				if input.Body == nil || *input.Body == "" {
-					return utils.NewToolResultError("a nonempty body is required for upsert"), nil, nil
+					return utils.NewToolResultError("a nonempty body is required for publish"), nil, nil
 				}
 				body := struct {
 					Type      string  `json:"type,omitempty"`
@@ -252,7 +252,7 @@ func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.Se
 				}}
 				return MarshalledTextResult(output), output, nil
 			default:
-				return utils.NewToolResultError("method must be upsert, update, or delete"), nil, nil
+				return utils.NewToolResultError("method must be publish, update, or delete"), nil, nil
 			}
 		})
 }

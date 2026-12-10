@@ -5,7 +5,7 @@
     "readOnlyHint": false,
     "title": "Write pull request artifacts"
   },
-  "description": "Upsert a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Upsert requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when upserting HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "Publish (create or replace) a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Publish requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when publishing HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -27,28 +27,28 @@
         "type": "integer"
       },
       "body": {
-        "description": "Nonempty artifact content; required for upsert, optional for update",
+        "description": "Nonempty artifact content; required for publish, optional for update",
         "type": "string"
       },
       "commit_oid": {
-        "description": "Full commit OID to associate with the written version; optional for upsert and update. Update keeps the previous association when omitted",
+        "description": "Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted",
         "type": "string"
       },
       "method": {
         "enum": [
-          "upsert",
+          "publish",
           "update",
           "delete"
         ],
         "type": "string"
       },
       "name": {
-        "description": "Exact artifact name for upsert; mutually exclusive with name_key. Do not copy sanitized display names from read results",
+        "description": "Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results",
         "minLength": 1,
         "type": "string"
       },
       "name_key": {
-        "description": "Lossless name key returned by artifact reads or writes for upsert; mutually exclusive with name",
+        "description": "Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name",
         "minLength": 1,
         "type": "string"
       },
@@ -70,7 +70,7 @@
         "x-mcp-header": "repo"
       },
       "type": {
-        "description": "Artifact type for upsert: generic or embedded_html; omission defaults to generic",
+        "description": "Artifact type for publish: generic or embedded_html; omission defaults to generic",
         "enum": [
           "generic",
           "embedded_html"
@@ -137,7 +137,7 @@
             "type": "string"
           },
           "name_key": {
-            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
+            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for publish",
             "type": "string"
           },
           "number": {

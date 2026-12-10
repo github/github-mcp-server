@@ -137,9 +137,9 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 			response                        string
 			next                            bool
 		}{
-			{name: "upsert create", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "body": "new"}, body: `{"body":"new"}`, status: 201, response: artifact},
-			{name: "upsert update with commit and type", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "type": "embedded_html", "body": "new", "commit_oid": commit}, body: `{"type":"embedded_html","body":"new","commit_oid":"` + commit + `"}`, status: 200, response: artifact},
-			{name: "upsert with lossless key", method: "upsert", verb: "PUT", args: map[string]any{"name_key": "cmVwb3J0", "body": "new"}, body: `{"body":"new"}`, status: 200, response: artifact},
+			{name: "publish create", method: "publish", verb: "PUT", args: map[string]any{"name": "report", "body": "new"}, body: `{"body":"new"}`, status: 201, response: artifact},
+			{name: "publish update with commit and type", method: "publish", verb: "PUT", args: map[string]any{"name": "report", "type": "embedded_html", "body": "new", "commit_oid": commit}, body: `{"type":"embedded_html","body":"new","commit_oid":"` + commit + `"}`, status: 200, response: artifact},
+			{name: "publish with lossless key", method: "publish", verb: "PUT", args: map[string]any{"name_key": "cmVwb3J0", "body": "new"}, body: `{"body":"new"}`, status: 200, response: artifact},
 			{name: "get by number", method: "get", verb: "GET", args: map[string]any{"artifact_number": 3}, query: "page=1&per_page=30", status: 200, response: `{"artifact":` + artifact + `,"versions":` + versions + `,"has_next_page":false}`},
 			{name: "get versions page", method: "get", verb: "GET", args: map[string]any{"artifact_number": 3, "page": 2, "perPage": 1}, query: "page=2&per_page=1", status: 200, response: `{"artifact":` + artifact + `,"versions":` + versions + `,"has_next_page":true}`},
 			{name: "update by number", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "body": "new", "commit_oid": commit}, body: `{"body":"new","commit_oid":"` + commit + `"}`, status: 200, response: artifact},
@@ -169,7 +169,7 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 					switch tc.method {
 					case "get", "update":
 						path += "/3"
-					case "upsert":
+					case "publish":
 						path += "/report"
 					}
 					assert.Equal(t, path, r.URL.Path)
@@ -223,7 +223,7 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 						page, nextPage = `"page":2,"perPage":1`, `,"next_page":3`
 					}
 					assert.JSONEq(t, `{"get":{"artifact":`+expected+`,"versions":`+versions+`,`+page+nextPage+`}}`, text)
-				case "upsert", "update":
+				case "publish", "update":
 					expected := strings.Replace(artifact, `"name":"report"`, `"name":"report","name_key":"cmVwb3J0"`, 1)
 					assert.JSONEq(t, `{"artifact":`+expected+`}`, text)
 				}
@@ -232,7 +232,7 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 	}
 }
 
-func TestPullRequestArtifactUpsertNameEscaping(t *testing.T) {
+func TestPullRequestArtifactPublishNameEscaping(t *testing.T) {
 	name := "report #1?%draft"
 	calls := 0
 	client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +248,7 @@ func TestPullRequestArtifactUpsertNameEscaping(t *testing.T) {
 		assert.NotContains(t, body, "name")
 		_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":"x"}`, name)
 	})
-	args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "upsert", "name": name, "body": "x"}
+	args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "publish", "name": name, "body": "x"}
 	deps := BaseDeps{Client: client}
 	result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
 	require.False(t, result.IsError, mustMarshalJSON(t, result))
@@ -283,25 +283,25 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		name, method string
 		args         map[string]any
 	}{
-		{"missing body", "upsert", nil},
-		{"missing name", "upsert", map[string]any{"name": "", "body": "x"}},
-		{"empty upsert body", "upsert", map[string]any{"body": ""}},
-		{"null body", "upsert", map[string]any{"body": nil}},
-		{"blank name", "upsert", map[string]any{"name": " ", "body": "x"}},
-		{"dot name", "upsert", map[string]any{"name": ".", "body": "x"}},
-		{"traversal name", "upsert", map[string]any{"name": "..", "body": "x"}},
-		{"slash name", "upsert", map[string]any{"name": "../x", "body": "x"}},
-		{"backslash name", "upsert", map[string]any{"name": `a\b`, "body": "x"}},
+		{"missing body", "publish", nil},
+		{"missing name", "publish", map[string]any{"name": "", "body": "x"}},
+		{"empty publish body", "publish", map[string]any{"body": ""}},
+		{"null body", "publish", map[string]any{"body": nil}},
+		{"blank name", "publish", map[string]any{"name": " ", "body": "x"}},
+		{"dot name", "publish", map[string]any{"name": ".", "body": "x"}},
+		{"traversal name", "publish", map[string]any{"name": "..", "body": "x"}},
+		{"slash name", "publish", map[string]any{"name": "../x", "body": "x"}},
+		{"backslash name", "publish", map[string]any{"name": `a\b`, "body": "x"}},
 		{"delete body", "delete", map[string]any{"body": ""}},
 		{"delete commit", "delete", map[string]any{"commit_oid": "abc"}},
-		{"both name and key", "upsert", map[string]any{"name_key": "cmVwb3J0", "body": ""}},
-		{"invalid key", "upsert", map[string]any{"name": "", "name_key": "%", "body": ""}},
-		{"noncanonical key", "upsert", map[string]any{"name": "", "name_key": "cmVwb3J0\n", "body": ""}},
-		{"invalid UTF-8 key", "upsert", map[string]any{"name": "", "name_key": "_w", "body": ""}},
-		{"slash key", "upsert", map[string]any{"name": "", "name_key": "YS9i", "body": ""}},
-		{"traversal key", "upsert", map[string]any{"name": "", "name_key": "Li4", "body": "x"}},
-		{"upsert number", "upsert", map[string]any{"artifact_number": 3, "body": "x"}},
-		{"invalid type", "upsert", map[string]any{"type": "other", "body": "x"}},
+		{"both name and key", "publish", map[string]any{"name_key": "cmVwb3J0", "body": ""}},
+		{"invalid key", "publish", map[string]any{"name": "", "name_key": "%", "body": ""}},
+		{"noncanonical key", "publish", map[string]any{"name": "", "name_key": "cmVwb3J0\n", "body": ""}},
+		{"invalid UTF-8 key", "publish", map[string]any{"name": "", "name_key": "_w", "body": ""}},
+		{"slash key", "publish", map[string]any{"name": "", "name_key": "YS9i", "body": ""}},
+		{"traversal key", "publish", map[string]any{"name": "", "name_key": "Li4", "body": "x"}},
+		{"publish number", "publish", map[string]any{"artifact_number": 3, "body": "x"}},
+		{"invalid type", "publish", map[string]any{"type": "other", "body": "x"}},
 		{"missing get number", "get", map[string]any{"artifact_number": 0}},
 		{"get commit", "get", map[string]any{"commit_oid": "all"}},
 		{"get negative page", "get", map[string]any{"page": -1}},
@@ -324,7 +324,7 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		{"negative size", "list", map[string]any{"perPage": -1}},
 		{"large size", "list", map[string]any{"perPage": 101}},
 		{"unknown read method", "list", map[string]any{"method": "other"}},
-		{"unknown write method", "upsert", map[string]any{"method": "create", "body": ""}},
+		{"unknown write method", "publish", map[string]any{"method": "create", "body": ""}},
 		{"missing method", "list", map[string]any{"method": ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,7 +335,7 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 			})
 			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": tc.method}
 			switch tc.method {
-			case "upsert":
+			case "publish":
 				args["name"] = "report"
 			case "get", "update", "delete":
 				args["artifact_number"] = 3
@@ -357,19 +357,19 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 }
 
 func TestPullRequestArtifactLockdown(t *testing.T) {
-	for _, method := range []string{"list", "get", "upsert", "update", "delete"} {
+	for _, method := range []string{"list", "get", "publish", "update", "delete"} {
 		t.Run(method, func(t *testing.T) {
 			deps := BaseDeps{Flags: FeatureFlags{LockdownMode: true}}
 			tool := pullRequestArtifactTestTool(method)
 			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method}
 			switch method {
-			case "upsert":
+			case "publish":
 				args["name"] = "report"
 			case "get", "update", "delete":
 				args["artifact_number"] = 3
 			}
 			switch method {
-			case "upsert", "update":
+			case "publish", "update":
 				args["body"] = "x"
 			}
 			request := createMCPRequest(args)
@@ -382,7 +382,7 @@ func TestPullRequestArtifactLockdown(t *testing.T) {
 }
 
 func TestPullRequestArtifactFailures(t *testing.T) {
-	for _, method := range []string{"list", "get", "upsert", "update", "delete"} {
+	for _, method := range []string{"list", "get", "publish", "update", "delete"} {
 		for _, status := range []int{400, 401, 403, 404, 409, 422, 429, 500, 503} {
 			t.Run(method+"/"+http.StatusText(status), func(t *testing.T) {
 				calls := 0
@@ -402,13 +402,13 @@ func TestPullRequestArtifactFailures(t *testing.T) {
 				deps := BaseDeps{Client: client}
 				args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method}
 				switch method {
-				case "upsert":
+				case "publish":
 					args["name"] = "report"
 				case "get", "update", "delete":
 					args["artifact_number"] = 3
 				}
 				switch method {
-				case "upsert", "update":
+				case "publish", "update":
 					args["body"] = "x"
 				}
 				result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
@@ -456,7 +456,7 @@ func TestPullRequestArtifactRepositoryFailures(t *testing.T) {
 }
 
 func TestPullRequestArtifactRepositoryGate(t *testing.T) {
-	for _, method := range []string{"list", "get", "upsert", "update", "delete"} {
+	for _, method := range []string{"list", "get", "publish", "update", "delete"} {
 		t.Run(method, func(t *testing.T) {
 			calls := 0
 			client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +479,7 @@ func TestPullRequestArtifactRepositoryGate(t *testing.T) {
 						_, _ = w.Write([]byte("[" + artifact + "]"))
 					case "get":
 						_, _ = w.Write([]byte(`{"artifact":` + artifact + `,"versions":[],"has_next_page":false}`))
-					case "upsert", "update":
+					case "publish", "update":
 						_, _ = w.Write([]byte(artifact))
 					case "delete":
 						w.WriteHeader(http.StatusNoContent)
@@ -491,13 +491,13 @@ func TestPullRequestArtifactRepositoryGate(t *testing.T) {
 			for _, repo := range []string{"enabled", "disabled", "enabled"} {
 				args := map[string]any{"owner": "o", "repo": repo, "pull_number": 12, "method": method}
 				switch method {
-				case "upsert":
+				case "publish":
 					args["name"] = "report"
 				case "get", "update", "delete":
 					args["artifact_number"] = 1
 				}
 				switch method {
-				case "upsert", "update":
+				case "publish", "update":
 					args["body"] = "x"
 				}
 				result := invokePullRequestArtifactWithApproval(ctx, t, deps, args)
@@ -520,14 +520,14 @@ func TestPullRequestArtifactResponseValidation(t *testing.T) {
 		{"null list", "list", "null", 200},
 		{"missing ID", "list", `[{"number":1,"name":"report","body":""}]`, 200},
 		{"invalid ID", "list", `[{"id":"a","number":1,"name":"report","body":""}]`, 200},
-		{"missing number", "upsert", `{"id":1,"name":"report","body":""}`, 200},
-		{"mismatched name", "upsert", `{"id":1,"number":1,"name":"other","body":""}`, 200},
+		{"missing number", "publish", `{"id":1,"name":"report","body":""}`, 200},
+		{"mismatched name", "publish", `{"id":1,"number":1,"name":"other","body":""}`, 200},
 		{"bare get artifact", "get", `{"id":1,"number":3,"name":"report","body":""}`, 200},
 		{"mismatched get number", "get", `{"artifact":{"id":1,"number":1,"name":"report","body":""},"versions":[],"has_next_page":false}`, 200},
 		{"missing get versions", "get", `{"artifact":{"id":1,"number":3,"name":"report","body":""},"has_next_page":false}`, 200},
 		{"missing version number", "get", `{"artifact":{"id":1,"number":3,"name":"report","body":""},"versions":[{"name":"report","body":""}],"has_next_page":false}`, 200},
 		{"mismatched update number", "update", `{"id":1,"number":1,"name":"report","body":""}`, 200},
-		{"unexpected success", "upsert", `{}`, 202},
+		{"unexpected success", "publish", `{}`, 202},
 		{"unexpected delete", "delete", `{}`, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -544,13 +544,13 @@ func TestPullRequestArtifactResponseValidation(t *testing.T) {
 			deps := BaseDeps{Client: client}
 			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": tc.method}
 			switch tc.method {
-			case "upsert":
+			case "publish":
 				args["name"] = "report"
 			case "get", "update", "delete":
 				args["artifact_number"] = 3
 			}
 			switch tc.method {
-			case "upsert", "update":
+			case "publish", "update":
 				args["body"] = "x"
 			}
 			result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
@@ -600,7 +600,7 @@ func TestPullRequestArtifactSanitization(t *testing.T) {
 }
 
 func TestPullRequestArtifactIFCLabels(t *testing.T) {
-	for _, method := range []string{"list", "get", "upsert", "update"} {
+	for _, method := range []string{"list", "get", "publish", "update"} {
 		for _, visibility := range []struct {
 			name, repository string
 			label            ifc.SecurityLabel
@@ -635,7 +635,7 @@ func TestPullRequestArtifactIFCLabels(t *testing.T) {
 					session := pullRequestArtifactTestSession(t, deps, inventory.ProtocolVersionMultiRoundTrip)
 					args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": method}
 					switch method {
-					case "upsert":
+					case "publish":
 						args["name"], args["body"] = "report", "artifact content"
 					case "get":
 						args["artifact_number"] = 1

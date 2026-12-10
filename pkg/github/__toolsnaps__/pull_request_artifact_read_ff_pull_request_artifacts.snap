@@ -5,7 +5,7 @@
     "readOnlyHint": true,
     "title": "Read pull request artifacts"
   },
-  "description": "List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for upsert. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for publish. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -128,7 +128,7 @@
                 "type": "string"
               },
               "name_key": {
-                "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
+                "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for publish",
                 "type": "string"
               },
               "number": {
@@ -318,7 +318,7 @@
                   "type": "string"
                 },
                 "name_key": {
-                  "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
+                  "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for publish",
                   "type": "string"
                 },
                 "number": {

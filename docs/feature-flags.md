@@ -151,7 +151,7 @@ containing `issue_number`, `artifact_number`, and a confirmation message.
 Enable `--features=pull_request_artifacts` (or
 `GITHUB_FEATURES=pull_request_artifacts`) to expose
 `pull_request_artifact_read` (`method: list | get`) and
-`pull_request_artifact_write` (`method: upsert | update | delete`) in the
+`pull_request_artifact_write` (`method: publish | update | delete`) in the
 `pull_requests` toolset. This flag is **off by default**, including in Insiders
 mode. Read-only mode exposes only the read tool. Both tools reject calls in
 lockdown mode.
@@ -160,20 +160,21 @@ All operations require `owner`, `repo`, and `pull_number`. The tools resolve
 the repository's numeric ID and use the configured authenticated GitHub
 client and API base URL. They declare `repo` in OAuth challenge metadata;
 the API separately enforces pull request read access for list/get and artifact
-write access for upsert/update/delete, including repository writeability and
+write access for publish/update/delete, including repository writeability and
 storage availability. No endpoint-specific preview header is added.
 
 Get, update, and delete use the positive PR-scoped `artifact_number` returned
-as `number`, not the global ID or sanitized name. Upsert uses exactly one of
+as `number`, not the global ID or sanitized name. Publish uses exactly one of
 `name` (the exact original name) or `name_key` (the lossless key returned by
 reads and writes). Returned names are sanitized for display; pass `name_key`
-verbatim to upsert an artifact discovered through a read. Keys use unpadded
+verbatim to publish an artifact discovered through a read. Keys use unpadded
 URL-safe Base64 encoding and are not authorization tokens.
 
-Upsert sends the name as the final path segment and requires a nonempty
-`body`; it optionally accepts `type` and a full `commit_oid`. Type defaults to
-`generic` on creation and update; use `embedded_html` on every upsert of an
-HTML artifact, whose type cannot be changed. Upsert accepts both creation (201)
+Publish creates or replaces the authenticated caller's artifact with that
+name, sending the name as the final path segment. It requires a nonempty
+`body` and optionally accepts `type` and a full `commit_oid`. Type defaults to
+`generic` on creation and update; use `embedded_html` on every publish of an
+HTML artifact, whose type cannot be changed. Publish accepts both creation (201)
 and replacement (200) responses. Update requires a nonempty `body`, a full
 `commit_oid`, or both; omitting `commit_oid` keeps the previous version's
 association, and associations cannot be cleared. Each update adds a version.
@@ -187,7 +188,7 @@ The protected state binds approval to the target repository ID, PR, and artifact
 number and expires after ten minutes. Missing, invalid, expired, declined, or
 canceled confirmation prevents deletion, as does a changed repository identity.
 Clients without the required protocol or form-elicitation support cannot delete;
-list, get, upsert, and update remain available. This relies on the client to
+list, get, publish, and update remain available. This relies on the client to
 present the confirmation to the user rather than answer on the model's behalf.
 Writes are not automatically retried; API errors, including conflicts,
 validation failures, throttling, and storage failures, are returned explicitly.
@@ -208,7 +209,7 @@ the same `page` and `perPage` defaults and limits; it does not accept
 `commit_oid`. Request `next_page` when present; it is derived from the API's
 `has_next_page` flag.
 
-Upsert and update return an `artifact` object. Get returns a `get` object
+Publish and update return an `artifact` object. Get returns a `get` object
 containing `artifact`, `versions`, `page`, `perPage`, and optional
 `next_page`. List returns a `list` object containing `artifacts`, `page`,
 `perPage`, and optional `next_page`. Delete returns a `deleted` object
@@ -630,15 +631,15 @@ as output formatting) won't appear here.
 - **pull_request_artifact_write** - Write pull request artifacts
   - **OAuth Challenge Scopes**: `repo`
   - `artifact_number`: Positive PR-scoped artifact number; required for update and delete (integer, optional)
-  - `body`: Nonempty artifact content; required for upsert, optional for update (string, optional)
-  - `commit_oid`: Full commit OID to associate with the written version; optional for upsert and update. Update keeps the previous association when omitted (string, optional)
+  - `body`: Nonempty artifact content; required for publish, optional for update (string, optional)
+  - `commit_oid`: Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted (string, optional)
   - `method`:  (string, required)
-  - `name`: Exact artifact name for upsert; mutually exclusive with name_key. Do not copy sanitized display names from read results (string, optional)
-  - `name_key`: Lossless name key returned by artifact reads or writes for upsert; mutually exclusive with name (string, optional)
+  - `name`: Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results (string, optional)
+  - `name_key`: Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name (string, optional)
   - `owner`: Repository owner (string, required)
   - `pull_number`: Positive pull request number (integer, required)
   - `repo`: Repository name (string, required)
-  - `type`: Artifact type for upsert: generic or embedded_html; omission defaults to generic (string, optional)
+  - `type`: Artifact type for publish: generic or embedded_html; omission defaults to generic (string, optional)
 
 ### `agent_automations`
 

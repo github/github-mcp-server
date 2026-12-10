@@ -5,7 +5,7 @@ type PullRequestArtifact struct {
 	ID             int64                       `json:"id" jsonschema:"Global artifact ID; use number to address an artifact"`
 	Number         int                         `json:"number" jsonschema:"Artifact number within the pull request"`
 	Name           string                      `json:"name" jsonschema:"Sanitized display name"`
-	NameKey        string                      `json:"name_key" jsonschema:"Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert"`
+	NameKey        string                      `json:"name_key" jsonschema:"Lossless base64url-encoded artifact name; pass verbatim as name_key for publish"`
 	Type           string                      `json:"type" jsonschema:"Artifact type, such as generic or embedded_html"`
 	Body           string                      `json:"body"`
 	CommitOID      *string                     `json:"commit_oid"`
@@ -48,16 +48,16 @@ type PullRequestArtifactReadInput struct {
 	PerPage        int    `json:"perPage,omitempty" jsonschema:"Results per page, from 1 to 100 (default 30); pages artifacts for list and retained versions for get"`
 }
 
-// PullRequestArtifactWriteInput upserts by name or updates or deletes by number.
+// PullRequestArtifactWriteInput publishes by name or updates or deletes by number.
 type PullRequestArtifactWriteInput struct {
 	PullRequestArtifactCoordinates
-	Method         string  `json:"method" jsonschema:"Write operation: upsert, update, or delete"`
+	Method         string  `json:"method" jsonschema:"Write operation: publish, update, or delete"`
 	ArtifactNumber int     `json:"artifact_number,omitempty" jsonschema:"Positive PR-scoped artifact number; required for update and delete"`
-	Name           string  `json:"name,omitempty" jsonschema:"Exact artifact name for upsert; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
-	NameKey        string  `json:"name_key,omitempty" jsonschema:"Lossless name key returned by artifact reads or writes for upsert; mutually exclusive with name"`
-	Type           string  `json:"type,omitempty" jsonschema:"Artifact type for upsert: generic or embedded_html; omission defaults to generic"`
-	Body           *string `json:"body,omitempty" jsonschema:"Nonempty artifact content; required for upsert, optional for update"`
-	CommitOID      *string `json:"commit_oid,omitempty" jsonschema:"Full commit OID to associate with the written version; optional for upsert and update. Update keeps the previous association when omitted"`
+	Name           string  `json:"name,omitempty" jsonschema:"Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
+	NameKey        string  `json:"name_key,omitempty" jsonschema:"Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name"`
+	Type           string  `json:"type,omitempty" jsonschema:"Artifact type for publish: generic or embedded_html; omission defaults to generic"`
+	Body           *string `json:"body,omitempty" jsonschema:"Nonempty artifact content; required for publish, optional for update"`
+	CommitOID      *string `json:"commit_oid,omitempty" jsonschema:"Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted"`
 }
 
 // PullRequestArtifactReadOutput contains a page of artifacts or an individual artifact.
