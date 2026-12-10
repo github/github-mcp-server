@@ -10,9 +10,7 @@ issue already carrying it. This is a repository-wide edit dressed up as a small 
 
 ## Sequence
 
-1. **See the whole set at once.** `list_label` returns every label ordered by issue
-   count, most used first. That ordering is the audit: the tail is where the dead
-   vocabulary lives.
+1. **Read the whole label vocabulary.** Page `list_label` with `after: pageInfo.endCursor` while `pageInfo.hasNextPage` is true; labels are ordered by issue count, most used first, so assess the tail only after all pages.
 2. **Find out what is actually in use.** For anything you are considering changing,
    `list_issues` filtered by that label, omitting `state` to include open and closed issues, shows what carries
    it. A label with no issues has no cost to retire; one with two hundred is load-bearing.
