@@ -1,21 +1,31 @@
 package github
 
-import "encoding/json"
-
-// PullRequestArtifact is an artifact or artifact version returned by the PR API.
+// PullRequestArtifact is an artifact returned by the PR API.
 type PullRequestArtifact struct {
-	ID        json.RawMessage             `json:"id" jsonschema:"Opaque artifact ID; mutations use name or name_key instead"`
-	Number    int                         `json:"number"`
-	Name      string                      `json:"name" jsonschema:"Sanitized display name; use name_key when addressing this artifact"`
-	NameKey   string                      `json:"name_key" jsonschema:"Lossless base64url-encoded artifact name; pass verbatim as name_key to write operations"`
-	Body      string                      `json:"body"`
-	CommitOID *string                     `json:"commit_oid"`
-	Creator   *PullRequestArtifactCreator `json:"creator"`
-	CreatedAt *string                     `json:"created_at"`
-	UpdatedAt *string                     `json:"updated_at"`
+	ID             int64                       `json:"id" jsonschema:"Global artifact ID; use number to address an artifact"`
+	Number         int                         `json:"number" jsonschema:"Artifact number within the pull request"`
+	Name           string                      `json:"name" jsonschema:"Sanitized display name"`
+	NameKey        string                      `json:"name_key" jsonschema:"Lossless base64url-encoded artifact name; pass verbatim as name_key for publish"`
+	Type           string                      `json:"type" jsonschema:"Artifact type, such as generic or embedded_html"`
+	Body           string                      `json:"body"`
+	CommitOID      *string                     `json:"commit_oid"`
+	Creator        *PullRequestArtifactCreator `json:"creator" jsonschema:"User or integration that created the artifact"`
+	UpdatedByActor *PullRequestArtifactCreator `json:"updated_by_actor" jsonschema:"User or integration that wrote the returned version"`
+	CreatedAt      *string                     `json:"created_at"`
+	UpdatedAt      *string                     `json:"updated_at"`
 }
 
-// PullRequestArtifactCreator identifies the actor who wrote an artifact version.
+// PullRequestArtifactVersion is one retained version of a pull request artifact.
+type PullRequestArtifactVersion struct {
+	Version   int                         `json:"version" jsonschema:"Sequential version number"`
+	Name      string                      `json:"name" jsonschema:"Sanitized display name at this version"`
+	Body      string                      `json:"body"`
+	CommitOID *string                     `json:"commit_oid"`
+	Actor     *PullRequestArtifactCreator `json:"actor" jsonschema:"User or integration that wrote this version"`
+	CreatedAt *string                     `json:"created_at"`
+}
+
+// PullRequestArtifactCreator identifies a user or integration that wrote an artifact.
 type PullRequestArtifactCreator struct {
 	Login string `json:"login"`
 	ID    int64  `json:"id"`
@@ -28,28 +38,32 @@ type PullRequestArtifactCoordinates struct {
 	PullNumber int    `json:"pull_number" jsonschema:"Positive pull request number"`
 }
 
-// PullRequestArtifactReadInput selects a page of pull request artifact versions.
+// PullRequestArtifactReadInput selects a page or an individual pull request artifact.
 type PullRequestArtifactReadInput struct {
 	PullRequestArtifactCoordinates
-	Method    string `json:"method" jsonschema:"Read operation: list"`
-	CommitOID string `json:"commit_oid,omitempty" jsonschema:"Commit selection: omitted or current for the current PR head, all for every commit, or an explicit commit OID"`
-	Page      int    `json:"page,omitempty" jsonschema:"Page number, starting at 1 (default 1)"`
-	PerPage   int    `json:"perPage,omitempty" jsonschema:"Results per page, from 1 to 100 (default 30)"`
+	Method         string `json:"method" jsonschema:"Read operation: list or get"`
+	ArtifactNumber int    `json:"artifact_number,omitempty" jsonschema:"Positive PR-scoped artifact number; required for get"`
+	CommitOID      string `json:"commit_oid,omitempty" jsonschema:"List commit selection: omitted or current for the PR head, all for the newest version regardless of commit, or an explicit commit OID"`
+	Page           int    `json:"page,omitempty" jsonschema:"Page number, starting at 1 (default 1); pages artifacts for list and retained versions for get"`
+	PerPage        int    `json:"perPage,omitempty" jsonschema:"Results per page, from 1 to 100 (default 30); pages artifacts for list and retained versions for get"`
 }
 
-// PullRequestArtifactWriteInput upserts or deletes an artifact by name.
+// PullRequestArtifactWriteInput publishes by name or updates or deletes by number.
 type PullRequestArtifactWriteInput struct {
 	PullRequestArtifactCoordinates
-	Method    string  `json:"method" jsonschema:"Write operation: upsert or delete"`
-	Name      string  `json:"name,omitempty" jsonschema:"Exact artifact name for creation or addressing; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
-	NameKey   string  `json:"name_key,omitempty" jsonschema:"Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding"`
-	Body      *string `json:"body,omitempty" jsonschema:"Required for upsert: artifact content; an empty string is sent unchanged. Not supported for delete"`
-	CommitOID *string `json:"commit_oid,omitempty" jsonschema:"Optional commit OID for upsert only; omission preserves the API default"`
+	Method         string  `json:"method" jsonschema:"Write operation: publish, update, or delete"`
+	ArtifactNumber int     `json:"artifact_number,omitempty" jsonschema:"Positive PR-scoped artifact number; required for update and delete"`
+	Name           string  `json:"name,omitempty" jsonschema:"Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
+	NameKey        string  `json:"name_key,omitempty" jsonschema:"Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name"`
+	Type           string  `json:"type,omitempty" jsonschema:"Artifact type for publish: generic or embedded_html; omission defaults to generic"`
+	Body           *string `json:"body,omitempty" jsonschema:"Nonempty artifact content; required for publish, optional for update"`
+	CommitOID      *string `json:"commit_oid,omitempty" jsonschema:"Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted"`
 }
 
-// PullRequestArtifactReadOutput contains a page of artifact versions.
+// PullRequestArtifactReadOutput contains a page of artifacts or an individual artifact.
 type PullRequestArtifactReadOutput struct {
-	List *ListPullRequestArtifactsOutput `json:"list"`
+	List *ListPullRequestArtifactsOutput `json:"list,omitempty"`
+	Get  *GetPullRequestArtifactOutput   `json:"get,omitempty"`
 }
 
 // ListPullRequestArtifactsOutput includes REST Link-based pagination.
@@ -60,16 +74,24 @@ type ListPullRequestArtifactsOutput struct {
 	NextPage  int                   `json:"next_page,omitempty" jsonschema:"Next page from the API Link header; absent when there is no next page"`
 }
 
-// PullRequestArtifactWriteOutput contains an upsert result or delete confirmation.
+// GetPullRequestArtifactOutput contains an artifact and a page of its retained versions.
+type GetPullRequestArtifactOutput struct {
+	Artifact PullRequestArtifact          `json:"artifact"`
+	Versions []PullRequestArtifactVersion `json:"versions" jsonschema:"Retained versions, newest first"`
+	Page     int                          `json:"page"`
+	PerPage  int                          `json:"perPage"`
+	NextPage int                          `json:"next_page,omitempty" jsonschema:"Next page of versions; absent when there is no next page"`
+}
+
+// PullRequestArtifactWriteOutput contains a write result or delete confirmation.
 type PullRequestArtifactWriteOutput struct {
 	Artifact *PullRequestArtifact             `json:"artifact,omitempty"`
 	Deleted  *DeletePullRequestArtifactOutput `json:"deleted,omitempty"`
 }
 
-// DeletePullRequestArtifactOutput confirms the named artifact that was deleted.
+// DeletePullRequestArtifactOutput confirms the numbered artifact that was deleted.
 type DeletePullRequestArtifactOutput struct {
-	PullNumber int    `json:"pull_number"`
-	Name       string `json:"name" jsonschema:"Sanitized display name of the deleted artifact"`
-	NameKey    string `json:"name_key" jsonschema:"Lossless addressing key of the deleted artifact"`
-	Message    string `json:"message"`
+	PullNumber     int    `json:"pull_number"`
+	ArtifactNumber int    `json:"artifact_number"`
+	Message        string `json:"message"`
 }

@@ -5,7 +5,7 @@
     "readOnlyHint": false,
     "title": "Write pull request artifacts"
   },
-  "description": "Upsert or delete a GitHub pull request artifact using exactly one of name (the exact original name) or name_key (the lossless key returned by reads or writes), not its number or global ID. Never use a sanitized display name to address an existing artifact. Upsert requires body and optionally accepts commit_oid; creates a new artifact or replaces the named artifact's content. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later, and does not accept body or commit_oid. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "Publish (create or replace) a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Publish requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when publishing HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -21,28 +21,34 @@
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
+      "artifact_number": {
+        "description": "Positive PR-scoped artifact number; required for update and delete",
+        "minimum": 1,
+        "type": "integer"
+      },
       "body": {
-        "description": "Required for upsert: artifact content; an empty string is sent unchanged. Not supported for delete",
+        "description": "Nonempty artifact content; required for publish, optional for update",
         "type": "string"
       },
       "commit_oid": {
-        "description": "Optional commit OID for upsert only; omission preserves the API default",
+        "description": "Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted",
         "type": "string"
       },
       "method": {
         "enum": [
-          "upsert",
+          "publish",
+          "update",
           "delete"
         ],
         "type": "string"
       },
       "name": {
-        "description": "Exact artifact name for creation or addressing; mutually exclusive with name_key. Do not copy sanitized display names from read results",
+        "description": "Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results",
         "minLength": 1,
         "type": "string"
       },
       "name_key": {
-        "description": "Lossless addressing key returned by artifact reads or writes; mutually exclusive with name. Pass verbatim without decoding",
+        "description": "Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name",
         "minLength": 1,
         "type": "string"
       },
@@ -62,6 +68,14 @@
         "minLength": 1,
         "type": "string",
         "x-mcp-header": "repo"
+      },
+      "type": {
+        "description": "Artifact type for publish: generic or embedded_html; omission defaults to generic",
+        "enum": [
+          "generic",
+          "embedded_html"
+        ],
+        "type": "string"
       }
     },
     "required": [
@@ -96,6 +110,7 @@
           },
           "creator": {
             "additionalProperties": false,
+            "description": "User or integration that created the artifact",
             "properties": {
               "id": {
                 "type": "integer"
@@ -114,27 +129,49 @@
             ]
           },
           "id": {
-            "description": "Opaque artifact ID; mutations use name or name_key instead",
-            "type": [
-              "string",
-              "integer"
-            ]
+            "description": "Global artifact ID; use number to address an artifact",
+            "type": "integer"
           },
           "name": {
-            "description": "Sanitized display name; use name_key when addressing this artifact",
+            "description": "Sanitized display name",
             "type": "string"
           },
           "name_key": {
-            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key to write operations",
+            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for publish",
             "type": "string"
           },
           "number": {
+            "description": "Artifact number within the pull request",
             "type": "integer"
+          },
+          "type": {
+            "description": "Artifact type, such as generic or embedded_html",
+            "type": "string"
           },
           "updated_at": {
             "type": [
               "null",
               "string"
+            ]
+          },
+          "updated_by_actor": {
+            "additionalProperties": false,
+            "description": "User or integration that wrote the returned version",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "login": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login",
+              "id"
+            ],
+            "type": [
+              "null",
+              "object"
             ]
           }
         },
@@ -143,9 +180,11 @@
           "number",
           "name",
           "name_key",
+          "type",
           "body",
           "commit_oid",
           "creator",
+          "updated_by_actor",
           "created_at",
           "updated_at"
         ],
@@ -157,15 +196,10 @@
       "deleted": {
         "additionalProperties": false,
         "properties": {
+          "artifact_number": {
+            "type": "integer"
+          },
           "message": {
-            "type": "string"
-          },
-          "name": {
-            "description": "Sanitized display name of the deleted artifact",
-            "type": "string"
-          },
-          "name_key": {
-            "description": "Lossless addressing key of the deleted artifact",
             "type": "string"
           },
           "pull_number": {
@@ -174,8 +208,7 @@
         },
         "required": [
           "pull_number",
-          "name",
-          "name_key",
+          "artifact_number",
           "message"
         ],
         "type": [
