@@ -36,7 +36,7 @@ func TestPullRequestArtifactNumberRoundTrip(t *testing.T) {
 					artifacts := make([]map[string]any, 0, len(names))
 					for i, name := range names {
 						artifacts = append(artifacts, map[string]any{
-							"id": "opaque-id", "number": i + 1, "name": name, "body": bodies[name],
+							"id": 42, "number": i + 1, "name": name, "body": bodies[name],
 						})
 					}
 					require.NoError(t, json.NewEncoder(w).Encode(artifacts))
@@ -53,7 +53,7 @@ func TestPullRequestArtifactNumberRoundTrip(t *testing.T) {
 					require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 					bodies[names[0]] = payload.Body
 					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
-						"id": "opaque-id", "number": 1, "name": names[0], "body": payload.Body,
+						"id": 42, "number": 1, "name": names[0], "body": payload.Body,
 					}))
 				case http.MethodDelete:
 					delete(bodies, names[0])
@@ -94,7 +94,7 @@ func TestPullRequestArtifactNumberRoundTrip(t *testing.T) {
 				Name: "pull_request_artifact_write",
 				Arguments: map[string]any{
 					"owner": "o", "repo": "r", "pull_number": 12,
-					"method": "update", "artifact_number": first.Number, "body": "updated", "commit_oid": "",
+					"method": "update", "artifact_number": first.Number, "body": "updated",
 				},
 			})
 			require.NoError(t, err)

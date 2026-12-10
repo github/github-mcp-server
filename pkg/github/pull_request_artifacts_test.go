@@ -126,7 +126,9 @@ func TestPullRequestArtifactTools(t *testing.T) {
 }
 
 func TestPullRequestArtifactRequests(t *testing.T) {
-	artifact := `{"id":"artifact-id","number":3,"type":"embedded_html","name":"report","body":"full body","commit_oid":null,"creator":null,"created_at":null,"updated_at":null}`
+	artifact := `{"id":42,"number":3,"type":"embedded_html","name":"report","body":"full body","commit_oid":null,"creator":{"login":"monalisa","id":1},"updated_by_actor":null,"created_at":null,"updated_at":null}`
+	versions := `[{"version":2,"name":"report","body":"full body","commit_oid":null,"actor":{"login":"monalisa","id":1},"created_at":"2026-10-02T12:00:00Z"}]`
+	commit := strings.Repeat("a", 40)
 	for _, protocol := range []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25"} {
 		for _, tc := range []struct {
 			name, method, verb, query, body string
@@ -135,16 +137,18 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 			response                        string
 			next                            bool
 		}{
-			{name: "upsert create empty body", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "body": ""}, body: `{"name":"report","body":""}`, status: 201, response: artifact},
-			{name: "upsert update with commit and type", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "type": "embedded_html", "body": "new", "commit_oid": "abc123"}, body: `{"name":"report","type":"embedded_html","body":"new","commit_oid":"abc123"}`, status: 200, response: artifact},
-			{name: "upsert with lossless key", method: "upsert", verb: "PUT", args: map[string]any{"name_key": "cmVwb3J0", "body": "new"}, body: `{"name":"report","body":"new"}`, status: 200, response: artifact},
-			{name: "get by number", method: "get", verb: "GET", args: map[string]any{"artifact_number": 3}, status: 200, response: artifact},
-			{name: "update by number", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "body": "new", "commit_oid": "abc123"}, body: `{"body":"new","commit_oid":"abc123"}`, status: 200, response: artifact},
-			{name: "update clear commit", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "body": "new", "commit_oid": ""}, body: `{"body":"new","commit_oid":""}`, status: 200, response: artifact},
+			{name: "upsert create", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "body": "new"}, body: `{"body":"new"}`, status: 201, response: artifact},
+			{name: "upsert update with commit and type", method: "upsert", verb: "PUT", args: map[string]any{"name": "report", "type": "embedded_html", "body": "new", "commit_oid": commit}, body: `{"type":"embedded_html","body":"new","commit_oid":"` + commit + `"}`, status: 200, response: artifact},
+			{name: "upsert with lossless key", method: "upsert", verb: "PUT", args: map[string]any{"name_key": "cmVwb3J0", "body": "new"}, body: `{"body":"new"}`, status: 200, response: artifact},
+			{name: "get by number", method: "get", verb: "GET", args: map[string]any{"artifact_number": 3}, query: "page=1&per_page=30", status: 200, response: `{"artifact":` + artifact + `,"versions":` + versions + `,"has_next_page":false}`},
+			{name: "get versions page", method: "get", verb: "GET", args: map[string]any{"artifact_number": 3, "page": 2, "perPage": 1}, query: "page=2&per_page=1", status: 200, response: `{"artifact":` + artifact + `,"versions":` + versions + `,"has_next_page":true}`},
+			{name: "update by number", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "body": "new", "commit_oid": commit}, body: `{"body":"new","commit_oid":"` + commit + `"}`, status: 200, response: artifact},
+			{name: "update body only", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "body": "new"}, body: `{"body":"new"}`, status: 200, response: artifact},
+			{name: "update commit only", method: "update", verb: "PATCH", args: map[string]any{"artifact_number": 3, "commit_oid": commit}, body: `{"commit_oid":"` + commit + `"}`, status: 200, response: artifact},
 			{name: "list default", method: "list", verb: "GET", query: "page=1&per_page=30", status: 200, response: "[" + artifact + "]"},
 			{name: "list current", method: "list", verb: "GET", args: map[string]any{"commit_oid": "current"}, query: "commit_oid=current&page=1&per_page=30", status: 200, response: "[" + artifact + "]"},
 			{name: "list all", method: "list", verb: "GET", args: map[string]any{"commit_oid": "all"}, query: "commit_oid=all&page=1&per_page=30", status: 200, response: "[" + artifact + "]"},
-			{name: "list explicit commit and page", method: "list", verb: "GET", args: map[string]any{"commit_oid": "abc123", "page": 2, "perPage": 1}, query: "commit_oid=abc123&page=2&per_page=1", status: 200, response: "[" + artifact + "]"},
+			{name: "list explicit commit and page", method: "list", verb: "GET", args: map[string]any{"commit_oid": commit, "page": 2, "perPage": 1}, query: "commit_oid=" + commit + "&page=2&per_page=1", status: 200, response: "[" + artifact + "]"},
 			{name: "list empty", method: "list", verb: "GET", query: "page=1&per_page=30", status: 200, response: "[]"},
 			{name: "short page with next link", method: "list", verb: "GET", query: "page=1&per_page=30", status: 200, response: "[" + artifact + "]", next: true},
 			{name: "full page without next link", method: "list", verb: "GET", args: map[string]any{"perPage": 1}, query: "page=1&per_page=1", status: 200, response: "[" + artifact + "]"},
@@ -162,8 +166,11 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 					}
 					assert.Equal(t, tc.verb, r.Method)
 					path := "/api/v3/repositories/42/pulls/12/artifacts"
-					if tc.method == "get" || tc.method == "update" {
+					switch tc.method {
+					case "get", "update":
 						path += "/3"
+					case "upsert":
+						path += "/report"
 					}
 					assert.Equal(t, path, r.URL.Path)
 					assert.Equal(t, tc.query, r.URL.RawQuery)
@@ -209,7 +216,14 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 						assert.Equal(t, 2, output.List.Page)
 						assert.Equal(t, 1, output.List.PerPage)
 					}
-				case "upsert", "get", "update":
+				case "get":
+					expected := strings.Replace(artifact, `"name":"report"`, `"name":"report","name_key":"cmVwb3J0"`, 1)
+					page, nextPage := `"page":1,"perPage":30`, ""
+					if tc.name == "get versions page" {
+						page, nextPage = `"page":2,"perPage":1`, `,"next_page":3`
+					}
+					assert.JSONEq(t, `{"get":{"artifact":`+expected+`,"versions":`+versions+`,`+page+nextPage+`}}`, text)
+				case "upsert", "update":
 					expected := strings.Replace(artifact, `"name":"report"`, `"name":"report","name_key":"cmVwb3J0"`, 1)
 					assert.JSONEq(t, `{"artifact":`+expected+`}`, text)
 				}
@@ -218,7 +232,7 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 	}
 }
 
-func TestPullRequestArtifactUpsertNameInBody(t *testing.T) {
+func TestPullRequestArtifactUpsertNameEscaping(t *testing.T) {
 	name := "report #1?%draft"
 	calls := 0
 	client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -227,14 +241,14 @@ func TestPullRequestArtifactUpsertNameInBody(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":42}`))
 			return
 		}
-		assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts", r.URL.Path)
+		assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/report%20%231%3F%25draft", r.URL.EscapedPath())
 		assert.Empty(t, r.URL.RawQuery)
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, name, body["name"])
-		_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":""}`, name)
+		assert.NotContains(t, body, "name")
+		_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":"x"}`, name)
 	})
-	args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "upsert", "name": name, "body": ""}
+	args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "upsert", "name": name, "body": "x"}
 	deps := BaseDeps{Client: client}
 	result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
 	require.False(t, result.IsError, mustMarshalJSON(t, result))
@@ -270,7 +284,8 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		args         map[string]any
 	}{
 		{"missing body", "upsert", nil},
-		{"missing name", "upsert", map[string]any{"name": "", "body": ""}},
+		{"missing name", "upsert", map[string]any{"name": "", "body": "x"}},
+		{"empty upsert body", "upsert", map[string]any{"body": ""}},
 		{"null body", "upsert", map[string]any{"body": nil}},
 		{"blank name", "upsert", map[string]any{"name": " ", "body": "x"}},
 		{"dot name", "upsert", map[string]any{"name": ".", "body": "x"}},
@@ -289,13 +304,14 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		{"invalid type", "upsert", map[string]any{"type": "other", "body": "x"}},
 		{"missing get number", "get", map[string]any{"artifact_number": 0}},
 		{"get commit", "get", map[string]any{"commit_oid": "all"}},
-		{"get page", "get", map[string]any{"page": 2}},
+		{"get negative page", "get", map[string]any{"page": -1}},
+		{"get large size", "get", map[string]any{"perPage": 101}},
 		{"list number", "list", map[string]any{"artifact_number": 3}},
-		{"missing update number", "update", map[string]any{"artifact_number": 0, "body": "x", "commit_oid": ""}},
-		{"missing update body", "update", map[string]any{"commit_oid": ""}},
-		{"missing update commit", "update", map[string]any{"body": "x"}},
-		{"update name", "update", map[string]any{"name": "report", "body": "x", "commit_oid": ""}},
-		{"update type", "update", map[string]any{"type": "generic", "body": "x", "commit_oid": ""}},
+		{"missing update number", "update", map[string]any{"artifact_number": 0, "body": "x"}},
+		{"missing update body and commit", "update", nil},
+		{"empty update body", "update", map[string]any{"body": ""}},
+		{"update name", "update", map[string]any{"name": "report", "body": "x"}},
+		{"update type", "update", map[string]any{"type": "generic", "body": "x"}},
 		{"missing delete number", "delete", map[string]any{"artifact_number": 0}},
 		{"delete name", "delete", map[string]any{"name": "report"}},
 		{"delete key", "delete", map[string]any{"name_key": "cmVwb3J0"}},
@@ -353,10 +369,8 @@ func TestPullRequestArtifactLockdown(t *testing.T) {
 				args["artifact_number"] = 3
 			}
 			switch method {
-			case "upsert":
-				args["body"] = ""
-			case "update":
-				args["body"], args["commit_oid"] = "x", ""
+			case "upsert", "update":
+				args["body"] = "x"
 			}
 			request := createMCPRequest(args)
 			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
@@ -394,10 +408,8 @@ func TestPullRequestArtifactFailures(t *testing.T) {
 					args["artifact_number"] = 3
 				}
 				switch method {
-				case "upsert":
-					args["body"] = ""
-				case "update":
-					args["body"], args["commit_oid"] = "x", ""
+				case "upsert", "update":
+					args["body"] = "x"
 				}
 				result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
 				require.True(t, result.IsError)
@@ -461,11 +473,13 @@ func TestPullRequestArtifactRepositoryGate(t *testing.T) {
 						return
 					}
 					require.True(t, strings.HasPrefix(r.URL.Path, "/api/v3/repositories/42/"))
-					artifact := `{"id":"a","number":1,"name":"report","body":""}`
+					artifact := `{"id":1,"number":1,"name":"report","body":"x"}`
 					switch method {
 					case "list":
 						_, _ = w.Write([]byte("[" + artifact + "]"))
-					case "upsert", "get", "update":
+					case "get":
+						_, _ = w.Write([]byte(`{"artifact":` + artifact + `,"versions":[],"has_next_page":false}`))
+					case "upsert", "update":
 						_, _ = w.Write([]byte(artifact))
 					case "delete":
 						w.WriteHeader(http.StatusNoContent)
@@ -483,10 +497,8 @@ func TestPullRequestArtifactRepositoryGate(t *testing.T) {
 					args["artifact_number"] = 1
 				}
 				switch method {
-				case "upsert":
-					args["body"] = ""
-				case "update":
-					args["body"], args["commit_oid"] = "x", ""
+				case "upsert", "update":
+					args["body"] = "x"
 				}
 				result := invokePullRequestArtifactWithApproval(ctx, t, deps, args)
 				assert.Equal(t, repo == "disabled", result.IsError, mustMarshalJSON(t, result))
@@ -507,11 +519,14 @@ func TestPullRequestArtifactResponseValidation(t *testing.T) {
 	}{
 		{"null list", "list", "null", 200},
 		{"missing ID", "list", `[{"number":1,"name":"report","body":""}]`, 200},
-		{"invalid ID", "list", `[{"id":{},"number":1,"name":"report","body":""}]`, 200},
-		{"missing number", "upsert", `{"id":"a","name":"report","body":""}`, 200},
-		{"mismatched name", "upsert", `{"id":"a","number":1,"name":"other","body":""}`, 200},
-		{"mismatched get number", "get", `{"id":"a","number":1,"name":"report","body":""}`, 200},
-		{"mismatched update number", "update", `{"id":"a","number":1,"name":"report","body":""}`, 200},
+		{"invalid ID", "list", `[{"id":"a","number":1,"name":"report","body":""}]`, 200},
+		{"missing number", "upsert", `{"id":1,"name":"report","body":""}`, 200},
+		{"mismatched name", "upsert", `{"id":1,"number":1,"name":"other","body":""}`, 200},
+		{"bare get artifact", "get", `{"id":1,"number":3,"name":"report","body":""}`, 200},
+		{"mismatched get number", "get", `{"artifact":{"id":1,"number":1,"name":"report","body":""},"versions":[],"has_next_page":false}`, 200},
+		{"missing get versions", "get", `{"artifact":{"id":1,"number":3,"name":"report","body":""},"has_next_page":false}`, 200},
+		{"missing version number", "get", `{"artifact":{"id":1,"number":3,"name":"report","body":""},"versions":[{"name":"report","body":""}],"has_next_page":false}`, 200},
+		{"mismatched update number", "update", `{"id":1,"number":1,"name":"report","body":""}`, 200},
 		{"unexpected success", "upsert", `{}`, 202},
 		{"unexpected delete", "delete", `{}`, 200},
 	} {
@@ -535,10 +550,8 @@ func TestPullRequestArtifactResponseValidation(t *testing.T) {
 				args["artifact_number"] = 3
 			}
 			switch tc.method {
-			case "upsert":
-				args["body"] = ""
-			case "update":
-				args["body"], args["commit_oid"] = "x", ""
+			case "upsert", "update":
+				args["body"] = "x"
 			}
 			result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
 			require.True(t, result.IsError)
@@ -559,7 +572,7 @@ func TestPullRequestArtifactSanitization(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":42,"private":false}`))
 			return
 		}
-		_, _ = w.Write([]byte(`[{"id":123,"number":1,"name":"<b>report</b>","body":"<p>sa\u200bfe</p>","commit_oid":"abc123","creator":{"login":"<b>octocat</b>","id":7},"created_at":"2026-11-13T00:00:00Z","updated_at":"2026-11-13T00:00:00Z"}]`))
+		_, _ = w.Write([]byte(`[{"id":123,"number":1,"name":"<b>report</b>","body":"<p>sa\u200bfe</p>","commit_oid":"abc123","creator":{"login":"<b>octocat</b>","id":7},"updated_by_actor":{"login":"<i>hubot</i>","id":8},"created_at":"2026-11-13T00:00:00Z","updated_at":"2026-11-13T00:00:00Z"}]`))
 	})
 	deps := BaseDeps{Client: client, featureChecker: featureCheckerFor(FeatureFlagIFCLabels)}
 	session := pullRequestArtifactTestSession(t, deps, inventory.ProtocolVersionMultiRoundTrip)
@@ -577,6 +590,8 @@ func TestPullRequestArtifactSanitization(t *testing.T) {
 	require.NotNil(t, artifact.Creator)
 	assert.Equal(t, "octocat", artifact.Creator.Login)
 	assert.Equal(t, int64(7), artifact.Creator.ID)
+	require.NotNil(t, artifact.UpdatedByActor)
+	assert.Equal(t, "hubot", artifact.UpdatedByActor.Login)
 	assert.Equal(t, "abc123", *artifact.CommitOID)
 	assert.Equal(t, "2026-11-13T00:00:00Z", *artifact.CreatedAt)
 	assert.Equal(t, "2026-11-13T00:00:00Z", *artifact.UpdatedAt)
@@ -605,8 +620,11 @@ func TestPullRequestArtifactIFCLabels(t *testing.T) {
 							return
 						}
 						artifact := `{"id":1,"number":1,"name":"report","body":"artifact content"}`
-						if method == "list" {
+						switch method {
+						case "list":
 							artifact = "[" + artifact + "]"
+						case "get":
+							artifact = `{"artifact":` + artifact + `,"versions":[],"has_next_page":false}`
 						}
 						_, _ = w.Write([]byte(artifact))
 					})
@@ -622,7 +640,7 @@ func TestPullRequestArtifactIFCLabels(t *testing.T) {
 					case "get":
 						args["artifact_number"] = 1
 					case "update":
-						args["artifact_number"], args["body"], args["commit_oid"] = 1, "artifact content", ""
+						args["artifact_number"], args["body"] = 1, "artifact content"
 					}
 					result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 						Name: pullRequestArtifactTestTool(method).Tool.Name, Arguments: args,

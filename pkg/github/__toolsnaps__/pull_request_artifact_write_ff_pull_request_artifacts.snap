@@ -5,7 +5,7 @@
     "readOnlyHint": false,
     "title": "Write pull request artifacts"
   },
-  "description": "Upsert a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Upsert requires body and optionally accepts type and commit_oid; omitted type defaults to generic, so specify embedded_html when upserting HTML artifacts. Update requires body and commit_oid; an empty commit_oid clears the association. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "Upsert a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Upsert requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when upserting HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -27,11 +27,11 @@
         "type": "integer"
       },
       "body": {
-        "description": "Required for upsert and update: artifact content",
+        "description": "Nonempty artifact content; required for upsert, optional for update",
         "type": "string"
       },
       "commit_oid": {
-        "description": "Optional for upsert; required for update, with an empty string clearing the association",
+        "description": "Full commit OID to associate with the written version; optional for upsert and update. Update keeps the previous association when omitted",
         "type": "string"
       },
       "method": {
@@ -110,6 +110,7 @@
           },
           "creator": {
             "additionalProperties": false,
+            "description": "User or integration that created the artifact",
             "properties": {
               "id": {
                 "type": "integer"
@@ -128,11 +129,8 @@
             ]
           },
           "id": {
-            "description": "Opaque global artifact ID; use number to address an artifact",
-            "type": [
-              "string",
-              "integer"
-            ]
+            "description": "Global artifact ID; use number to address an artifact",
+            "type": "integer"
           },
           "name": {
             "description": "Sanitized display name",
@@ -155,6 +153,26 @@
               "null",
               "string"
             ]
+          },
+          "updated_by_actor": {
+            "additionalProperties": false,
+            "description": "User or integration that wrote the returned version",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "login": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "login",
+              "id"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
           }
         },
         "required": [
@@ -166,6 +184,7 @@
           "body",
           "commit_oid",
           "creator",
+          "updated_by_actor",
           "created_at",
           "updated_at"
         ],

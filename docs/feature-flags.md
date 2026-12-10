@@ -170,12 +170,15 @@ reads and writes). Returned names are sanitized for display; pass `name_key`
 verbatim to upsert an artifact discovered through a read. Keys use unpadded
 URL-safe Base64 encoding and are not authorization tokens.
 
-Upsert requires `body` and optionally accepts `type` and `commit_oid`. Type
-defaults to `generic` on creation and update; use `embedded_html` on every
-upsert of an HTML artifact, whose type cannot be changed. Upsert accepts both
-creation (201) and replacement (200) responses. Update requires `body` and
-`commit_oid`: supply a full OID or an empty string to clear the association.
-Bodies are sent unchanged and the API validates their content and constraints.
+Upsert sends the name as the final path segment and requires a nonempty
+`body`; it optionally accepts `type` and a full `commit_oid`. Type defaults to
+`generic` on creation and update; use `embedded_html` on every upsert of an
+HTML artifact, whose type cannot be changed. Upsert accepts both creation (201)
+and replacement (200) responses. Update requires a nonempty `body`, a full
+`commit_oid`, or both; omitting `commit_oid` keeps the previous version's
+association, and associations cannot be cleared. Each update adds a version.
+Bodies are sent unchanged and the API validates their content, names, commit
+OIDs, and other constraints.
 Delete accepts neither body nor commit association.
 Before deletion, the client must obtain explicit user confirmation of the exact
 repository, PR number, and artifact number through form elicitation. Confirmation
@@ -200,15 +203,22 @@ is limited to 100).
 Request `next_page` when present; its value comes from the API's REST Link
 header, not the number of returned artifacts.
 
-Get, upsert, and update return an `artifact` object. List returns a `list`
-object containing `artifacts`, `page`, `perPage`, and optional `next_page`. Delete returns a
-`deleted` object containing `pull_number`, `artifact_number`,
-and a confirmation message.
-Artifact IDs are opaque JSON strings or integers and are never mutation
-identifiers. Results preserve nullable commit, creator, and timestamp
-metadata; list metadata describes the returned artifact version. Names and
-creator logins receive plain-text sanitization, and bodies use the existing
-content sanitizer, preserving HTML source while filtering invisible characters.
+Get returns one page of the artifact's retained versions, newest first, using
+the same `page` and `perPage` defaults and limits; it does not accept
+`commit_oid`. Request `next_page` when present; it is derived from the API's
+`has_next_page` flag.
+
+Upsert and update return an `artifact` object. Get returns a `get` object
+containing `artifact`, `versions`, `page`, `perPage`, and optional
+`next_page`. List returns a `list` object containing `artifacts`, `page`,
+`perPage`, and optional `next_page`. Delete returns a `deleted` object
+containing `pull_number`, `artifact_number`, and a confirmation message.
+Artifact IDs are global integers and are never mutation identifiers. Results
+preserve nullable commit, `updated_by_actor`, and timestamp metadata; list
+metadata and `updated_by_actor` describe the returned artifact version, and
+each version includes its own `actor`. Names and actor logins receive
+plain-text sanitization, and bodies use the existing content sanitizer,
+preserving HTML source while filtering invisible characters.
 
 Tools, resources, and prompts use `inventory.NewFeatureRule` when feature flags
 change whether they are available. Each rule declares the flags it references
@@ -612,16 +622,16 @@ as output formatting) won't appear here.
   - `commit_oid`: List commit selection: omitted or current for the PR head, all for the newest version regardless of commit, or an explicit commit OID (string, optional)
   - `method`:  (string, required)
   - `owner`: Repository owner (string, required)
-  - `page`: Page number, starting at 1 (default 1) (integer, optional)
-  - `perPage`: Results per page, from 1 to 100 (default 30) (integer, optional)
+  - `page`: Page number, starting at 1 (default 1); pages artifacts for list and retained versions for get (integer, optional)
+  - `perPage`: Results per page, from 1 to 100 (default 30); pages artifacts for list and retained versions for get (integer, optional)
   - `pull_number`: Positive pull request number (integer, required)
   - `repo`: Repository name (string, required)
 
 - **pull_request_artifact_write** - Write pull request artifacts
   - **OAuth Challenge Scopes**: `repo`
   - `artifact_number`: Positive PR-scoped artifact number; required for update and delete (integer, optional)
-  - `body`: Required for upsert and update: artifact content (string, optional)
-  - `commit_oid`: Optional for upsert; required for update, with an empty string clearing the association (string, optional)
+  - `body`: Nonempty artifact content; required for upsert, optional for update (string, optional)
+  - `commit_oid`: Full commit OID to associate with the written version; optional for upsert and update. Update keeps the previous association when omitted (string, optional)
   - `method`:  (string, required)
   - `name`: Exact artifact name for upsert; mutually exclusive with name_key. Do not copy sanitized display names from read results (string, optional)
   - `name_key`: Lossless name key returned by artifact reads or writes for upsert; mutually exclusive with name (string, optional)

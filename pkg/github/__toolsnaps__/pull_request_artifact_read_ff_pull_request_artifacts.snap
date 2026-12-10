@@ -5,7 +5,7 @@
     "readOnlyHint": true,
     "title": "Read pull request artifacts"
   },
-  "description": "List GitHub pull request artifact versions or get the current version by PR-scoped artifact_number, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for upsert. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. List returns one page; request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+  "description": "List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for upsert. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -44,12 +44,12 @@
         "x-mcp-header": "owner"
       },
       "page": {
-        "description": "Page number, starting at 1 (default 1)",
+        "description": "Page number, starting at 1 (default 1); pages artifacts for list and retained versions for get",
         "minimum": 1,
         "type": "integer"
       },
       "perPage": {
-        "description": "Results per page, from 1 to 100 (default 30)",
+        "description": "Results per page, from 1 to 100 (default 30); pages artifacts for list and retained versions for get",
         "maximum": 100,
         "minimum": 1,
         "type": "integer"
@@ -78,84 +78,189 @@
   "outputSchema": {
     "additionalProperties": false,
     "properties": {
-      "artifact": {
+      "get": {
         "additionalProperties": false,
         "properties": {
-          "body": {
-            "type": "string"
-          },
-          "commit_oid": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "created_at": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "creator": {
+          "artifact": {
             "additionalProperties": false,
             "properties": {
+              "body": {
+                "type": "string"
+              },
+              "commit_oid": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "created_at": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "creator": {
+                "additionalProperties": false,
+                "description": "User or integration that created the artifact",
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "login": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "login",
+                  "id"
+                ],
+                "type": [
+                  "null",
+                  "object"
+                ]
+              },
               "id": {
+                "description": "Global artifact ID; use number to address an artifact",
                 "type": "integer"
               },
-              "login": {
+              "name": {
+                "description": "Sanitized display name",
                 "type": "string"
+              },
+              "name_key": {
+                "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
+                "type": "string"
+              },
+              "number": {
+                "description": "Artifact number within the pull request",
+                "type": "integer"
+              },
+              "type": {
+                "description": "Artifact type, such as generic or embedded_html",
+                "type": "string"
+              },
+              "updated_at": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "updated_by_actor": {
+                "additionalProperties": false,
+                "description": "User or integration that wrote the returned version",
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "login": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "login",
+                  "id"
+                ],
+                "type": [
+                  "null",
+                  "object"
+                ]
               }
             },
             "required": [
-              "login",
-              "id"
+              "id",
+              "number",
+              "name",
+              "name_key",
+              "type",
+              "body",
+              "commit_oid",
+              "creator",
+              "updated_by_actor",
+              "created_at",
+              "updated_at"
             ],
-            "type": [
-              "null",
-              "object"
-            ]
+            "type": "object"
           },
-          "id": {
-            "description": "Opaque global artifact ID; use number to address an artifact",
-            "type": [
-              "string",
-              "integer"
-            ]
-          },
-          "name": {
-            "description": "Sanitized display name",
-            "type": "string"
-          },
-          "name_key": {
-            "description": "Lossless base64url-encoded artifact name; pass verbatim as name_key for upsert",
-            "type": "string"
-          },
-          "number": {
-            "description": "Artifact number within the pull request",
+          "next_page": {
+            "description": "Next page of versions; absent when there is no next page",
             "type": "integer"
           },
-          "type": {
-            "description": "Artifact type, such as generic or embedded_html",
-            "type": "string"
+          "page": {
+            "type": "integer"
           },
-          "updated_at": {
+          "perPage": {
+            "type": "integer"
+          },
+          "versions": {
+            "description": "Retained versions, newest first",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "actor": {
+                  "additionalProperties": false,
+                  "description": "User or integration that wrote this version",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "login": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "login",
+                    "id"
+                  ],
+                  "type": [
+                    "null",
+                    "object"
+                  ]
+                },
+                "body": {
+                  "type": "string"
+                },
+                "commit_oid": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "created_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "name": {
+                  "description": "Sanitized display name at this version",
+                  "type": "string"
+                },
+                "version": {
+                  "description": "Sequential version number",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "version",
+                "name",
+                "body",
+                "commit_oid",
+                "actor",
+                "created_at"
+              ],
+              "type": "object"
+            },
             "type": [
               "null",
-              "string"
+              "array"
             ]
           }
         },
         "required": [
-          "id",
-          "number",
-          "name",
-          "name_key",
-          "type",
-          "body",
-          "commit_oid",
-          "creator",
-          "created_at",
-          "updated_at"
+          "artifact",
+          "versions",
+          "page",
+          "perPage"
         ],
         "type": [
           "null",
@@ -186,6 +291,7 @@
                 },
                 "creator": {
                   "additionalProperties": false,
+                  "description": "User or integration that created the artifact",
                   "properties": {
                     "id": {
                       "type": "integer"
@@ -204,11 +310,8 @@
                   ]
                 },
                 "id": {
-                  "description": "Opaque global artifact ID; use number to address an artifact",
-                  "type": [
-                    "string",
-                    "integer"
-                  ]
+                  "description": "Global artifact ID; use number to address an artifact",
+                  "type": "integer"
                 },
                 "name": {
                   "description": "Sanitized display name",
@@ -231,6 +334,26 @@
                     "null",
                     "string"
                   ]
+                },
+                "updated_by_actor": {
+                  "additionalProperties": false,
+                  "description": "User or integration that wrote the returned version",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "login": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "login",
+                    "id"
+                  ],
+                  "type": [
+                    "null",
+                    "object"
+                  ]
                 }
               },
               "required": [
@@ -242,6 +365,7 @@
                 "body",
                 "commit_oid",
                 "creator",
+                "updated_by_actor",
                 "created_at",
                 "updated_at"
               ],
