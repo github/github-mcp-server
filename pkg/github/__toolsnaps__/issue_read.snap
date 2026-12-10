@@ -684,7 +684,9 @@
           "number",
           "title",
           "state",
+          "labels",
           "assignees",
+          "comments",
           "status"
         ],
         "type": [
@@ -958,6 +960,7 @@
             }
           },
           "required": [
+            "labels",
             "assignees"
           ],
           "type": [

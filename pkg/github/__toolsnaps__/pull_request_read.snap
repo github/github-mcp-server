@@ -363,6 +363,9 @@
           "draft",
           "merged",
           "html_url",
+          "labels",
+          "assignees",
+          "requested_reviewers",
           "auto_merge"
         ],
         "type": "object"
