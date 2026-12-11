@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/github"
@@ -259,12 +261,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return ghServer
 	}, &mcp.StreamableHTTPOptions{
 		Stateless: true,
+		// Behind a reverse proxy (e.g. Knative queue-proxy) requests arrive on loopback
+		// with the public Host header, which the SDK's DNS rebinding check rejects.
+		// Knative forwards over loopback while preserving the configured public Host.
+		DisableLocalhostProtection: matchesConfiguredPublicHost(h.config.BaseURL, r.Host),
 		// Required, not just belt-and-braces: the effective limit exceeds the
 		// SDK's own default, which would otherwise cap it.
 		MaxRequestBodyBytes: h.maxRequestBodyBytes(),
 	})
 
 	mcpHandler.ServeHTTP(w, r)
+}
+
+func matchesConfiguredPublicHost(baseURL, requestHost string) bool {
+	publicURL, err := url.Parse(baseURL)
+	return err == nil && (publicURL.Scheme == "http" || publicURL.Scheme == "https") &&
+		publicURL.User == nil && publicURL.Hostname() != "" &&
+		strings.EqualFold(publicURL.Host, requestHost)
 }
 
 func rejectSubscriptionsListen(next mcp.MethodHandler) mcp.MethodHandler {

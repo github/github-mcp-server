@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1019,6 +1020,80 @@ func TestStaticInventoryAppliesHostCapabilities(t *testing.T) {
 				}
 			}
 			require.True(t, found, "search_issues should be in the static inventory")
+		})
+	}
+}
+
+func TestLoopbackRequestsWithPublicHost(t *testing.T) {
+	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`
+	const publicHost = "mcp.example.com:8443"
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		baseURL    string
+		wantStatus int
+	}{
+		{
+			name:       "configured host matches case insensitively",
+			baseURL:    "https://MCP.EXAMPLE.COM:8443/mcp",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "different hostname",
+			baseURL:    "https://other.example.com:8443",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "different port",
+			baseURL:    "https://mcp.example.com:9443",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "no configured public URL",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "unsupported URL scheme",
+			baseURL:    "ftp://" + publicHost,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "URL contains user info",
+			baseURL:    "https://user@" + publicHost,
+			wantStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewHTTPMcpHandler(
+				context.Background(),
+				&ServerConfig{Version: "test", BaseURL: tt.baseURL},
+				nil,
+				translations.NullTranslationHelper,
+				slog.Default(),
+				apiHost,
+				WithInventoryFactory(func(_ *http.Request) (*inventory.Inventory, error) {
+					return inventory.NewBuilder().Build()
+				}),
+				WithGitHubMCPServerFactory(func(_ *http.Request, _ github.ToolDependencies, _ *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+					return mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil), nil
+				}),
+			)
+
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Host = publicHost
+			req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+			req.Header.Set(headers.AcceptHeader, headers.ContentTypeJSON+", "+headers.ContentTypeEventStream)
+			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}))
+
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			assert.Equal(t, tt.wantStatus, rr.Code, "response body: %s", rr.Body.String())
 		})
 	}
 }
