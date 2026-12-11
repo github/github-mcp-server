@@ -196,6 +196,16 @@ type OrganizationTeams struct {
 	Teams []TeamInfo `json:"teams"`
 }
 
+type teamListingPageInfo struct {
+	HasNextPage bool
+	EndCursor   githubv4.String
+}
+
+type teamListingConnection struct {
+	Nodes    []TeamInfo
+	PageInfo teamListingPageInfo
+}
+
 func GetTeams(t translations.TranslationHelperFunc) inventory.ServerTool {
 	inputSchema := contextToolInputSchema[GetTeamsInput](map[string]string{
 		"user": t("TOOL_GET_TEAMS_USER_DESCRIPTION", "Username to get teams for. If not provided, uses the authenticated user."),
@@ -241,45 +251,53 @@ func GetTeams(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub GQL client", err), nil, nil
 			}
 
-			var q struct {
-				User struct {
-					Organizations struct {
-						Nodes []struct {
-							Login githubv4.String
-							Teams struct {
-								Nodes []struct {
-									Name        githubv4.String
-									Slug        githubv4.String
-									Description githubv4.String
-								}
-							} `graphql:"teams(first: 100, userLogins: [$login])"`
-						}
-					} `graphql:"organizations(first: 100)"`
-				} `graphql:"user(login: $login)"`
-			}
 			vars := map[string]any{
 				"login": githubv4.String(username),
-			}
-			if err := gqlClient.Query(ctx, &q, vars); err != nil {
-				return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to find teams", err), nil, nil
+				"after": (*githubv4.String)(nil),
 			}
 
 			var organizations []OrganizationTeams
-			for _, org := range q.User.Organizations.Nodes {
-				orgTeams := OrganizationTeams{
-					Org:   string(org.Login),
-					Teams: make([]TeamInfo, 0, len(org.Teams.Nodes)),
+			for {
+				var q struct {
+					User struct {
+						Organizations struct {
+							Nodes []struct {
+								Login githubv4.String
+								Teams teamListingConnection `graphql:"teams(first: 100, userLogins: [$login])"`
+							}
+							PageInfo teamListingPageInfo
+						} `graphql:"organizations(first: 100, after: $after)"`
+					} `graphql:"user(login: $login)"`
 				}
-
-				for _, team := range org.Teams.Nodes {
-					orgTeams.Teams = append(orgTeams.Teams, TeamInfo{
-						Name:        string(team.Name),
-						Slug:        string(team.Slug),
-						Description: string(team.Description),
-					})
+				if err := gqlClient.Query(ctx, &q, vars); err != nil {
+					return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to find teams", err), nil, nil
 				}
-
-				organizations = append(organizations, orgTeams)
+				page := q.User.Organizations
+				for _, org := range page.Nodes {
+					teams := append([]TeamInfo{}, org.Teams.Nodes...)
+					pageInfo := org.Teams.PageInfo
+					for pageInfo.HasNextPage {
+						var next struct {
+							Organization struct {
+								Teams teamListingConnection `graphql:"teams(first: 100, after: $after, userLogins: [$login])"`
+							} `graphql:"organization(login: $org)"`
+						}
+						if err := gqlClient.Query(ctx, &next, map[string]any{
+							"org":   org.Login,
+							"login": vars["login"],
+							"after": githubv4.NewString(pageInfo.EndCursor),
+						}); err != nil {
+							return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to find teams", err), nil, nil
+						}
+						teams = append(teams, next.Organization.Teams.Nodes...)
+						pageInfo = next.Organization.Teams.PageInfo
+					}
+					organizations = append(organizations, OrganizationTeams{Org: string(org.Login), Teams: teams})
+				}
+				if !page.PageInfo.HasNextPage {
+					break
+				}
+				vars["after"] = githubv4.NewString(page.PageInfo.EndCursor)
 			}
 
 			result := MarshalledTextResult(organizations)
