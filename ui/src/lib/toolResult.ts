@@ -1,5 +1,28 @@
 import type { CallToolResult } from "@modelcontextprotocol/client";
 
+export interface IssueWriteResult {
+  id?: string;
+  ID?: string;
+  number?: number;
+  title?: string;
+  body?: string;
+  url?: string;
+  html_url?: string;
+  URL?: string;
+  status_warning?: {
+    requested: string;
+    applied: string;
+    message: string;
+  };
+}
+
+export function completedIssueWriteResult(result: CallToolResult | null): IssueWriteResult | null {
+  const payload = completedToolResult<IssueWriteResult & { issue?: IssueWriteResult; status?: string }>(result);
+  if (!payload || payload.status === "awaiting_user_submission") return null;
+  const issue = payload.issue ?? payload;
+  return issue.url || issue.html_url || issue.URL ? issue : null;
+}
+
 /**
  * Returns the parsed JSON payload of a *completed* tool result, or `null` when
  * the result is absent, an error, or the deferral sentinel (structured

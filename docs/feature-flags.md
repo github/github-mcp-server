@@ -285,6 +285,7 @@ as output formatting) won't appear here.
   - `parent_owner`: Repository owner of the parent issue. Must be provided with parent_repo. Omit both to use owner and repo. Only used when parent_issue_number is provided. (string, optional)
   - `parent_repo`: Repository name of the parent issue. Must be provided with parent_owner. Omit both to use owner and repo. Only used when parent_issue_number is provided. (string, optional)
   - `repo`: Repository name (string, required)
+  - `status`: Initial planning status (create only). Only open statuses are supported. Backlog is backlog; Todo is planned; In progress and In review are started. Omit to use the default status, Backlog. (string, optional)
   - `title`: Issue title (string, required)
 
 - **hide_issue_comment** - Hide Issue Comment
@@ -429,6 +430,16 @@ as output formatting) won't appear here.
   - **OAuth Challenge Scopes**: `repo`
   - `owner`: Repository owner (username or organization) (string, required)
   - `pullNumber`: The pull request number (number, required)
+  - `repo`: Repository name (string, required)
+
+- **enable_pull_request_auto_merge** - Enable Pull Request Auto-Merge
+  - **OAuth Challenge Scopes**: `repo`
+  - `commit_message`: Extra detail for merge commit (string, optional)
+  - `commit_title`: Title for merge commit (string, optional)
+  - `expected_head_sha`: The expected SHA of the pull request's HEAD ref (string, optional)
+  - `merge_method`: Merge method. Defaults to merge when omitted. (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `pull_number`: Pull request number (number, required)
   - `repo`: Repository name (string, required)
 
 - **hide_pull_request_review** - Hide Pull Request Review
@@ -612,6 +623,13 @@ as output formatting) won't appear here.
 
 ### `agent_automations`
 
+- **add_automation_to_group** - Add Automation to group
+  - **OAuth Challenge Scopes**: `repo`
+  - `automation_id`: The automation identifier. (string, required)
+  - `group_id`: Exact existing Automation group identifier. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **create_automation** - Create a repository automation
   - **OAuth Challenge Scopes**: `repo`
   - `continuous_history`: Whether the automation keeps a continuous conversation history. (boolean, optional)
@@ -627,6 +645,13 @@ as output formatting) won't appear here.
   - `triggers`: Trigger configuration for the automation. (object, optional)
   - `type`: The automation type. (string, optional)
 
+- **create_automation_group** - Create Automation group
+  - **OAuth Challenge Scopes**: `repo`
+  - `description`: Optional group description. (string, optional)
+  - `name`: Explicitly approved group name. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **delete_automation** - Delete a repository automation
   - **OAuth Challenge Scopes**: `repo`
   - `automation_id`: The automation identifier. (string, required)
@@ -639,6 +664,12 @@ as output formatting) won't appear here.
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
+- **get_automation_group** - Get Automation group
+  - **OAuth Challenge Scopes**: `repo`
+  - `group_id`: Exact Automation group identifier. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **get_automation_revision** - Get an automation revision
   - **OAuth Challenge Scopes**: `repo`
   - `automation_id`: The automation identifier. (string, required)
@@ -647,6 +678,14 @@ as output formatting) won't appear here.
   - `revision_id`: The revision identifier. (string, required)
 
 - **get_automations_configuration_for_repository** - Get repository automation configuration
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
+- **get_copilot_task_status** - Get Copilot task status
+  - `task_id`: Exact hyphenated task UUID from an existing task URL or task response id, not an automation_id. (string, required)
+
+- **list_automation_groups** - List Automation groups
   - **OAuth Challenge Scopes**: `repo`
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
@@ -674,6 +713,13 @@ as output formatting) won't appear here.
 
 - **list_available_automation_triggers** - List available automation triggers
   - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
+- **remove_automation_from_group** - Remove Automation from group
+  - **OAuth Challenge Scopes**: `repo`
+  - `automation_id`: The automation identifier. (string, required)
+  - `group_id`: Exact existing Automation group identifier. (string, required)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
