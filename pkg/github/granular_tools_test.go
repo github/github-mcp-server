@@ -1182,19 +1182,21 @@ func TestUpdateIssueStatus(t *testing.T) {
 	cases := []struct {
 		status        string
 		category      string
+		statusID      int
 		duplicateCode int
 		updateCode    int
 		wantError     string
 	}{
-		{"Backlog", "backlog", 0, http.StatusOK, ""},
-		{"Todo", "planned", 0, http.StatusOK, ""},
-		{"In progress", "started", 0, http.StatusOK, ""},
-		{"In review", "started", 0, http.StatusOK, ""},
-		{"Done", "completed", 0, http.StatusOK, ""},
-		{"Not planned", "not_planned", 0, http.StatusOK, ""},
-		{"Duplicate", "duplicate", http.StatusOK, http.StatusOK, ""},
-		{"Duplicate", "duplicate", http.StatusNotFound, 0, "failed to get duplicate issue"},
-		{"Todo", "planned", 0, http.StatusForbidden, "failed to update issue"},
+		{"Draft", "backlog", 0, 0, http.StatusOK, ""},
+		{"Backlog", "backlog", 4, 0, http.StatusOK, ""},
+		{"Todo", "planned", 4, 0, http.StatusOK, ""},
+		{"In progress", "started", 4, 0, http.StatusOK, ""},
+		{"In review", "started", 4, 0, http.StatusOK, ""},
+		{"Done", "completed", 4, 0, http.StatusOK, ""},
+		{"Not planned", "not_planned", 4, 0, http.StatusOK, ""},
+		{"Duplicate", "duplicate", 4, http.StatusOK, http.StatusOK, ""},
+		{"Duplicate", "duplicate", 4, http.StatusNotFound, 0, "failed to get duplicate issue"},
+		{"Todo", "planned", 4, 0, http.StatusForbidden, "failed to update issue"},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/%d/%d", tc.status, tc.duplicateCode, tc.updateCode), func(t *testing.T) {
@@ -1219,7 +1221,7 @@ func TestUpdateIssueStatus(t *testing.T) {
 				}
 				assert.Equal(t, expected, body, "only the status and resolved duplicate ID should be sent")
 				w.WriteHeader(tc.updateCode)
-				_, _ = fmt.Fprintf(w, `{"id":123,"html_url":"https://github.com/owner/repo/issues/42","status":{"id":4,"name":%q,"category":%q},"message":"Forbidden"}`, tc.status, tc.category)
+				_, _ = fmt.Fprintf(w, `{"id":123,"html_url":"https://github.com/owner/repo/issues/42","status":{"id":%d,"name":%q,"category":%q},"message":"Forbidden"}`, tc.statusID, tc.status, tc.category)
 			})}}
 			session, _ := issueStatusSession(t, BaseDeps{Client: mustNewGHClient(t, rest)}, inventory.ProtocolVersionMultiRoundTrip)
 			args := map[string]any{"owner": "owner", "repo": "repo", "issue_number": "42", "status": strings.ToLower(tc.status)}
@@ -1233,7 +1235,7 @@ func TestUpdateIssueStatus(t *testing.T) {
 				assert.Contains(t, getTextResult(t, result).Text, tc.wantError)
 			} else {
 				require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
-				assert.JSONEq(t, fmt.Sprintf(`{"id":"123","url":"https://github.com/owner/repo/issues/42","status":{"id":4,"name":%q,"category":%q}}`, tc.status, tc.category), getTextResult(t, result).Text)
+				assert.JSONEq(t, fmt.Sprintf(`{"id":"123","url":"https://github.com/owner/repo/issues/42","status":{"id":%d,"name":%q,"category":%q}}`, tc.statusID, tc.status, tc.category), getTextResult(t, result).Text)
 				assert.JSONEq(t, mustMarshalJSON(t, result.StructuredContent), getTextResult(t, result).Text)
 			}
 			if tc.status == "Duplicate" {

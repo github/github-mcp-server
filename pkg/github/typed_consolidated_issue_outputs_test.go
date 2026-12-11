@@ -227,12 +227,21 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 			{false, false}, {false, true}, {true, false}, {true, true},
 		} {
 			granular, parent := tc.granular, tc.parent
-			for _, applied := range []string{"In review", "Backlog", ""} {
-				t.Run(fmt.Sprintf("%s/granular=%t/parent=%t/applied=%s", protocol, granular, parent, applied), func(t *testing.T) {
+			for _, statusCase := range []struct {
+				requested, applied, category string
+				statusID                     int
+			}{
+				{"In review", "In review", "started", 8},
+				{"In review", "Backlog", "backlog", 2},
+				{"In review", "", "", 0},
+				{"Draft", "Draft", "backlog", 0},
+			} {
+				requested, applied := statusCase.requested, statusCase.applied
+				t.Run(fmt.Sprintf("%s/granular=%t/parent=%t/requested=%s/applied=%s", protocol, granular, parent, requested, applied), func(t *testing.T) {
 					var status any
 					var gqlStatus any
 					if applied != "" {
-						status = map[string]any{"id": 5, "name": applied, "category": "started"}
+						status = map[string]any{"id": statusCase.statusID, "name": applied, "category": statusCase.category}
 						gqlStatus = map[string]any{"name": applied}
 					}
 					calls := 0
@@ -242,7 +251,7 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 						assert.Equal(t, "/repos/owner/repo/issues", r.URL.Path)
 						var body map[string]any
 						require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-						assert.Equal(t, "In review", body["status"])
+						assert.Equal(t, requested, body["status"])
 						assert.Equal(t, "Subject", body["title"])
 						assert.Equal(t, "Body", body["body"])
 						w.Header().Set("Content-Type", "application/json")
@@ -253,13 +262,16 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 					})}}
 					gql := defaultGQLClient
 					if parent {
-						parentID, statusID := githubv4.ID("I_parent"), githubv4.ID("IS_review")
+						parentID, statusID := githubv4.ID("I_parent"), githubv4.ID("IS_requested")
 						gql = githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
 							createIssueParentMatcher(3, "owner", "repo", "R_repo", "I_parent"),
 							githubv4mock.NewQueryMatcher(
 								"query($owner:String!$repo:String!){repository(owner: $owner, name: $repo){planningStatuses(first: 10){nodes{id,name}}}}",
 								map[string]any{"owner": "owner", "repo": "repo"},
-								githubv4mock.DataResponse(map[string]any{"repository": map[string]any{"planningStatuses": map[string]any{"nodes": []any{map[string]any{"id": "IS_review", "name": "In review"}}}}}),
+								githubv4mock.DataResponse(map[string]any{"repository": map[string]any{"planningStatuses": map[string]any{"nodes": []any{
+									map[string]any{"id": "IS_backlog", "name": "Backlog"},
+									map[string]any{"id": statusID, "name": requested},
+								}}}}),
 							),
 							githubv4mock.NewMutationMatcher(createIssueWithStatusMutation{}, CreateIssueInput{
 								RepositoryID: githubv4.ID("R_repo"), Title: githubv4.String("Subject"), Body: githubv4.NewString("Body"),
@@ -272,7 +284,7 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 					deps := BaseDeps{Client: mustNewGHClient(t, rest), GQLClient: gql}
 					var flags []inventory.FeatureFlag
 					name := "issue_write"
-					args := map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "body": "Body", "status": "in review"}
+					args := map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "body": "Body", "status": strings.ToLower(requested)}
 					if granular {
 						flags = append(flags, inventory.FeatureFlag(FeatureFlagIssuesGranular))
 						name = "create_issue"
@@ -299,12 +311,12 @@ func TestIssuePlanningStatusCreation(t *testing.T) {
 					}
 					assert.Equal(t, "123", output["id"])
 					assert.Equal(t, "https://github.com/owner/repo/issues/42", output["url"])
-					if applied == "In review" {
+					if applied == requested {
 						assert.NotContains(t, output, "status_warning")
 					} else {
 						warning, ok := output["status_warning"].(map[string]any)
 						require.True(t, ok)
-						assert.Equal(t, "In review", warning["requested"])
+						assert.Equal(t, requested, warning["requested"])
 						assert.Equal(t, applied, warning["applied"])
 						assert.Contains(t, warning["message"], "update_issue_status")
 						assert.Contains(t, warning["message"], "instead of creating it again")
