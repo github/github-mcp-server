@@ -21,9 +21,9 @@ import (
 )
 
 var (
-	issueStatusNames = []string{"Backlog", "Todo", "In progress", "In review", "Done", "Not planned", "Duplicate"}
+	issueStatusNames = []string{"Draft", "Backlog", "Todo", "In progress", "In review", "Done", "Not planned", "Duplicate"}
 	// Issues can only be created with an open status.
-	issueCreationStatusNames = issueStatusNames[:4:4]
+	issueCreationStatusNames = issueStatusNames[:5:5]
 	issueStatusCategories    = []string{"backlog", "planned", "started", "completed", "not_planned", "duplicate"}
 )
 
@@ -79,7 +79,7 @@ func issuePlanningStatusSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Types: []string{"object", "null"},
 		Description: "The issue's planning status, or null when it has none or it is not recognized. " +
-			"Backlog is backlog; Todo is planned; In progress and In review are started; " +
+			"Draft and Backlog are backlog; Todo is planned; In progress and In review are started; " +
 			"Done is completed; Not planned is not_planned; Duplicate is duplicate.",
 		Properties: map[string]*jsonschema.Schema{
 			"id":       {Type: "integer", Description: "The status ID."},
@@ -181,9 +181,10 @@ func UpdateIssueStatus(t translations.TranslationHelperFunc) inventory.ServerToo
 		ToolsetMetadataIssues,
 		mcp.Tool{
 			Name: "update_issue_status",
-			Description: t("TOOL_UPDATE_ISSUE_STATUS_DESCRIPTION", "Update an issue's planning status. "+
-				"Done, Not planned and Duplicate close the issue; the other statuses keep it open or reopen it. "+
-				"Duplicate requires duplicate_of, the canonical issue number in the same repository. A status cannot be removed."),
+			Description: t("TOOL_UPDATE_ISSUE_STATUS_DESCRIPTION", "Set an issue's planning status (not a GitHub Projects Status field). "+
+				"Read it with issue_read (method: get). "+
+				"Done, Not planned, and Duplicate close the issue; other statuses keep it open or reopen it. "+
+				"For Duplicate, set duplicate_of to the canonical issue number in the same repository. Status cannot be cleared."),
 			InputSchema: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
@@ -258,7 +259,7 @@ func issueCreationStatusProperty() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type: "string", Enum: enumValues(issueCreationStatusNames),
 		Description: "Initial planning status (create only). Only open statuses are supported. " +
-			"Backlog is backlog; Todo is planned; In progress and In review are started. " +
+			"Draft and Backlog are backlog; Todo is planned; In progress and In review are started. " +
 			"Omit to use the default status, Backlog.",
 	}
 }

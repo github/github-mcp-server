@@ -6,7 +6,7 @@
     "readOnlyHint": false,
     "title": "Update Issue Status"
   },
-  "description": "Update an issue's planning status. Done, Not planned and Duplicate close the issue; the other statuses keep it open or reopen it. Duplicate requires duplicate_of, the canonical issue number in the same repository. A status cannot be removed.",
+  "description": "Set an issue's planning status (not a GitHub Projects Status field). Read it with issue_read (method: get). Done, Not planned, and Duplicate close the issue; other statuses keep it open or reopen it. For Duplicate, set duplicate_of to the canonical issue number in the same repository. Status cannot be cleared.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -44,6 +44,7 @@
       "status": {
         "description": "The planning status to assign.",
         "enum": [
+          "Draft",
           "Backlog",
           "Todo",
           "In progress",
@@ -72,7 +73,7 @@
       },
       "status": {
         "additionalProperties": false,
-        "description": "The issue's planning status, or null when it has none or it is not recognized. Backlog is backlog; Todo is planned; In progress and In review are started; Done is completed; Not planned is not_planned; Duplicate is duplicate.",
+        "description": "The issue's planning status, or null when it has none or it is not recognized. Draft and Backlog are backlog; Todo is planned; In progress and In review are started; Done is completed; Not planned is not_planned; Duplicate is duplicate.",
         "properties": {
           "category": {
             "enum": [
@@ -91,6 +92,7 @@
           },
           "name": {
             "enum": [
+              "Draft",
               "Backlog",
               "Todo",
               "In progress",
