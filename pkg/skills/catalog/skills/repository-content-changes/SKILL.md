@@ -70,6 +70,8 @@ everything; both are covered under confirmation below.
 - `autoInit` and `private` on `create_repository` — `private` defaults to true. A
   repository created without `autoInit` has no default branch, and nothing can be
   branched from it until the first commit lands.
+- `topics` on `update_repository` — replaces every topic of the repository. Send the
+  complete list, not only the topics to add. Fields you leave out stay unchanged.
 
 ## Confirm before every write
 
@@ -89,6 +91,9 @@ The rules that hold everywhere:
 - **Creating a repository defaults to private**; publication requires `private: false`. Confirm the name,
   the owner, and the visibility before the call, because a repository created in the
   wrong place has already been announced by the time you notice.
+- **Changing visibility or archiving** with `update_repository` needs its own
+  agreement. A repository made public is visible at once, and an archived repository
+  rejects every write until someone unarchives it.
 - **Removing a repository is final.** Confirm the exact owner and name, spelled out by
   the person asking, and never as part of a larger batch of changes.
 

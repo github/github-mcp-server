@@ -61,7 +61,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"repository-content-changes": {
 		required: [][]string{{"get_file_contents"}, {"push_files", "create_or_update_file"}},
-		optional: []string{"list_branches", "create_branch", "delete_file", "create_repository", "fork_repository", "delete_repository"},
+		optional: []string{"list_branches", "create_branch", "delete_file", "create_repository", "fork_repository", "update_repository", "delete_repository"},
 	},
 	"repository-discovery": {
 		required: [][]string{{"search_repositories"}},

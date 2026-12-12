@@ -1617,6 +1617,20 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `query`: Repository search query. Examples: 'machine learning in:name stars:>1000 language:python', 'topic:react', 'user:facebook'. Supports advanced search syntax for precise filtering. (string, required)
   - `sort`: Sort repositories by field, defaults to best match (string, optional)
 
+- **update_repository** - Update repository
+  - **OAuth Challenge Scopes**: `repo`
+  - `archived`: Set true to archive the repository (it becomes read-only) or false to unarchive it (boolean, optional)
+  - `default_branch`: Name of an existing branch to make the default branch (string, optional)
+  - `description`: Short description of the repository. An empty string clears it. (string, optional)
+  - `has_issues`: Enable or disable issues (boolean, optional)
+  - `has_projects`: Enable or disable projects (boolean, optional)
+  - `has_wiki`: Enable or disable the wiki (boolean, optional)
+  - `homepage`: URL with more information about the repository. An empty string clears it. (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+  - `topics`: Topics for the repository. Replaces all existing topics. An empty list removes all topics. (string[], optional)
+  - `visibility`: Repository visibility (string, optional)
+
 </details>
 
 <details>
