@@ -1366,6 +1366,20 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `reviewers`: GitHub usernames or ORG/team-slug team reviewers to request reviews from (string[], optional)
   - `title`: PR title (string, required)
 
+- **create_pull_request_review_comment** - Create Pull Request Review Comment
+  - **OAuth Challenge Scopes**: `repo`
+  - `body`: The text of the review comment (string, required)
+  - `commit_id`: SHA of the commit to comment on. Defaults to the head commit of the pull request. (string, optional)
+  - `line`: The line of the blob in the pull request diff that the comment applies to. For multi-line comments, the last line of the range. Required when subject_type is line. (number, optional)
+  - `owner`: Repository owner (string, required)
+  - `path`: The relative path to the file to comment on (string, required)
+  - `pull_number`: Pull request number (number, required)
+  - `repo`: Repository name (string, required)
+  - `side`: The side of the diff to comment on. LEFT indicates the previous state, RIGHT indicates the new state (string, optional)
+  - `start_line`: For multi-line comments, the first line of the range that the comment applies to (number, optional)
+  - `start_side`: For multi-line comments, the starting side of the diff that the comment applies to. LEFT indicates the previous state, RIGHT indicates the new state (string, optional)
+  - `subject_type`: The level at which the comment is targeted. Defaults to line. Use file to comment on the whole file; line, side, start_line and start_side are then not allowed. (string, optional)
+
 - **list_pull_requests** - List pull requests
   - **OAuth Challenge Scopes**: `repo`
   - `base`: Filter by base branch (string, optional)

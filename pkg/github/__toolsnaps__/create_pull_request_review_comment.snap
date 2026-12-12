@@ -1,0 +1,95 @@
+{
+  "annotations": {
+    "idempotentHint": false,
+    "readOnlyHint": false,
+    "title": "Create Pull Request Review Comment"
+  },
+  "description": "Post a single inline review comment on a line, a range of lines, or a file of a pull request. The comment is published immediately, like \"Add single comment\" in the GitHub UI. It does not create or need a pending review. To group several comments into one review with a verdict, use a pending review instead.",
+  "inputSchema": {
+    "properties": {
+      "body": {
+        "description": "The text of the review comment",
+        "type": "string"
+      },
+      "commit_id": {
+        "description": "SHA of the commit to comment on. Defaults to the head commit of the pull request.",
+        "type": "string"
+      },
+      "line": {
+        "description": "The line of the blob in the pull request diff that the comment applies to. For multi-line comments, the last line of the range. Required when subject_type is line.",
+        "minimum": 1,
+        "type": "number"
+      },
+      "owner": {
+        "description": "Repository owner",
+        "type": "string"
+      },
+      "path": {
+        "description": "The relative path to the file to comment on",
+        "type": "string"
+      },
+      "pull_number": {
+        "description": "Pull request number",
+        "type": "number"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string"
+      },
+      "side": {
+        "description": "The side of the diff to comment on. LEFT indicates the previous state, RIGHT indicates the new state",
+        "enum": [
+          "LEFT",
+          "RIGHT"
+        ],
+        "type": "string"
+      },
+      "start_line": {
+        "description": "For multi-line comments, the first line of the range that the comment applies to",
+        "minimum": 1,
+        "type": "number"
+      },
+      "start_side": {
+        "description": "For multi-line comments, the starting side of the diff that the comment applies to. LEFT indicates the previous state, RIGHT indicates the new state",
+        "enum": [
+          "LEFT",
+          "RIGHT"
+        ],
+        "type": "string"
+      },
+      "subject_type": {
+        "description": "The level at which the comment is targeted. Defaults to line. Use file to comment on the whole file; line, side, start_line and start_side are then not allowed.",
+        "enum": [
+          "line",
+          "file"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "pull_number",
+      "body",
+      "path"
+    ],
+    "type": "object"
+  },
+  "name": "create_pull_request_review_comment",
+  "outputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "html_url": {
+        "description": "Browser URL.",
+        "type": "string"
+      },
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "type": "object"
+  }
+}
