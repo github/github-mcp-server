@@ -821,6 +821,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `base_ref`: Git reference (e.g., branch) that the agent will start its work from. If not specified, defaults to the repository's default branch (string, optional)
   - `custom_instructions`: Optional custom instructions to guide the agent beyond the issue body. Use this to provide additional context, constraints, or guidance that is not captured in the issue description (string, optional)
   - `issue_number`: Issue number (number, required)
+  - `model`: Copilot cloud agent model ID, for example gpt-6.2-astra (GPT-6.2 Astra), gpt-6.2-sol, or claude-sonnet-5.5. To see which models your plan and organization allow, open the issue on GitHub and select Assignees > Copilot. Omit this field for automatic model selection (string, optional)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
