@@ -115,7 +115,7 @@ type UserDetails struct {
 // GetMe creates a tool to get details of the authenticated user.
 func GetMe(t translations.TranslationHelperFunc) inventory.ServerTool {
 	inputSchema := contextToolInputSchema[GetMeInput](nil)
-	return NewToolWithSchemaOptions[GetMeInput, MinimalUser](
+	tool := NewToolWithSchemaOptions[GetMeInput, MinimalUser](
 		ToolsetMetadataContext,
 		mcp.Tool{
 			Name:        "get_me",
@@ -183,6 +183,10 @@ func GetMe(t translations.TranslationHelperFunc) inventory.ServerTool {
 			return result, minimalUser, nil
 		},
 	)
+	// get_me resolves the authenticated user, so it cannot serve
+	// server-to-server tokens (see CreateUserContextToolFilter).
+	tool.UserContextRequired = true
+	return tool
 }
 
 type TeamInfo struct {
@@ -200,7 +204,7 @@ func GetTeams(t translations.TranslationHelperFunc) inventory.ServerTool {
 	inputSchema := contextToolInputSchema[GetTeamsInput](map[string]string{
 		"user": t("TOOL_GET_TEAMS_USER_DESCRIPTION", "Username to get teams for. If not provided, uses the authenticated user."),
 	})
-	return NewToolWithSchemaOptions[GetTeamsInput, []OrganizationTeams](
+	tool := NewToolWithSchemaOptions[GetTeamsInput, []OrganizationTeams](
 		ToolsetMetadataContext,
 		mcp.Tool{
 			Name:        "get_teams",
@@ -294,6 +298,11 @@ func GetTeams(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		normalizeGetTeamsInput,
 	)
+	// get_teams falls back to the authenticated user when the caller passes
+	// no user, so it cannot serve server-to-server tokens
+	// (see CreateUserContextToolFilter).
+	tool.UserContextRequired = true
+	return tool
 }
 
 func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
