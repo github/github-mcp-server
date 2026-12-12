@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Change sub-issue"
   },
-  "description": "Add a sub-issue to a parent issue in a GitHub repository.",
+  "description": "Add, remove or reorder a sub-issue of a parent issue in a GitHub repository. Use method=add to link a sub-issue (and optionally replace its parent), method=remove to unlink it, or method=reprioritize with after_id/before_id to move it.",
   "inputSchema": {
     "properties": {
       "after_id": {
