@@ -2577,6 +2577,19 @@ func TestGranularAddIssueReaction(t *testing.T) {
 			expectErr: false,
 		},
 		{
+			name: "reaction already added to issue returns existing reaction",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposIssuesReactionsByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, mockReaction),
+			}),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(42),
+				"content":      "+1",
+			},
+			expectErr: false,
+		},
+		{
 			name:         "missing owner returns error",
 			mockedClient: MockHTTPClientWithHandlers(nil),
 			args: map[string]any{
@@ -2603,6 +2616,7 @@ func TestGranularAddIssueReaction(t *testing.T) {
 			client := mustNewGHClient(t, tc.mockedClient)
 			deps := BaseDeps{Client: client}
 			serverTool := GranularAddIssueReaction(translations.NullTranslationHelper)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
@@ -2672,6 +2686,7 @@ func TestGranularRemoveIssueReaction(t *testing.T) {
 			serverTool := GranularRemoveIssueReaction(translations.NullTranslationHelper)
 			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
 			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
@@ -2713,6 +2728,19 @@ func TestGranularAddIssueCommentReaction(t *testing.T) {
 			expectErr: false,
 		},
 		{
+			name: "reaction already added to issue comment returns existing reaction",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposIssuesCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusOK, mockReaction),
+			}),
+			args: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"comment_id": float64(999),
+				"content":    "heart",
+			},
+			expectErr: false,
+		},
+		{
 			name:         "missing comment_id returns error",
 			mockedClient: MockHTTPClientWithHandlers(nil),
 			args: map[string]any{
@@ -2729,6 +2757,7 @@ func TestGranularAddIssueCommentReaction(t *testing.T) {
 			client := mustNewGHClient(t, tc.mockedClient)
 			deps := BaseDeps{Client: client}
 			serverTool := GranularAddIssueCommentReaction(translations.NullTranslationHelper)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
@@ -2798,6 +2827,7 @@ func TestGranularRemoveIssueCommentReaction(t *testing.T) {
 			serverTool := GranularRemoveIssueCommentReaction(translations.NullTranslationHelper)
 			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
 			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
@@ -2839,6 +2869,19 @@ func TestGranularAddPullRequestReviewCommentReaction(t *testing.T) {
 			expectErr: false,
 		},
 		{
+			name: "reaction already added to PR review comment returns existing reaction",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposPullsCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusOK, mockReaction),
+			}),
+			args: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"comment_id": float64(888),
+				"content":    "rocket",
+			},
+			expectErr: false,
+		},
+		{
 			name:         "missing repo returns error",
 			mockedClient: MockHTTPClientWithHandlers(nil),
 			args: map[string]any{
@@ -2855,6 +2898,7 @@ func TestGranularAddPullRequestReviewCommentReaction(t *testing.T) {
 			client := mustNewGHClient(t, tc.mockedClient)
 			deps := BaseDeps{Client: client}
 			serverTool := GranularAddPullRequestReviewCommentReaction(translations.NullTranslationHelper)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
@@ -2924,6 +2968,7 @@ func TestGranularRemovePullRequestReviewCommentReaction(t *testing.T) {
 			serverTool := GranularRemovePullRequestReviewCommentReaction(translations.NullTranslationHelper)
 			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
 			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, serverTool.Tool.Annotations.IdempotentHint)
 			handler := serverTool.Handler(deps)
 			request := createMCPRequest(tc.args)
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)

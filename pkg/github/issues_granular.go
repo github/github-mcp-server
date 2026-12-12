@@ -1108,6 +1108,7 @@ func GranularAddIssueReaction(t translations.TranslationHelperFunc) inventory.Se
 				Title:           t("TOOL_ADD_ISSUE_REACTION_USER_TITLE", "Add Reaction to Issue or Pull Request"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1172,6 +1173,7 @@ func GranularRemoveIssueReaction(t translations.TranslationHelperFunc) inventory
 				Title:           t("TOOL_REMOVE_ISSUE_REACTION_USER_TITLE", "Remove Reaction from Issue or Pull Request"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1235,6 +1237,7 @@ func GranularAddIssueCommentReaction(t translations.TranslationHelperFunc) inven
 				Title:           t("TOOL_ADD_ISSUE_COMMENT_REACTION_USER_TITLE", "Add Reaction to Issue or Pull Request Comment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1299,6 +1302,7 @@ func GranularRemoveIssueCommentReaction(t translations.TranslationHelperFunc) in
 				Title:           t("TOOL_REMOVE_ISSUE_COMMENT_REACTION_USER_TITLE", "Remove Reaction from Issue or Pull Request Comment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{

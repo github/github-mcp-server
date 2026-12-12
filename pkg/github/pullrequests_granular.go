@@ -691,6 +691,7 @@ func GranularAddPullRequestReviewCommentReaction(t translations.TranslationHelpe
 				Title:           t("TOOL_ADD_PULL_REQUEST_REVIEW_COMMENT_REACTION_USER_TITLE", "Add Pull Request Review Comment Reaction"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{
@@ -760,6 +761,7 @@ func GranularRemovePullRequestReviewCommentReaction(t translations.TranslationHe
 				Title:           t("TOOL_REMOVE_PULL_REQUEST_REVIEW_COMMENT_REACTION_USER_TITLE", "Remove Pull Request Review Comment Reaction"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
+				IdempotentHint:  true,
 				OpenWorldHint:   new(true),
 			},
 			InputSchema: &jsonschema.Schema{
