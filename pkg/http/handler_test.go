@@ -828,6 +828,9 @@ func TestStaticInventoryDisablesUnprotectedMutationTools(t *testing.T) {
 	assert.Contains(t, names, "create_automation")
 	assert.Contains(t, names, "update_automation")
 	assert.Contains(t, names, "run_automation")
+	assert.Contains(t, names, "create_automation_group")
+	assert.Contains(t, names, "add_automation_to_group")
+	assert.Contains(t, names, "remove_automation_from_group")
 	assert.Contains(t, names, "actions_list", "non-default toolsets must remain available for per-request selection")
 }
 
