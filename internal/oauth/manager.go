@@ -267,10 +267,11 @@ func (m *Manager) AwaitToken(ctx context.Context, flowID string) (*Outcome, erro
 }
 
 // Cancel retires the matching authorization flow and aborts its background
-// callback listener or device poll. It returns false if flowID is stale.
+// callback listener or device poll. It returns false if flowID is stale or no
+// flow is active.
 func (m *Manager) Cancel(flowID string) bool {
 	m.mu.Lock()
-	if flowID == "" || flowID != m.flowID {
+	if flowID == "" || flowID != m.flowID || m.status == statusIdle {
 		m.mu.Unlock()
 		return false
 	}

@@ -352,6 +352,7 @@ type fakeAuthenticator struct {
 	awaitCalls       int
 	cancelCalls      int
 	cancelResult     bool
+	tokenOnCancel    bool
 	lastAwaitFlowID  string
 	lastCancelFlowID string
 }
@@ -376,6 +377,9 @@ func (f *fakeAuthenticator) AwaitToken(_ context.Context, flowID string) (*oauth
 func (f *fakeAuthenticator) Cancel(flowID string) bool {
 	f.cancelCalls++
 	f.lastCancelFlowID = flowID
+	if f.tokenOnCancel {
+		f.hasToken = true
+	}
 	return f.cancelResult
 }
 
@@ -549,6 +553,44 @@ func TestOAuthMiddlewareMultiRoundTrip(t *testing.T) {
 		assert.False(t, toolRan)
 		assert.Contains(t, text, "expired")
 		assert.Equal(t, "old-flow", fake.lastCancelFlowID)
+		assert.Zero(t, fake.awaitCalls)
+	})
+
+	t.Run("declined elicitation after token obtained still runs the tool", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeAuthenticator{
+			outcome:      &oauth.Outcome{UserAction: &oauth.UserAction{URL: "https://example.com/auth", Message: "manual"}, FlowID: "flow-1"},
+			cancelResult: true,
+		}
+		declineAfterAuth := func(_ context.Context, _ *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			fake.hasToken = true
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		}
+
+		text, toolRan := runOAuthMiddlewareCall(t, fake, urlCaps, declineAfterAuth)
+
+		assert.True(t, toolRan, "an already-authorized session should run the tool despite a late decline")
+		assert.Equal(t, "tool-ran", text)
+		assert.Zero(t, fake.cancelCalls)
+		assert.Zero(t, fake.awaitCalls)
+	})
+
+	t.Run("declined elicitation racing with token completion still runs the tool", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeAuthenticator{
+			outcome:       &oauth.Outcome{UserAction: &oauth.UserAction{URL: "https://example.com/auth", Message: "manual"}, FlowID: "flow-1"},
+			cancelResult:  false,
+			tokenOnCancel: true,
+		}
+		decline := func(_ context.Context, _ *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		}
+
+		text, toolRan := runOAuthMiddlewareCall(t, fake, urlCaps, decline)
+
+		assert.True(t, toolRan, "a decline that loses the race to token completion should still run the tool")
+		assert.Equal(t, "tool-ran", text)
+		assert.Equal(t, 1, fake.cancelCalls)
 		assert.Zero(t, fake.awaitCalls)
 	})
 

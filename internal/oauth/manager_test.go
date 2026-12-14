@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/url"
 	"strconv"
 	"sync"
 	"testing"
@@ -247,6 +248,67 @@ func TestCancelAndAwaitTokenAreFlowScoped(t *testing.T) {
 	assert.Nil(t, awaited)
 	require.NoError(t, <-authDone)
 	assert.Equal(t, "gho_access", m.AccessToken())
+}
+
+func TestCancelAfterFlowCompletionIsNoOp(t *testing.T) {
+	t.Run("after token acquired", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		require.NotEmpty(t, out.FlowID)
+
+		require.NoError(t, browserGet(out.UserAction.URL))
+		assert.Equal(t, "gho_access", waitForToken(t, m))
+
+		assert.False(t, m.Cancel(out.FlowID), "cancelling an already-completed flow must return false")
+		assert.True(t, m.HasToken())
+		assert.Equal(t, "gho_access", m.AccessToken())
+
+		awaited, err := m.AwaitToken(ctx, out.FlowID)
+		require.NoError(t, err)
+		assert.Nil(t, awaited)
+	})
+
+	t.Run("after flow failed preserves error", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		require.NotEmpty(t, out.FlowID)
+
+		authURL, err := url.Parse(out.UserAction.URL)
+		require.NoError(t, err)
+		redirectURI := authURL.Query().Get("redirect_uri")
+		require.NotEmpty(t, redirectURI)
+		require.NoError(t, browserGet(redirectURI+"?error=access_denied"))
+
+		_, err = m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "access_denied")
+
+		assert.False(t, m.Cancel(out.FlowID), "cancelling an already-failed flow must return false")
+
+		_, errAfter := m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, errAfter)
+		assert.NotErrorIs(t, errAfter, ErrStaleAuthorizationFlow)
+		assert.NotErrorIs(t, errAfter, context.Canceled)
+		assert.ErrorContains(t, errAfter, "access_denied")
+	})
 }
 
 type blockingTokenSource struct {
