@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,6 +310,53 @@ func TestCancelAfterFlowCompletionIsNoOp(t *testing.T) {
 		assert.NotErrorIs(t, errAfter, context.Canceled)
 		assert.ErrorContains(t, errAfter, "access_denied")
 	})
+
+	t.Run("failed refresh is not retried after failed reauthorization", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		failing := &countingFailingTokenSource{}
+		m.mu.Lock()
+		m.source = failing
+		m.tokenGeneration = 1
+		m.mu.Unlock()
+
+		assert.False(t, m.HasToken())
+		assert.Equal(t, int32(1), failing.calls.Load())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		assert.Equal(t, int32(1), failing.calls.Load(), "Authenticate must not retry an already-failed token source")
+
+		authURL, err := url.Parse(out.UserAction.URL)
+		require.NoError(t, err)
+		redirectURI := authURL.Query().Get("redirect_uri")
+		require.NotEmpty(t, redirectURI)
+		require.NoError(t, browserGet(redirectURI+"?error=access_denied"))
+
+		_, err = m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "access_denied")
+
+		assert.False(t, m.Cancel(out.FlowID))
+		assert.False(t, m.HasToken())
+		assert.Equal(t, int32(1), failing.calls.Load(), "HasToken must not retry a failed source after reauthorization fails")
+	})
+}
+
+type countingFailingTokenSource struct {
+	calls atomic.Int32
+}
+
+func (s *countingFailingTokenSource) Token() (*oauth2.Token, error) {
+	s.calls.Add(1)
+	return nil, errors.New("refresh failed")
 }
 
 type blockingTokenSource struct {

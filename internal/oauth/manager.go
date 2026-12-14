@@ -132,9 +132,12 @@ func (m *Manager) accessToken() (string, uint64) {
 		// prompt. The oauth2 error carries the token endpoint's response, not the
 		// access or refresh token.
 		m.mu.Lock()
-		if m.tokenGeneration == generation && !m.refreshErrLogged {
-			m.refreshErrLogged = true
-			m.logger.Warn("OAuth token refresh failed; re-authorization required", "error", err)
+		if m.tokenGeneration == generation {
+			m.source = nil
+			if !m.refreshErrLogged {
+				m.refreshErrLogged = true
+				m.logger.Warn("OAuth token refresh failed; re-authorization required", "error", err)
+			}
 		}
 		m.mu.Unlock()
 		return "", generation

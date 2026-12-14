@@ -131,15 +131,15 @@ func serverMayInitiateElicitation(ss *mcp.ServerSession) bool {
 func createOAuthToolMiddleware(mgr oauthAuthenticator, logger *slog.Logger) inventory.ToolHandlerMiddleware {
 	return func(next mcp.ToolHandler) mcp.ToolHandler {
 		return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if mgr.HasToken() {
-				return next(ctx, req)
-			}
 			if !serverMayInitiateElicitation(req.Session) {
 				if flowID, response, ok := authorizationElicitResponse(req.Params.InputResponses); ok {
 					return resumeMultiRoundTripAuthorization(ctx, mgr, next, req, flowID, response, logger)
 				}
 			}
 
+			if mgr.HasToken() {
+				return next(ctx, req)
+			}
 			if serverMayInitiateElicitation(req.Session) {
 				return authorizeViaServerElicitation(ctx, mgr, next, req, logger)
 			}

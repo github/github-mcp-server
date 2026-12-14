@@ -337,8 +337,9 @@ func TestSessionPrompterTransportError(t *testing.T) {
 // fakeAuthenticator is a deterministic stand-in for *oauth.Manager that lets the
 // middleware be tested at each branch without standing up live GitHub flows.
 type fakeAuthenticator struct {
-	hasToken     bool
-	outcome      *oauth.Outcome
+	hasToken      bool
+	hasTokenCalls int
+	outcome       *oauth.Outcome
 	err          error
 	authCalls    int
 	lastPrompter oauth.Prompter
@@ -357,7 +358,10 @@ type fakeAuthenticator struct {
 	lastCancelFlowID string
 }
 
-func (f *fakeAuthenticator) HasToken() bool { return f.hasToken }
+func (f *fakeAuthenticator) HasToken() bool {
+	f.hasTokenCalls++
+	return f.hasToken
+}
 
 func (f *fakeAuthenticator) Authenticate(_ context.Context, prompter oauth.Prompter) (*oauth.Outcome, error) {
 	f.authCalls++
@@ -536,6 +540,7 @@ func TestOAuthMiddlewareMultiRoundTrip(t *testing.T) {
 		assert.Contains(t, text, "declined")
 		assert.Equal(t, 1, fake.cancelCalls, "a decline should cancel the in-flight flow")
 		assert.Equal(t, "flow-1", fake.lastCancelFlowID)
+		assert.Equal(t, 1, fake.hasTokenCalls, "active decline must cancel without re-checking HasToken")
 		assert.Zero(t, fake.awaitCalls)
 	})
 
@@ -560,7 +565,7 @@ func TestOAuthMiddlewareMultiRoundTrip(t *testing.T) {
 		t.Parallel()
 		fake := &fakeAuthenticator{
 			outcome:      &oauth.Outcome{UserAction: &oauth.UserAction{URL: "https://example.com/auth", Message: "manual"}, FlowID: "flow-1"},
-			cancelResult: true,
+			cancelResult: false,
 		}
 		declineAfterAuth := func(_ context.Context, _ *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 			fake.hasToken = true
@@ -571,7 +576,8 @@ func TestOAuthMiddlewareMultiRoundTrip(t *testing.T) {
 
 		assert.True(t, toolRan, "an already-authorized session should run the tool despite a late decline")
 		assert.Equal(t, "tool-ran", text)
-		assert.Zero(t, fake.cancelCalls)
+		assert.Equal(t, 1, fake.cancelCalls)
+		assert.Equal(t, 2, fake.hasTokenCalls)
 		assert.Zero(t, fake.awaitCalls)
 	})
 
