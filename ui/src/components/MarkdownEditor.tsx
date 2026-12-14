@@ -21,6 +21,7 @@ import {
 } from "@primer/octicons-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { shouldContinueMarkdownList } from "../lib/markdownListKey.ts";
 
 // Import and register the web component
 import "@github/markdown-toolbar-element";
@@ -97,7 +98,7 @@ export function MarkdownEditor({
 
   // Handle Enter key for list continuation
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.shiftKey) return;
+    if (!shouldContinueMarkdownList(e)) return;
 
     const textarea = textareaRef.current;
     if (!textarea) return;
