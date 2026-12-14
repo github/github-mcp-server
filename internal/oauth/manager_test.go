@@ -383,6 +383,45 @@ func TestCancelAfterFlowCompletionIsNoOp(t *testing.T) {
 	})
 }
 
+func TestIsTerminalRefreshError(t *testing.T) {
+	retrieveError := func(status int, code string, headers ...string) error {
+		re := &oauth2.RetrieveError{ErrorCode: code}
+		if status != 0 {
+			re.Response = &http.Response{StatusCode: status, Header: make(http.Header)}
+			for i := 0; i+1 < len(headers); i += 2 {
+				re.Response.Header.Set(headers[i], headers[i+1])
+			}
+		}
+		return re
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"network error", errors.New("network failure"), false},
+		{"invalid grant", retrieveError(0, "invalid_grant"), true},
+		{"request timeout", retrieveError(http.StatusRequestTimeout, ""), false},
+		{"rate limited", retrieveError(http.StatusTooManyRequests, ""), false},
+		{"forbidden with retry-after", retrieveError(http.StatusForbidden, "", "Retry-After", "60"), false},
+		{"forbidden without retry-after", retrieveError(http.StatusForbidden, ""), true},
+		{"server failure", retrieveError(http.StatusInternalServerError, ""), false},
+		{"retryable status overrides code", retrieveError(http.StatusServiceUnavailable, "invalid_grant"), false},
+		{"server_error code", retrieveError(http.StatusBadRequest, "server_error"), false},
+		{"temporarily_unavailable code", retrieveError(http.StatusBadRequest, "temporarily_unavailable"), false},
+		{"empty code with client error", retrieveError(http.StatusBadRequest, ""), true},
+		{"empty code without response", retrieveError(0, ""), false},
+		{"empty code with success status", retrieveError(http.StatusOK, ""), false},
+		{"OAuth error with success status", retrieveError(http.StatusOK, "bad_refresh_token"), true},
+		{"wrapped invalid grant", &url.Error{Err: retrieveError(0, "invalid_grant")}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isTerminalRefreshError(tt.err))
+		})
+	}
+}
+
 func TestRefreshCoordinationAndRecovery(t *testing.T) {
 	t.Run("concurrent refresh coordinates terminal retirement without holding manager lock", func(t *testing.T) {
 		f := newFakeGitHub(t)
@@ -390,11 +429,13 @@ func TestRefreshCoordinationAndRecovery(t *testing.T) {
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
-		var once sync.Once
+		joined := make(chan struct{})
+		var enterOnce, joinOnce sync.Once
+		m.onRefreshJoin = func() { joinOnce.Do(func() { close(joined) }) }
 		src := &scriptedTokenSource{
 			onCall: func(call int32) (*oauth2.Token, error) {
 				if call == 1 {
-					once.Do(func() { close(entered) })
+					enterOnce.Do(func() { close(entered) })
 					<-release
 					return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
 				}
@@ -423,8 +464,7 @@ func TestRefreshCoordinationAndRecovery(t *testing.T) {
 		go func() {
 			second <- m.HasToken()
 		}()
-		// Give the second goroutine a chance to join the in-flight refresh before releasing.
-		time.Sleep(10 * time.Millisecond)
+		<-joined
 
 		close(release)
 		assert.False(t, <-first)
@@ -440,6 +480,9 @@ func TestRefreshCoordinationAndRecovery(t *testing.T) {
 			entered: make(chan struct{}),
 			release: make(chan struct{}),
 		}
+		joined := make(chan struct{})
+		var joinOnce sync.Once
+		m.onRefreshJoin = func() { joinOnce.Do(func() { close(joined) }) }
 
 		m.mu.Lock()
 		m.source = staleSource
@@ -448,12 +491,19 @@ func TestRefreshCoordinationAndRecovery(t *testing.T) {
 		m.done = make(chan struct{})
 		m.mu.Unlock()
 
-		got := make(chan bool, 1)
+		first := make(chan bool, 1)
 		go func() {
-			got <- m.HasToken()
+			first <- m.HasToken()
 		}()
 
 		<-staleSource.entered
+
+		second := make(chan bool, 1)
+		go func() {
+			second <- m.HasToken()
+		}()
+		<-joined
+
 		m.complete("existing-flow", &oauth2.Token{
 			AccessToken: "installed-token",
 			TokenType:   "bearer",
@@ -461,7 +511,8 @@ func TestRefreshCoordinationAndRecovery(t *testing.T) {
 		}, nil)
 		close(staleSource.release)
 
-		assert.True(t, <-got)
+		assert.True(t, <-first)
+		assert.True(t, <-second)
 		assert.Equal(t, "installed-token", m.AccessToken())
 	})
 }

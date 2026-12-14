@@ -70,8 +70,9 @@ type Manager struct {
 	logger        *slog.Logger
 
 	// Test seams, set by NewManager to real implementations.
-	openURL  func(string) error
-	inDocker func() bool
+	openURL       func(string) error
+	inDocker      func() bool
+	onRefreshJoin func() // optional hook invoked when a caller joins an in-flight refresh
 
 	mu               sync.Mutex
 	source           oauth2.TokenSource // refreshing source, set once authorized
@@ -131,7 +132,11 @@ func (m *Manager) accessToken() (string, uint64) {
 			return "", generation
 		}
 		if flight := m.refreshing; flight != nil && flight.generation == generation {
+			joinHook := m.onRefreshJoin
 			m.mu.Unlock()
+			if joinHook != nil {
+				joinHook()
+			}
 			<-flight.done
 			if flight.token != "" {
 				return flight.token, generation
@@ -214,7 +219,8 @@ func isTerminalRefreshError(err error) bool {
 	}
 	if re.Response != nil && (re.Response.StatusCode >= http.StatusInternalServerError ||
 		re.Response.StatusCode == http.StatusRequestTimeout ||
-		re.Response.StatusCode == http.StatusTooManyRequests) {
+		re.Response.StatusCode == http.StatusTooManyRequests ||
+		(re.Response.StatusCode == http.StatusForbidden && re.Response.Header.Get("Retry-After") != "")) {
 		return false
 	}
 	switch re.ErrorCode {
