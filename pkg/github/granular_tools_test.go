@@ -3,26 +3,37 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/github/github-mcp-server/internal/githubv4mock"
-	"github.com/github/github-mcp-server/internal/toolsnaps"
-	"github.com/github/github-mcp-server/pkg/http/headers"
-	transportpkg "github.com/github/github-mcp-server/pkg/http/transport"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/translations"
-	gogithub "github.com/google/go-github/v89/github"
+	"github.com/github/github-mcp-server/v2/internal/githubv4mock"
+	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/http/headers"
+	transportpkg "github.com/github/github-mcp-server/v2/pkg/http/transport"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
+	gogithub "github.com/google/go-github/v92/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func granularToolsForToolset(toolsetID inventory.ToolsetID, featureFlag string) []inventory.ServerTool {
+	flag := inventory.FeatureFlag(featureFlag)
 	var result []inventory.ServerTool
 	for _, tool := range AllTools(translations.NullTranslationHelper) {
-		if tool.Toolset.ID == toolsetID && tool.FeatureFlagEnable == featureFlag {
+		features := tool.FeatureRule.Features()
+		usesFeature := false
+		for _, feature := range features {
+			usesFeature = usesFeature || feature == flag
+		}
+		if tool.Toolset.ID == toolsetID && usesFeature &&
+			tool.FeatureRule.Enabled(func(feature inventory.FeatureFlag) bool { return feature == flag }) {
 			result = append(result, tool)
 		}
 	}
@@ -30,7 +41,8 @@ func granularToolsForToolset(toolsetID inventory.ToolsetID, featureFlag string) 
 }
 
 func TestGranularToolSnaps(t *testing.T) {
-	// Test toolsnaps for all granular tools
+	// Issue snapshots are checked against modern ListTools output in the typed wire tests.
+	// The remaining granular tools continue to snapshot their raw registrations here.
 	toolConstructors := []func(translations.TranslationHelperFunc) inventory.ServerTool{
 		GranularCreateIssue,
 		GranularUpdateIssueTitle,
@@ -45,24 +57,23 @@ func TestGranularToolSnaps(t *testing.T) {
 		GranularReprioritizeSubIssue,
 		GranularSetIssueFields,
 		GranularAddIssueReaction,
+		GranularRemoveIssueReaction,
 		GranularAddIssueCommentReaction,
-		GranularUpdatePullRequestTitle,
-		GranularUpdatePullRequestBody,
-		GranularUpdatePullRequestState,
-		GranularUpdatePullRequestDraftState,
-		GranularRequestPullRequestReviewers,
-		GranularCreatePullRequestReview,
-		GranularSubmitPendingPullRequestReview,
-		GranularDeletePendingPullRequestReview,
-		GranularAddPullRequestReviewComment,
-		GranularResolveReviewThread,
-		GranularUnresolveReviewThread,
-		GranularAddPullRequestReviewCommentReaction,
+		GranularRemoveIssueCommentReaction,
+		GranularHideIssueComment,
+		GranularUnhideIssueComment,
+		GranularHidePullRequestReviewComment,
+		GranularUnhidePullRequestReviewComment,
+		GranularHidePullRequestReview,
+		GranularUnhidePullRequestReview,
 	}
 
 	for _, constructor := range toolConstructors {
 		serverTool := constructor(translations.NullTranslationHelper)
 		t.Run(serverTool.Tool.Name, func(t *testing.T) {
+			if serverTool.Toolset.ID == ToolsetMetadataIssues.ID {
+				return
+			}
 			require.NoError(t, toolsnaps.Test(serverTool.Tool.Name, serverTool.Tool))
 		})
 	}
@@ -91,7 +102,11 @@ func TestIssuesGranularToolset(t *testing.T) {
 			"reprioritize_sub_issue",
 			"set_issue_fields",
 			"add_issue_reaction",
+			"remove_issue_reaction",
 			"add_issue_comment_reaction",
+			"remove_issue_comment_reaction",
+			"hide_issue_comment",
+			"unhide_issue_comment",
 		}
 		for _, name := range expected {
 			assert.Contains(t, toolNames, name)
@@ -101,7 +116,7 @@ func TestIssuesGranularToolset(t *testing.T) {
 
 	t.Run("all granular tools have correct feature flag", func(t *testing.T) {
 		for _, tool := range granularToolsForToolset(ToolsetMetadataIssues.ID, FeatureFlagIssuesGranular) {
-			assert.Equal(t, FeatureFlagIssuesGranular, tool.FeatureFlagEnable, "tool %s", tool.Tool.Name)
+			assert.Contains(t, tool.FeatureRule.Features(), inventory.FeatureFlag(FeatureFlagIssuesGranular), "tool %s", tool.Tool.Name)
 		}
 	})
 }
@@ -120,6 +135,7 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 			"update_pull_request_body",
 			"update_pull_request_state",
 			"update_pull_request_draft_state",
+			"enable_pull_request_auto_merge",
 			"request_pull_request_reviewers",
 			"create_pull_request_review",
 			"submit_pending_pull_request_review",
@@ -128,6 +144,11 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 			"resolve_review_thread",
 			"unresolve_review_thread",
 			"add_pull_request_review_comment_reaction",
+			"remove_pull_request_review_comment_reaction",
+			"hide_pull_request_review_comment",
+			"unhide_pull_request_review_comment",
+			"hide_pull_request_review",
+			"unhide_pull_request_review",
 		}
 		for _, name := range expected {
 			assert.Contains(t, toolNames, name)
@@ -137,7 +158,7 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 
 	t.Run("all granular tools have correct feature flag", func(t *testing.T) {
 		for _, tool := range granularToolsForToolset(ToolsetMetadataPullRequests.ID, FeatureFlagPullRequestsGranular) {
-			assert.Equal(t, FeatureFlagPullRequestsGranular, tool.FeatureFlagEnable, "tool %s", tool.Tool.Name)
+			assert.Contains(t, tool.FeatureRule.Features(), inventory.FeatureFlag(FeatureFlagPullRequestsGranular), "tool %s", tool.Tool.Name)
 		}
 	})
 }
@@ -146,9 +167,9 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 
 func TestGranularCreateIssue(t *testing.T) {
 	mockIssue := &gogithub.Issue{
-		Number: gogithub.Ptr(1),
-		Title:  gogithub.Ptr("Test Issue"),
-		Body:   gogithub.Ptr("Test body"),
+		Number: new(1),
+		Title:  new("Test Issue"),
+		Body:   new("Test body"),
 	}
 
 	tests := []struct {
@@ -207,8 +228,8 @@ func TestGranularCreateIssue(t *testing.T) {
 func TestGranularUpdateIssueTitle(t *testing.T) {
 	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 		PatchReposIssuesByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, &gogithub.Issue{
-			Number: gogithub.Ptr(42),
-			Title:  gogithub.Ptr("New Title"),
+			Number: new(42),
+			Title:  new("New Title"),
 		}),
 	}))
 	deps := BaseDeps{Client: client}
@@ -231,8 +252,8 @@ func TestGranularUpdateIssueBody(t *testing.T) {
 		PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, map[string]any{
 			"body": "Updated body",
 		}).andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{
-			Number: gogithub.Ptr(1),
-			Body:   gogithub.Ptr("Updated body"),
+			Number: new(1),
+			Body:   new("Updated body"),
 		})),
 	}))
 	deps := BaseDeps{Client: client}
@@ -254,7 +275,7 @@ func TestGranularUpdateIssueAssignees(t *testing.T) {
 	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 		PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, map[string]any{
 			"assignees": []any{"user1", "user2"},
-		}).andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+		}).andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 	}))
 	deps := BaseDeps{Client: client}
 	serverTool := GranularUpdateIssueAssignees(translations.NullTranslationHelper)
@@ -348,7 +369,7 @@ func TestGranularUpdateIssueAssigneesObjectForm(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueAssignees(translations.NullTranslationHelper)
@@ -491,7 +512,7 @@ func TestGranularUpdateIssueLabels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueLabels(translations.NullTranslationHelper)
@@ -569,7 +590,7 @@ func TestGranularUpdateIssueLabelsSuggest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueLabels(translations.NullTranslationHelper)
@@ -718,7 +739,7 @@ func TestGranularUpdateIssueLabelsConfidence(t *testing.T) {
 
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueLabels(translations.NullTranslationHelper)
@@ -736,7 +757,7 @@ func TestGranularUpdateIssueMilestone(t *testing.T) {
 	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 		PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, map[string]any{
 			"milestone": float64(5),
-		}).andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+		}).andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 	}))
 	deps := BaseDeps{Client: client}
 	serverTool := GranularUpdateIssueMilestone(translations.NullTranslationHelper)
@@ -787,13 +808,25 @@ func TestGranularUpdateIssueType(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "remove type with null",
+			requestArgs: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(1),
+				"issue_type":   nil,
+			},
+			expectedReq: map[string]any{
+				"type": nil,
+			},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueType(translations.NullTranslationHelper)
@@ -803,6 +836,45 @@ func TestGranularUpdateIssueType(t *testing.T) {
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
 			require.NoError(t, err)
 			assert.False(t, result.IsError)
+		})
+	}
+}
+
+func TestGranularUpdateIssueTypeRejectsInvalidInput(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      map[string]any
+		omitType  bool
+		wantError string
+	}{
+		{name: "missing type", omitType: true, wantError: "missing required parameter: issue_type"},
+		{name: "empty type", args: map[string]any{"issue_type": ""}, wantError: "parameter issue_type must not be empty"},
+		{name: "null with rationale", args: map[string]any{"rationale": "live validation"}, wantError: "suggestion metadata is not supported"},
+		{name: "null with confidence", args: map[string]any{"confidence": "HIGH"}, wantError: "suggestion metadata is not supported"},
+		{name: "null suggestion", args: map[string]any{"is_suggestion": true}, wantError: "suggestion metadata is not supported"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := BaseDeps{}
+			serverTool := GranularUpdateIssueType(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+			args := map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(1),
+				"issue_type":   nil,
+			}
+			if tc.omitType {
+				delete(args, "issue_type")
+			}
+			maps.Copy(args, tc.args)
+			request := createMCPRequest(args)
+
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			errorContent := getErrorResult(t, result)
+			assert.Contains(t, errorContent.Text, tc.wantError)
 		})
 	}
 }
@@ -853,7 +925,7 @@ func TestGranularUpdateIssueTypeSuggest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueType(translations.NullTranslationHelper)
@@ -991,7 +1063,7 @@ func TestGranularUpdateIssueTypeConfidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueType(translations.NullTranslationHelper)
@@ -1090,8 +1162,8 @@ func TestGranularUpdateIssueState(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
 					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{
-						Number: gogithub.Ptr(1),
-						State:  gogithub.Ptr(tc.requestArgs["state"].(string)),
+						Number: new(1),
+						State:  new(tc.requestArgs["state"].(string)),
 					})),
 			}))
 			deps := BaseDeps{Client: client}
@@ -1103,6 +1175,175 @@ func TestGranularUpdateIssueState(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, result.IsError)
 		})
+	}
+}
+
+func TestUpdateIssueStatus(t *testing.T) {
+	cases := []struct {
+		status        string
+		category      string
+		duplicateCode int
+		updateCode    int
+		wantError     string
+	}{
+		{"Backlog", "backlog", 0, http.StatusOK, ""},
+		{"Todo", "planned", 0, http.StatusOK, ""},
+		{"In progress", "started", 0, http.StatusOK, ""},
+		{"In review", "started", 0, http.StatusOK, ""},
+		{"Done", "completed", 0, http.StatusOK, ""},
+		{"Not planned", "not_planned", 0, http.StatusOK, ""},
+		{"Duplicate", "duplicate", http.StatusOK, http.StatusOK, ""},
+		{"Duplicate", "duplicate", http.StatusNotFound, 0, "failed to get duplicate issue"},
+		{"Todo", "planned", 0, http.StatusForbidden, "failed to update issue"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s/%d/%d", tc.status, tc.duplicateCode, tc.updateCode), func(t *testing.T) {
+			gets, patches := 0, 0
+			rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					gets++
+					assert.Equal(t, "/repos/owner/repo/issues/7", r.URL.Path)
+					w.WriteHeader(tc.duplicateCode)
+					_, _ = w.Write([]byte(`{"id":987,"message":"Not Found"}`))
+					return
+				}
+				patches++
+				assert.Equal(t, http.MethodPatch, r.Method)
+				assert.Equal(t, "/repos/owner/repo/issues/42", r.URL.Path)
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				expected := map[string]any{"status": tc.status}
+				if tc.status == "Duplicate" {
+					expected["duplicate_issue_id"] = float64(987)
+				}
+				assert.Equal(t, expected, body, "only the status and resolved duplicate ID should be sent")
+				w.WriteHeader(tc.updateCode)
+				_, _ = fmt.Fprintf(w, `{"id":123,"html_url":"https://github.com/owner/repo/issues/42","status":{"id":4,"name":%q,"category":%q},"message":"Forbidden"}`, tc.status, tc.category)
+			})}}
+			session, _ := issueStatusSession(t, BaseDeps{Client: mustNewGHClient(t, rest)}, inventory.ProtocolVersionMultiRoundTrip)
+			args := map[string]any{"owner": "owner", "repo": "repo", "issue_number": "42", "status": strings.ToLower(tc.status)}
+			if tc.status == "Duplicate" {
+				args["duplicate_of"] = "7"
+			}
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "update_issue_status", Arguments: args})
+			require.NoError(t, err)
+			if tc.wantError != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, getTextResult(t, result).Text, tc.wantError)
+			} else {
+				require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
+				assert.JSONEq(t, fmt.Sprintf(`{"id":"123","url":"https://github.com/owner/repo/issues/42","status":{"id":4,"name":%q,"category":%q}}`, tc.status, tc.category), getTextResult(t, result).Text)
+				assert.JSONEq(t, mustMarshalJSON(t, result.StructuredContent), getTextResult(t, result).Text)
+			}
+			if tc.status == "Duplicate" {
+				assert.Equal(t, 1, gets)
+			} else {
+				assert.Zero(t, gets)
+			}
+			if tc.updateCode == 0 {
+				assert.Zero(t, patches, "failed duplicate lookup must prevent the mutation")
+			} else {
+				assert.Equal(t, 1, patches)
+			}
+		})
+	}
+}
+
+func TestIssuePlanningStatusInvalidInput(t *testing.T) {
+	translate := translations.NullTranslationHelper
+	cases := []struct {
+		tool inventory.ServerTool
+		args map[string]any
+		want string
+	}{
+		{UpdateIssueStatus(translate), map[string]any{"status": "Duplicate"}, "duplicate_of is required"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "Duplicate", "duplicate_of": 0}, "duplicate_of must be positive"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "Todo", "duplicate_of": 7}, "duplicate_of can only be used"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "unknown"}, "status must be one of"},
+		{UpdateIssueStatus(translate), map[string]any{"status": nil}, "status"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "Todo", "issue_number": -1}, "issue_number must be positive"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "Todo", "repo": "repo/../../user"}, "repository path segments"},
+		{UpdateIssueStatus(translate), map[string]any{"status": "Todo", "owner": ".."}, "repository path segments"},
+		{GranularCreateIssue(translate), map[string]any{"status": "Todo", "owner": `owner\x`}, "repository path segments"},
+		{IssueWrite(translate), map[string]any{"status": "Todo", "repo": "."}, "repository path segments"},
+		{GranularCreateIssue(translate), map[string]any{"status": "Done"}, "status must be one of: Backlog, Todo, In progress, In review"},
+		{IssueWrite(translate), map[string]any{"method": "update", "status": "Todo"}, "status is only supported with the create method"},
+		{IssueWrite(translate), map[string]any{"status": "Todo", "state": "closed"}, "status cannot be combined with state"},
+	}
+	for i, tc := range cases {
+		t.Run(fmt.Sprintf("%s/%d", tc.tool.Tool.Name, i), func(t *testing.T) {
+			args := map[string]any{"owner": "owner", "repo": "repo", "issue_number": 42, "title": "Subject", "method": "create"}
+			maps.Copy(args, tc.args)
+			req := createMCPRequest(args)
+			result, err := tc.tool.Handler(BaseDeps{})(ContextWithDeps(context.Background(), BaseDeps{}), &req)
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Contains(t, getTextResult(t, result).Text, tc.want)
+		})
+	}
+}
+
+func TestIssuePlanningStatusCreationNotApplied(t *testing.T) {
+	for _, tool := range []inventory.ServerTool{
+		IssueWrite(translations.NullTranslationHelper), GranularCreateIssue(translations.NullTranslationHelper),
+	} {
+		t.Run(tool.Tool.Name, func(t *testing.T) {
+			client := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposIssuesByOwnerByRepo: mockResponse(t, http.StatusCreated, map[string]any{
+					"id": 123, "number": 42, "html_url": "https://github.com/owner/repo/issues/42",
+					"status": map[string]any{"id": 1, "name": "Backlog", "category": "backlog"},
+				}),
+			})
+			deps := BaseDeps{Client: mustNewGHClient(t, client), GQLClient: defaultGQLClient}
+			req := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "title": "Subject", "method": "create", "status": "Todo"})
+			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &req)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			var output map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &output))
+			assert.Equal(t, "123", output["id"])
+			assert.Equal(t, "https://github.com/owner/repo/issues/42", output["url"])
+			warning, ok := output["status_warning"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "Todo", warning["requested"])
+			assert.Equal(t, "Backlog", warning["applied"])
+			assert.Contains(t, warning["message"], "update_issue_status")
+		})
+	}
+}
+
+func TestUpdateIssueStatusNotApplied(t *testing.T) {
+	for _, protocol := range []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25"} {
+		for _, status := range []string{
+			`{"id":9,"name":"Blocked","category":"started"}`,
+			`{"id":9,"name":"Todo","category":"custom"}`,
+			`{"id":1,"name":"Backlog","category":"backlog"}`,
+			`"Todo"`, `null`, "",
+		} {
+			t.Run(protocol+"/"+status, func(t *testing.T) {
+				patches := 0
+				rest := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					patches++
+					assert.Equal(t, http.MethodPatch, r.Method)
+					payload := `{"id":123,"html_url":"https://github.com/owner/repo/issues/42"}`
+					if status != "" {
+						payload = strings.TrimSuffix(payload, "}") + `,"status":` + status + "}"
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(payload))
+				})}}
+				session, _ := issueStatusSession(t, BaseDeps{Client: mustNewGHClient(t, rest)}, protocol)
+				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "update_issue_status", Arguments: map[string]any{
+					"owner": "owner", "repo": "repo", "issue_number": 42, "status": "Todo",
+				}})
+				require.NoError(t, err)
+				require.True(t, result.IsError)
+				assert.Contains(t, getTextResult(t, result).Text, `requested status "Todo" was not applied`)
+				assert.Nil(t, result.StructuredContent)
+				assert.Equal(t, 1, patches, "unapplied status updates must not be retried")
+			})
+		}
 	}
 }
 
@@ -1172,7 +1413,7 @@ func TestGranularUpdateIssueStateSuggest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueState(translations.NullTranslationHelper)
@@ -1236,11 +1477,11 @@ func TestGranularUpdateIssueStateDuplicate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetReposIssuesByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, &gogithub.Issue{
-					ID:     gogithub.Ptr(duplicateIssueID),
-					Number: gogithub.Ptr(42),
+					ID:     new(duplicateIssueID),
+					Number: new(42),
 				}),
 				PatchReposIssuesByOwnerByRepoByIssueNumber: expectRequestBody(t, tc.expectedReq).
-					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: gogithub.Ptr(1)})),
+					andThen(mockResponse(t, http.StatusOK, &gogithub.Issue{Number: new(1)})),
 			}))
 			deps := BaseDeps{Client: client}
 			serverTool := GranularUpdateIssueState(translations.NullTranslationHelper)
@@ -1351,8 +1592,8 @@ func TestGranularUpdatePullRequestTitle(t *testing.T) {
 		PatchReposPullsByOwnerByRepoByPullNumber: expectRequestBody(t, map[string]any{
 			"title": "New PR Title",
 		}).andThen(mockResponse(t, http.StatusOK, &gogithub.PullRequest{
-			Number: gogithub.Ptr(1),
-			Title:  gogithub.Ptr("New PR Title"),
+			Number: new(1),
+			Title:  new("New PR Title"),
 		})),
 	}))
 	deps := BaseDeps{Client: client}
@@ -1375,8 +1616,8 @@ func TestGranularUpdatePullRequestBody(t *testing.T) {
 		PatchReposPullsByOwnerByRepoByPullNumber: expectRequestBody(t, map[string]any{
 			"body": "Updated description",
 		}).andThen(mockResponse(t, http.StatusOK, &gogithub.PullRequest{
-			Number: gogithub.Ptr(1),
-			Body:   gogithub.Ptr("Updated description"),
+			Number: new(1),
+			Body:   new("Updated description"),
 		})),
 	}))
 	deps := BaseDeps{Client: client}
@@ -1399,8 +1640,8 @@ func TestGranularUpdatePullRequestState(t *testing.T) {
 		PatchReposPullsByOwnerByRepoByPullNumber: expectRequestBody(t, map[string]any{
 			"state": "closed",
 		}).andThen(mockResponse(t, http.StatusOK, &gogithub.PullRequest{
-			Number: gogithub.Ptr(1),
-			State:  gogithub.Ptr("closed"),
+			Number: new(1),
+			State:  new("closed"),
 		})),
 	}))
 	deps := BaseDeps{Client: client}
@@ -1423,7 +1664,7 @@ func TestGranularRequestPullRequestReviewers(t *testing.T) {
 		PostReposPullsRequestedReviewersByOwnerByRepoByPullNumber: expectRequestBody(t, map[string]any{
 			"reviewers":      []any{"user1"},
 			"team_reviewers": []any{"team1"},
-		}).andThen(mockResponse(t, http.StatusOK, &gogithub.PullRequest{Number: gogithub.Ptr(1)})),
+		}).andThen(mockResponse(t, http.StatusOK, &gogithub.PullRequest{Number: new(1)})),
 	}))
 	deps := BaseDeps{Client: client}
 	serverTool := GranularRequestPullRequestReviewers(translations.NullTranslationHelper)
@@ -1588,49 +1829,15 @@ func TestGranularUpdatePullRequestDraftState(t *testing.T) {
 
 func TestGranularAddPullRequestReviewComment(t *testing.T) {
 	mockedClient := githubv4mock.NewMockedHTTPClient(
-		githubv4mock.NewQueryMatcher(
-			struct {
-				Viewer struct {
-					Login githubv4.String
-				}
-			}{},
-			nil,
-			githubv4mock.DataResponse(map[string]any{
-				"viewer": map[string]any{"login": "testuser"},
-			}),
-		),
-		githubv4mock.NewQueryMatcher(
-			struct {
-				Repository struct {
-					PullRequest struct {
-						Reviews struct {
-							Nodes []struct {
-								ID    githubv4.ID
-								State githubv4.PullRequestReviewState
-								URL   githubv4.URI
-							}
-						} `graphql:"reviews(first: 1, author: $author)"`
-					} `graphql:"pullRequest(number: $prNum)"`
-				} `graphql:"repository(owner: $owner, name: $name)"`
-			}{},
-			map[string]any{
-				"author": githubv4.String("testuser"),
-				"owner":  githubv4.String("owner"),
-				"name":   githubv4.String("repo"),
-				"prNum":  githubv4.Int(1),
+		viewerIDQuery("U_testuser"),
+		getPendingReviewsQuery(getPendingReviewsQueryParams{
+			owner: "owner",
+			repo:  "repo",
+			prNum: 1,
+			reviews: []pendingReviewQueryReview{
+				{id: "PRR_123", authorID: "U_testuser"},
 			},
-			githubv4mock.DataResponse(map[string]any{
-				"repository": map[string]any{
-					"pullRequest": map[string]any{
-						"reviews": map[string]any{
-							"nodes": []map[string]any{
-								{"id": "PRR_123", "state": "PENDING", "url": "https://github.com/owner/repo/pull/1#pullrequestreview-123"},
-							},
-						},
-					},
-				},
-			}),
-		),
+		}),
 		githubv4mock.NewMutationMatcher(
 			struct {
 				AddPullRequestReviewThread struct {
@@ -1640,7 +1847,7 @@ func TestGranularAddPullRequestReviewComment(t *testing.T) {
 				} `graphql:"addPullRequestReviewThread(input: $input)"`
 			}{},
 			githubv4.AddPullRequestReviewThreadInput{
-				Path:                githubv4.String("src/main.go"),
+				Path:                githubv4.NewString("src/main.go"),
 				Body:                githubv4.String("This needs a fix"),
 				SubjectType:         githubv4mock.Ptr(githubv4.PullRequestReviewThreadSubjectTypeLine),
 				Line:                githubv4mock.Ptr(githubv4.Int(42)),
@@ -1676,38 +1883,63 @@ func TestGranularAddPullRequestReviewComment(t *testing.T) {
 }
 
 func TestGranularResolveReviewThread(t *testing.T) {
-	mockedClient := githubv4mock.NewMockedHTTPClient(
-		githubv4mock.NewMutationMatcher(
-			struct {
-				ResolveReviewThread struct {
-					Thread struct {
-						ID         githubv4.ID
-						IsResolved githubv4.Boolean
-					}
-				} `graphql:"resolveReviewThread(input: $input)"`
-			}{},
-			githubv4.ResolveReviewThreadInput{
-				ThreadID: githubv4.ID("PRRT_123"),
-			},
-			nil,
-			githubv4mock.DataResponse(map[string]any{
-				"resolveReviewThread": map[string]any{
-					"thread": map[string]any{"id": "PRRT_123", "isResolved": true},
-				},
-			}),
-		),
-	)
-	gqlClient := githubv4.NewClient(mockedClient)
-	deps := BaseDeps{GQLClient: gqlClient}
-	serverTool := GranularResolveReviewThread(translations.NullTranslationHelper)
-	handler := serverTool.Handler(deps)
+	tests := []struct {
+		name             string
+		ghes             bool
+		resolutionReason *string
+		expectedReason   *string
+	}{
+		{
+			name:             "enabled variant forwards resolution reason",
+			resolutionReason: new("addressed"),
+			expectedReason:   new("ADDRESSED"),
+		},
+		{name: "GHES omits resolution reason", ghes: true, resolutionReason: new("addressed")},
+		{name: "without resolution reason"},
+	}
 
-	request := createMCPRequest(map[string]any{
-		"threadID": "PRRT_123",
-	})
-	result, err := handler(ContextWithDeps(context.Background(), deps), &request)
-	require.NoError(t, err)
-	assert.False(t, result.IsError)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockedClient := githubv4mock.NewMockedHTTPClient(
+				githubv4mock.NewMutationMatcher(
+					struct {
+						ResolveReviewThread struct {
+							Thread struct {
+								ID         githubv4.ID
+								IsResolved githubv4.Boolean
+							}
+						} `graphql:"resolveReviewThread(input: $input)"`
+					}{},
+					ResolveReviewThreadInput{
+						ThreadID:         githubv4.ID("PRRT_123"),
+						ResolutionReason: newGQLStringlikePtr[githubv4.String](tc.expectedReason),
+					},
+					nil,
+					githubv4mock.DataResponse(map[string]any{
+						"resolveReviewThread": map[string]any{
+							"thread": map[string]any{"id": "PRRT_123", "isResolved": true},
+						},
+					}),
+				),
+			)
+			gqlClient := githubv4.NewClient(mockedClient)
+			deps := BaseDeps{GQLClient: gqlClient}
+			serverTool := GranularResolveReviewThread(translations.NullTranslationHelper)
+			if tc.ghes {
+				serverTool = GranularResolveReviewThread(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES))
+			}
+			handler := serverTool.Handler(deps)
+
+			args := map[string]any{"threadID": "PRRT_123"}
+			if tc.resolutionReason != nil {
+				args["resolutionReason"] = *tc.resolutionReason
+			}
+			request := createMCPRequest(args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			assert.False(t, result.IsError)
+		})
+	}
 }
 
 func TestGranularUnresolveReviewThread(t *testing.T) {
@@ -1746,6 +1978,27 @@ func TestGranularUnresolveReviewThread(t *testing.T) {
 }
 
 func TestGranularSetIssueFields(t *testing.T) {
+	t.Run("mutation selects only issue identity", func(t *testing.T) {
+		transport := &sequencedGraphQLTransport{
+			t: t,
+			responses: []func(capturedGraphQLRequest) (int, string){
+				func(req capturedGraphQLRequest) (int, string) {
+					assert.Contains(t, req.Query, "issue{id,url}")
+					assert.NotContains(t, req.Query, "issueFieldValues")
+					assert.NotContains(t, req.Query, "number")
+					return http.StatusOK, `{"data":{"setIssueFieldValue":{"issue":{"id":"ISSUE_123","url":"https://github.com/owner/repo/issues/5"}}}}`
+				},
+			},
+		}
+		_, err := SetIssueFieldValues(context.Background(), githubv4.NewClient(&http.Client{Transport: transport}), SetIssueFieldValueInput{
+			IssueID: githubv4.ID("ISSUE_123"),
+			IssueFields: []IssueFieldCreateOrUpdateInput{{
+				FieldID: githubv4.ID("FIELD_1"), TextValue: githubv4.NewString("hello"),
+			}},
+		})
+		require.NoError(t, err)
+	})
+
 	t.Run("successful set with text value", func(t *testing.T) {
 		matchers := []githubv4mock.Matcher{
 			// Mock the issue ID query
@@ -1770,29 +2023,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 			),
 			// Mock the setIssueFieldValue mutation
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -1806,9 +2037,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -1945,29 +2175,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 				}),
 			),
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -1982,9 +2190,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -2059,29 +2266,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 				}),
 			),
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -2096,9 +2281,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -2173,29 +2357,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 				}),
 			),
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -2210,9 +2372,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -2264,29 +2425,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 				}),
 			),
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -2302,9 +2441,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -2356,29 +2494,7 @@ func TestGranularSetIssueFields(t *testing.T) {
 				}),
 			),
 			githubv4mock.NewMutationMatcher(
-				struct {
-					SetIssueFieldValue struct {
-						Issue struct {
-							ID     githubv4.ID
-							Number githubv4.Int
-							URL    githubv4.String
-						}
-						IssueFieldValues []struct {
-							TextValue struct {
-								Value string
-							} `graphql:"... on IssueFieldTextValue"`
-							SingleSelectValue struct {
-								Name string
-							} `graphql:"... on IssueFieldSingleSelectValue"`
-							DateValue struct {
-								Value string
-							} `graphql:"... on IssueFieldDateValue"`
-							NumberValue struct {
-								Value float64
-							} `graphql:"... on IssueFieldNumberValue"`
-						}
-					} `graphql:"setIssueFieldValue(input: $input)"`
-				}{},
+				setIssueFieldValueMutation{},
 				SetIssueFieldValueInput{
 					IssueID: githubv4.ID("ISSUE_123"),
 					IssueFields: []IssueFieldCreateOrUpdateInput{
@@ -2392,9 +2508,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 				githubv4mock.DataResponse(map[string]any{
 					"setIssueFieldValue": map[string]any{
 						"issue": map[string]any{
-							"id":     "ISSUE_123",
-							"number": 5,
-							"url":    "https://github.com/owner/repo/issues/5",
+							"id":  "ISSUE_123",
+							"url": "https://github.com/owner/repo/issues/5",
 						},
 					},
 				}),
@@ -2436,8 +2551,8 @@ func TestGranularSetIssueFields(t *testing.T) {
 
 func TestGranularAddIssueReaction(t *testing.T) {
 	mockReaction := &gogithub.Reaction{
-		ID:      gogithub.Ptr(int64(12345)),
-		Content: gogithub.Ptr("+1"),
+		ID:      new(int64(12345)),
+		Content: new("+1"),
 	}
 
 	tests := []struct {
@@ -2504,10 +2619,76 @@ func TestGranularAddIssueReaction(t *testing.T) {
 	}
 }
 
+func TestGranularRemoveIssueReaction(t *testing.T) {
+	tests := []struct {
+		name           string
+		mockedClient   *http.Client
+		args           map[string]any
+		expectedErrMsg string
+	}{
+		{
+			name: "remove reaction from issue successfully",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposIssuesReactionsByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusNoContent, nil),
+			}),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(42),
+				"reaction_id":  float64(12345),
+			},
+		},
+		{
+			name:         "missing reaction_id returns error",
+			mockedClient: MockHTTPClientWithHandlers(nil),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(42),
+			},
+			expectedErrMsg: "missing required parameter: reaction_id",
+		},
+		{
+			name: "API error",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposIssuesReactionsByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusNotFound, `{"message":"Not Found"}`),
+			}),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(42),
+				"reaction_id":  float64(12345),
+			},
+			expectedErrMsg: "failed to remove reaction from issue",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mustNewGHClient(t, tc.mockedClient)
+			deps := BaseDeps{Client: client}
+			serverTool := GranularRemoveIssueReaction(translations.NullTranslationHelper)
+			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			if tc.expectedErrMsg != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, getErrorResult(t, result).Text, tc.expectedErrMsg)
+				return
+			}
+			require.False(t, result.IsError)
+			assert.Equal(t, "reaction successfully removed from issue", getTextResult(t, result).Text)
+		})
+	}
+}
+
 func TestGranularAddIssueCommentReaction(t *testing.T) {
 	mockReaction := &gogithub.Reaction{
-		ID:      gogithub.Ptr(int64(67890)),
-		Content: gogithub.Ptr("heart"),
+		ID:      new(int64(67890)),
+		Content: new("heart"),
 	}
 
 	tests := []struct {
@@ -2564,10 +2745,76 @@ func TestGranularAddIssueCommentReaction(t *testing.T) {
 	}
 }
 
+func TestGranularRemoveIssueCommentReaction(t *testing.T) {
+	tests := []struct {
+		name           string
+		mockedClient   *http.Client
+		args           map[string]any
+		expectedErrMsg string
+	}{
+		{
+			name: "remove reaction from issue comment successfully",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposIssuesCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusNoContent, nil),
+			}),
+			args: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"comment_id":  float64(999),
+				"reaction_id": float64(67890),
+			},
+		},
+		{
+			name:         "missing comment_id returns error",
+			mockedClient: MockHTTPClientWithHandlers(nil),
+			args: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"reaction_id": float64(67890),
+			},
+			expectedErrMsg: "missing required parameter: comment_id",
+		},
+		{
+			name: "API error",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposIssuesCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusNotFound, `{"message":"Not Found"}`),
+			}),
+			args: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"comment_id":  float64(999),
+				"reaction_id": float64(67890),
+			},
+			expectedErrMsg: "failed to remove reaction from issue comment",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mustNewGHClient(t, tc.mockedClient)
+			deps := BaseDeps{Client: client}
+			serverTool := GranularRemoveIssueCommentReaction(translations.NullTranslationHelper)
+			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			if tc.expectedErrMsg != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, getErrorResult(t, result).Text, tc.expectedErrMsg)
+				return
+			}
+			require.False(t, result.IsError)
+			assert.Equal(t, "reaction successfully removed from issue comment", getTextResult(t, result).Text)
+		})
+	}
+}
+
 func TestGranularAddPullRequestReviewCommentReaction(t *testing.T) {
 	mockReaction := &gogithub.Reaction{
-		ID:      gogithub.Ptr(int64(54321)),
-		Content: gogithub.Ptr("rocket"),
+		ID:      new(int64(54321)),
+		Content: new("rocket"),
 	}
 
 	tests := []struct {
@@ -2620,6 +2867,72 @@ func TestGranularAddPullRequestReviewCommentReaction(t *testing.T) {
 				assert.Equal(t, "54321", response.ID)
 				assert.Equal(t, "https://api.github.com/repos/owner/repo/pulls/comments/888/reactions/54321", response.URL)
 			}
+		})
+	}
+}
+
+func TestGranularRemovePullRequestReviewCommentReaction(t *testing.T) {
+	tests := []struct {
+		name           string
+		mockedClient   *http.Client
+		args           map[string]any
+		expectedErrMsg string
+	}{
+		{
+			name: "remove reaction from PR review comment successfully",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposPullsCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusNoContent, nil),
+			}),
+			args: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"comment_id":  float64(888),
+				"reaction_id": float64(54321),
+			},
+		},
+		{
+			name:         "missing repo returns error",
+			mockedClient: MockHTTPClientWithHandlers(nil),
+			args: map[string]any{
+				"owner":       "owner",
+				"comment_id":  float64(888),
+				"reaction_id": float64(54321),
+			},
+			expectedErrMsg: "missing required parameter: repo",
+		},
+		{
+			name: "API error",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposPullsCommentsReactionsByOwnerByRepoByCommentID: mockResponse(t, http.StatusNotFound, `{"message":"Not Found"}`),
+			}),
+			args: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"comment_id":  float64(888),
+				"reaction_id": float64(54321),
+			},
+			expectedErrMsg: "failed to remove reaction from pull request review comment",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mustNewGHClient(t, tc.mockedClient)
+			deps := BaseDeps{Client: client}
+			serverTool := GranularRemovePullRequestReviewCommentReaction(translations.NullTranslationHelper)
+			require.NotNil(t, serverTool.Tool.Annotations.DestructiveHint)
+			assert.True(t, *serverTool.Tool.Annotations.DestructiveHint)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			if tc.expectedErrMsg != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, getErrorResult(t, result).Text, tc.expectedErrMsg)
+				return
+			}
+			require.False(t, result.IsError)
+			assert.Equal(t, "reaction successfully removed from pull request review comment", getTextResult(t, result).Text)
 		})
 	}
 }
