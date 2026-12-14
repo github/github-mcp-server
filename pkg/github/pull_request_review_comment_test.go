@@ -224,6 +224,21 @@ func TestCreatePullRequestReviewComment(t *testing.T) {
 			expectedToolErrMsg: "start_side requires start_line",
 		},
 		{
+			name: "start_line without start_side",
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"pull_number": float64(42),
+				"body":        "Consider extracting this into a separate method.",
+				"path":        "pkg/server.go",
+				"commit_id":   "abc123",
+				"line":        float64(14),
+				"start_line":  float64(10),
+			},
+			expectToolError:    true,
+			expectedToolErrMsg: "start_line requires start_side",
+		},
+		{
 			name: "API error when creating the comment",
 			requestArgs: map[string]any{
 				"owner":       "owner",

@@ -218,6 +218,9 @@ func buildPullRequestReviewCommentRequest(input CreatePullRequestReviewCommentIn
 		if input.StartSide != nil && input.StartLine == nil {
 			return request, "start_side requires start_line"
 		}
+		if input.StartLine != nil && input.StartSide == nil {
+			return request, "start_line requires start_side"
+		}
 	default:
 		return request, "subject_type must be line or file"
 	}
