@@ -76,6 +76,7 @@ type Manager struct {
 	mu               sync.Mutex
 	source           oauth2.TokenSource // refreshing source, set once authorized
 	tokenGeneration  uint64             // increments whenever source is replaced
+	refreshing       *refreshFlight     // active single-flight refresh for the current generation
 	status           flowStatus
 	flowID           string
 	pending          *UserAction
@@ -83,6 +84,12 @@ type Manager struct {
 	cancelFlow       context.CancelFunc // cancels the in-flight flow, if any
 	lastErr          error
 	refreshErrLogged bool // true once a refresh failure has been logged, reset on re-auth
+}
+
+type refreshFlight struct {
+	generation uint64
+	done       chan struct{}
+	token      string
 }
 
 // NewManager builds a Manager for the given configuration. A nil logger logs to
@@ -115,37 +122,109 @@ func (m *Manager) AccessToken() string {
 // token validation was in progress, without repeating a potentially blocking
 // refresh request.
 func (m *Manager) accessToken() (string, uint64) {
-	m.mu.Lock()
-	src := m.source
-	generation := m.tokenGeneration
-	m.mu.Unlock()
-	if src == nil {
-		return "", generation
-	}
-	// Refresh (if needed) happens here, off the lock, because ReuseTokenSource may
-	// make a blocking network call and holding m.mu would serialize every tool call.
-	tok, err := src.Token()
-	if err != nil {
-		// A refresh failure (expired GitHub App refresh token, revoked grant, or a
-		// network blip) leaves the session unauthorized and forces a re-login.
-		// Surface it once, otherwise it only manifests as a surprise re-authorization
-		// prompt. The oauth2 error carries the token endpoint's response, not the
-		// access or refresh token.
+	for {
 		m.mu.Lock()
-		if m.tokenGeneration == generation {
-			m.source = nil
-			if !m.refreshErrLogged {
-				m.refreshErrLogged = true
-				m.logger.Warn("OAuth token refresh failed; re-authorization required", "error", err)
-			}
+		src := m.source
+		generation := m.tokenGeneration
+		if src == nil {
+			m.mu.Unlock()
+			return "", generation
 		}
+		if flight := m.refreshing; flight != nil && flight.generation == generation {
+			m.mu.Unlock()
+			<-flight.done
+			if flight.token != "" {
+				return flight.token, generation
+			}
+			m.mu.Lock()
+			changed := m.tokenGeneration != generation
+			m.mu.Unlock()
+			if changed {
+				continue
+			}
+			return "", generation
+		}
+		flight := &refreshFlight{
+			generation: generation,
+			done:       make(chan struct{}),
+		}
+		m.refreshing = flight
 		m.mu.Unlock()
-		return "", generation
+
+		// Refresh (if needed) happens here, off the lock, because ReuseTokenSource may
+		// make a blocking network call and holding m.mu would serialize every tool call.
+		tok, err := src.Token()
+
+		m.mu.Lock()
+		if m.refreshing == flight {
+			m.refreshing = nil
+		}
+		if err != nil {
+			// A refresh failure (expired GitHub App refresh token, revoked grant, or a
+			// network blip) leaves the session unauthorized. Surface it once, otherwise
+			// it only manifests as a surprise re-authorization prompt. Retire the
+			// source only on terminal grant/client errors so transient failures can
+			// recover if the token endpoint comes back.
+			if m.tokenGeneration == generation {
+				if isTerminalRefreshError(err) {
+					m.source = nil
+				}
+				if !m.refreshErrLogged {
+					m.refreshErrLogged = true
+					m.logger.Warn("OAuth token refresh failed; re-authorization required", "error", err)
+				}
+			}
+			changed := m.tokenGeneration != generation
+			m.mu.Unlock()
+			close(flight.done)
+			if changed {
+				continue
+			}
+			return "", generation
+		}
+		if !tok.Valid() {
+			changed := m.tokenGeneration != generation
+			m.mu.Unlock()
+			close(flight.done)
+			if changed {
+				continue
+			}
+			return "", generation
+		}
+		if m.tokenGeneration != generation {
+			m.mu.Unlock()
+			close(flight.done)
+			continue
+		}
+		m.refreshErrLogged = false
+		flight.token = tok.AccessToken
+		m.mu.Unlock()
+		close(flight.done)
+		return tok.AccessToken, generation
 	}
-	if !tok.Valid() {
-		return "", generation
+}
+
+// isTerminalRefreshError reports whether a token refresh failure indicates
+// permanent grant/client rejection rather than a transient network, timeout,
+// or server error.
+func isTerminalRefreshError(err error) bool {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) {
+		return false
 	}
-	return tok.AccessToken, generation
+	if re.Response != nil && (re.Response.StatusCode >= http.StatusInternalServerError ||
+		re.Response.StatusCode == http.StatusRequestTimeout ||
+		re.Response.StatusCode == http.StatusTooManyRequests) {
+		return false
+	}
+	switch re.ErrorCode {
+	case "server_error", "temporarily_unavailable":
+		return false
+	case "":
+		return re.Response != nil && re.Response.StatusCode >= http.StatusBadRequest && re.Response.StatusCode < http.StatusInternalServerError
+	default:
+		return true
+	}
 }
 
 // HasToken reports whether a valid token is currently available.
@@ -376,6 +455,7 @@ func (m *Manager) complete(flowID string, tok *oauth2.Token, err error) {
 		refreshCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: tokenRefreshTimeout})
 		m.source = m.refreshConfig.TokenSource(refreshCtx, tok)
 		m.tokenGeneration++
+		m.refreshing = nil
 		m.refreshErrLogged = false
 		m.logger.Info("github authorization complete")
 	}
