@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,10 +33,10 @@ const (
 
 type deletePullRequestArtifactState struct {
 	PullRequestArtifactCoordinates
-	Operation    string `json:"operation"`
-	Name         string `json:"name"`
-	RepositoryID int64  `json:"repository_id"`
-	ExpiresAt    int64  `json:"expires_at"`
+	Operation      string `json:"operation"`
+	ArtifactNumber int    `json:"artifact_number"`
+	RepositoryID   int64  `json:"repository_id"`
+	ExpiresAt      int64  `json:"expires_at"`
 }
 
 func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFunc, name, title, description string, readOnly bool, methods []string,
@@ -46,7 +45,7 @@ func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFun
 	key := "TOOL_" + strings.ToUpper(name)
 	schema := issueDTOschema[In]()
 	schema.Properties["method"] = inventory.EnumSchema(methods...)
-	for _, field := range []string{"pull_number", "page", "perPage"} {
+	for _, field := range []string{"pull_number", "artifact_number", "page", "perPage"} {
 		if property := schema.Properties[field]; property != nil {
 			property.Minimum = new(1.0)
 		}
@@ -64,6 +63,9 @@ func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFun
 	if property := schema.Properties["perPage"]; property != nil {
 		property.Maximum = new(100.0)
 	}
+	if property := schema.Properties["type"]; property != nil {
+		property.Enum = []any{"generic", "embedded_html"}
+	}
 	st := NewToolWithSchemaOptions(ToolsetMetadataPullRequests, mcp.Tool{
 		Name: name, Description: t(key+"_DESCRIPTION", description),
 		InputSchema: schema,
@@ -71,24 +73,19 @@ func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFun
 			Title: t(key+"_USER_TITLE", title), ReadOnlyHint: readOnly,
 			DestructiveHint: new(!readOnly),
 		},
-	}, scopes.RequireAll(scopes.Repo), inventory.TypedSchemaOptions{
-		PreserveHandlerContent: true,
-		Output: &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-			reflect.TypeFor[json.RawMessage](): {Types: []string{"string", "integer"}},
-		}},
-	}, handler)
+	}, scopes.RequireAll(scopes.Repo), inventory.TypedSchemaOptions{PreserveHandlerContent: true}, handler)
 	st.FeatureRule = featureEnabledRule(FeatureFlagPullRequestArtifacts)
 	return st
 }
 
-// PullRequestArtifactRead lists pull request artifact versions, including bodies.
+// PullRequestArtifactRead lists artifacts or gets one artifact with its retained versions, including bodies.
 func PullRequestArtifactRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return newPullRequestArtifactTool(t, "pull_request_artifact_read", "Read pull request artifacts",
-		"List GitHub pull request artifact versions including their bodies. Names are sanitized for display; use the returned name_key, not name, for subsequent writes. commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Returns one page; request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
-		true, []string{"list"},
+		"List GitHub pull request artifacts or get one by PR-scoped artifact_number with a page of its retained versions, newest first, including bodies. Names are sanitized for display; use number for get, update, and delete, or name_key for publish. List commit_oid defaults to the current PR head; use all or an explicit commit OID to change the selection. Each call returns one page of artifacts (list) or versions (get); request next_page when present. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+		true, []string{"list", "get"},
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input PullRequestArtifactReadInput) (*mcp.CallToolResult, *PullRequestArtifactReadOutput, error) {
-			if input.Method != "list" {
-				return utils.NewToolResultError("method must be list"), nil, nil
+			if input.Method != "list" && input.Method != "get" {
+				return utils.NewToolResultError("method must be list or get"), nil, nil
 			}
 			if input.Page < 0 || input.PerPage < 0 || input.PerPage > 100 {
 				return utils.NewToolResultError("page must be positive and perPage must be between 1 and 100"), nil, nil
@@ -100,6 +97,50 @@ func PullRequestArtifactRead(t translations.TranslationHelperFunc) inventory.Ser
 				input.PerPage = 30
 			}
 			query := url.Values{"page": {strconv.Itoa(input.Page)}, "per_page": {strconv.Itoa(input.PerPage)}}
+			if input.Method == "get" {
+				if input.ArtifactNumber <= 0 || input.CommitOID != "" {
+					return utils.NewToolResultError("get requires a positive artifact_number and does not support commit_oid"), nil, nil
+				}
+				var response struct {
+					Artifact    *PullRequestArtifact         `json:"artifact"`
+					Versions    []PullRequestArtifactVersion `json:"versions"`
+					HasNextPage bool                         `json:"has_next_page"`
+				}
+				_, repository, failure := pullRequestArtifactRequest(ctx, deps, input.PullRequestArtifactCoordinates, strconv.Itoa(input.ArtifactNumber), http.MethodGet, query, nil, &response, 0, http.StatusOK)
+				if failure != nil {
+					return failure, nil, nil
+				}
+				if response.Artifact == nil {
+					return utils.NewToolResultError("invalid pull request artifact response: response omitted the artifact"), nil, nil
+				}
+				if err := validatePullRequestArtifact(response.Artifact); err != nil {
+					return utils.NewToolResultErrorFromErr("invalid pull request artifact response", err), nil, nil
+				}
+				if response.Artifact.Number != input.ArtifactNumber {
+					return utils.NewToolResultError("response artifact number does not match requested number"), nil, nil
+				}
+				if response.Versions == nil || len(response.Versions) > input.PerPage {
+					return utils.NewToolResultError("invalid pull request artifact versions response"), nil, nil
+				}
+				sanitizePullRequestArtifact(response.Artifact)
+				for i := range response.Versions {
+					if response.Versions[i].Version <= 0 {
+						return utils.NewToolResultError("invalid pull request artifact versions response: response omitted a version number"), nil, nil
+					}
+					sanitizePullRequestArtifactVersion(&response.Versions[i])
+				}
+				get := &GetPullRequestArtifactOutput{
+					Artifact: *response.Artifact, Versions: response.Versions, Page: input.Page, PerPage: input.PerPage,
+				}
+				if response.HasNextPage {
+					get.NextPage = input.Page + 1
+				}
+				output := &PullRequestArtifactReadOutput{Get: get}
+				return pullRequestArtifactResult(ctx, deps, repository, output), output, nil
+			}
+			if input.ArtifactNumber != 0 {
+				return utils.NewToolResultError("artifact_number is not supported for list"), nil, nil
+			}
 			if input.CommitOID != "" {
 				query.Set("commit_oid", input.CommitOID)
 			}
@@ -124,34 +165,41 @@ func PullRequestArtifactRead(t translations.TranslationHelperFunc) inventory.Ser
 		})
 }
 
-// PullRequestArtifactWrite upserts or deletes a pull request artifact by name.
+// PullRequestArtifactWrite publishes by name or updates or deletes by number.
 func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 	return newPullRequestArtifactTool(t, "pull_request_artifact_write", "Write pull request artifacts",
-		"Upsert or delete a GitHub pull request artifact using exactly one of name (the exact original name) or name_key (the lossless key returned by reads or writes), not its number or global ID. Never use a sanitized display name to address an existing artifact. Upsert requires body and optionally accepts commit_oid; creates a new artifact or replaces the named artifact's content. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later, and does not accept body or commit_oid. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
-		false, []string{"upsert", "delete"},
+		"Publish (create or replace) a GitHub pull request artifact by exact name or lossless name_key, or update or delete it by PR-scoped artifact_number. Publish requires a nonempty body and optionally accepts type and a full commit_oid; omitted type defaults to generic, so specify embedded_html when publishing HTML artifacts. Update requires a nonempty body, a full commit_oid, or both, and keeps the previous commit association when commit_oid is omitted. Delete requires explicit user confirmation through form elicitation with MCP protocol 2026-07-28 or later. Writes are not automatically retried. Repository access and the repository's pull_request_artifacts_api rollout are enforced by GitHub. Unavailable in lockdown mode.",
+		false, []string{"publish", "update", "delete"},
 		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, input PullRequestArtifactWriteInput) (*mcp.CallToolResult, *PullRequestArtifactWriteOutput, error) {
-			if input.NameKey != "" {
-				if input.Name != "" {
-					return utils.NewToolResultError("provide exactly one of name or name_key"), nil, nil
-				}
-				name, err := base64.RawURLEncoding.DecodeString(input.NameKey)
-				if err != nil || !utf8.Valid(name) || base64.RawURLEncoding.EncodeToString(name) != input.NameKey {
-					return utils.NewToolResultError("name_key must be a valid lossless key returned by artifact reads or writes"), nil, nil
-				}
-				input.Name = string(name)
-			}
-			if strings.TrimSpace(input.Name) == "" || input.Name == "." || input.Name == ".." || strings.ContainsAny(input.Name, "/\\") {
-				return utils.NewToolResultError("name must be a nonempty artifact path segment"), nil, nil
-			}
 			switch input.Method {
-			case "upsert":
-				if input.Body == nil {
-					return utils.NewToolResultError("body is required for upsert"), nil, nil
+			case "publish":
+				if input.ArtifactNumber != 0 {
+					return utils.NewToolResultError("artifact_number is not supported for publish"), nil, nil
+				}
+				if input.Type != "" && input.Type != "generic" && input.Type != "embedded_html" {
+					return utils.NewToolResultError("type must be generic or embedded_html"), nil, nil
+				}
+				if input.NameKey != "" {
+					if input.Name != "" {
+						return utils.NewToolResultError("provide exactly one of name or name_key"), nil, nil
+					}
+					name, err := base64.RawURLEncoding.DecodeString(input.NameKey)
+					if err != nil || !utf8.Valid(name) || base64.RawURLEncoding.EncodeToString(name) != input.NameKey {
+						return utils.NewToolResultError("name_key must be a valid lossless key returned by artifact reads or writes"), nil, nil
+					}
+					input.Name = string(name)
+				}
+				if strings.TrimSpace(input.Name) == "" || input.Name == "." || input.Name == ".." || strings.ContainsAny(input.Name, "/\\") {
+					return utils.NewToolResultError("name must be nonempty, cannot be . or .., and cannot contain slashes"), nil, nil
+				}
+				if input.Body == nil || *input.Body == "" {
+					return utils.NewToolResultError("a nonempty body is required for publish"), nil, nil
 				}
 				body := struct {
+					Type      string  `json:"type,omitempty"`
 					Body      string  `json:"body"`
 					CommitOID *string `json:"commit_oid,omitempty"`
-				}{*input.Body, input.CommitOID}
+				}{input.Type, *input.Body, input.CommitOID}
 				var artifact PullRequestArtifact
 				_, repository, failure := pullRequestArtifactRequest(ctx, deps, input.PullRequestArtifactCoordinates, input.Name, http.MethodPut, nil, body, &artifact, 0, http.StatusOK, http.StatusCreated)
 				if failure != nil {
@@ -166,24 +214,45 @@ func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.Se
 				sanitizePullRequestArtifact(&artifact)
 				output := &PullRequestArtifactWriteOutput{Artifact: &artifact}
 				return pullRequestArtifactResult(ctx, deps, repository, output), output, nil
+			case "update":
+				if input.ArtifactNumber <= 0 || input.Name != "" || input.NameKey != "" || input.Type != "" || (input.Body == nil && input.CommitOID == nil) || (input.Body != nil && *input.Body == "") {
+					return utils.NewToolResultError("update requires a positive artifact_number and a nonempty body, a commit_oid, or both; name, name_key, and type are not supported"), nil, nil
+				}
+				body := struct {
+					Body      *string `json:"body,omitempty"`
+					CommitOID *string `json:"commit_oid,omitempty"`
+				}{input.Body, input.CommitOID}
+				var artifact PullRequestArtifact
+				_, repository, failure := pullRequestArtifactRequest(ctx, deps, input.PullRequestArtifactCoordinates, strconv.Itoa(input.ArtifactNumber), http.MethodPatch, nil, body, &artifact, 0, http.StatusOK)
+				if failure != nil {
+					return failure, nil, nil
+				}
+				if err := validatePullRequestArtifact(&artifact); err != nil {
+					return utils.NewToolResultErrorFromErr("invalid pull request artifact response", err), nil, nil
+				}
+				if artifact.Number != input.ArtifactNumber {
+					return utils.NewToolResultError("response artifact number does not match requested number"), nil, nil
+				}
+				sanitizePullRequestArtifact(&artifact)
+				output := &PullRequestArtifactWriteOutput{Artifact: &artifact}
+				return pullRequestArtifactResult(ctx, deps, repository, output), output, nil
 			case "delete":
-				if input.Body != nil || input.CommitOID != nil {
-					return utils.NewToolResultError("body and commit_oid are not supported for delete"), nil, nil
+				if input.ArtifactNumber <= 0 || input.Name != "" || input.NameKey != "" || input.Type != "" || input.Body != nil || input.CommitOID != nil {
+					return utils.NewToolResultError("delete requires a positive artifact_number and does not support name, name_key, type, body, or commit_oid"), nil, nil
 				}
 				repositoryID, confirmation := confirmPullRequestArtifactDeletion(ctx, deps, req, input)
 				if confirmation != nil {
 					return confirmation, nil, nil
 				}
-				if _, _, failure := pullRequestArtifactRequest(ctx, deps, input.PullRequestArtifactCoordinates, input.Name, http.MethodDelete, nil, nil, nil, repositoryID, http.StatusNoContent); failure != nil {
+				if _, _, failure := pullRequestArtifactRequest(ctx, deps, input.PullRequestArtifactCoordinates, strconv.Itoa(input.ArtifactNumber), http.MethodDelete, nil, nil, nil, repositoryID, http.StatusNoContent); failure != nil {
 					return failure, nil, nil
 				}
 				output := &PullRequestArtifactWriteOutput{Deleted: &DeletePullRequestArtifactOutput{
-					PullNumber: input.PullNumber, Name: sanitize.PlainText(input.Name),
-					NameKey: base64.RawURLEncoding.EncodeToString([]byte(input.Name)), Message: "artifact deleted",
+					PullNumber: input.PullNumber, ArtifactNumber: input.ArtifactNumber, Message: "artifact deleted",
 				}}
 				return MarshalledTextResult(output), output, nil
 			default:
-				return utils.NewToolResultError("method must be upsert or delete"), nil, nil
+				return utils.NewToolResultError("method must be publish, update, or delete"), nil, nil
 			}
 		})
 }
@@ -203,7 +272,7 @@ func confirmPullRequestArtifactDeletion(ctx context.Context, deps ToolDependenci
 	if sealer == nil {
 		return 0, utils.NewToolResultError("Artifact deletion is unavailable because request-state protection is not configured.")
 	}
-	target := fmt.Sprintf("%s/%s#%d artifact %q", input.Owner, input.Repo, input.PullNumber, input.Name)
+	target := fmt.Sprintf("%s/%s#%d artifact #%d", input.Owner, input.Repo, input.PullNumber, input.ArtifactNumber)
 	response, ok := req.Params.InputResponses[deletePullRequestArtifactConfirmationID]
 	if !ok {
 		_, repository, failure := resolvePullRequestArtifactRepository(ctx, deps, input.PullRequestArtifactCoordinates)
@@ -213,7 +282,7 @@ func confirmPullRequestArtifactDeletion(ctx context.Context, deps ToolDependenci
 		state, err := json.Marshal(deletePullRequestArtifactState{
 			PullRequestArtifactCoordinates: input.PullRequestArtifactCoordinates,
 			Operation:                      "pull_request_artifact_write:delete",
-			Name:                           input.Name, RepositoryID: repository.GetID(),
+			ArtifactNumber:                 input.ArtifactNumber, RepositoryID: repository.GetID(),
 			ExpiresAt: time.Now().Add(deletePullRequestArtifactConfirmationTTL).Unix(),
 		})
 		if err != nil {
@@ -251,7 +320,7 @@ func confirmPullRequestArtifactDeletion(ctx context.Context, deps ToolDependenci
 	if err := json.Unmarshal(stateJSON, &state); err != nil {
 		return 0, utils.NewToolResultError("Artifact deletion confirmation state was invalid. The artifact was not deleted.")
 	}
-	if state.Operation != "pull_request_artifact_write:delete" || state.PullRequestArtifactCoordinates != input.PullRequestArtifactCoordinates || state.Name != input.Name || state.RepositoryID <= 0 {
+	if state.Operation != "pull_request_artifact_write:delete" || state.PullRequestArtifactCoordinates != input.PullRequestArtifactCoordinates || state.ArtifactNumber != input.ArtifactNumber || state.RepositoryID <= 0 {
 		return 0, utils.NewToolResultError("Artifact deletion target changed or confirmation state was invalid. The artifact was not deleted.")
 	}
 	if state.ExpiresAt <= time.Now().Unix() {
@@ -303,7 +372,7 @@ func resolvePullRequestArtifactRepository(ctx context.Context, deps ToolDependen
 	return client, repository, nil
 }
 
-func pullRequestArtifactRequest(ctx context.Context, deps ToolDependencies, coordinates PullRequestArtifactCoordinates, name, method string, query url.Values, body, output any, expectedRepositoryID int64, statuses ...int) (*gogithub.Response, *gogithub.Repository, *mcp.CallToolResult) {
+func pullRequestArtifactRequest(ctx context.Context, deps ToolDependencies, coordinates PullRequestArtifactCoordinates, identifier, method string, query url.Values, body, output any, expectedRepositoryID int64, statuses ...int) (*gogithub.Response, *gogithub.Repository, *mcp.CallToolResult) {
 	client, repository, failure := resolvePullRequestArtifactRepository(ctx, deps, coordinates)
 	if failure != nil {
 		return nil, nil, failure
@@ -312,8 +381,8 @@ func pullRequestArtifactRequest(ctx context.Context, deps ToolDependencies, coor
 		return nil, nil, utils.NewToolResultError("Repository identity changed after artifact deletion confirmation was requested. The artifact was not deleted.")
 	}
 	path := fmt.Sprintf("repositories/%d/pulls/%d/artifacts", repository.GetID(), coordinates.PullNumber)
-	if name != "" {
-		path += "/" + url.PathEscape(name)
+	if identifier != "" {
+		path += "/" + url.PathEscape(identifier)
 	}
 	if len(query) > 0 {
 		path += "?" + query.Encode()
@@ -342,28 +411,30 @@ func pullRequestArtifactRequest(ctx context.Context, deps ToolDependencies, coor
 }
 
 func validatePullRequestArtifact(artifact *PullRequestArtifact) error {
-	if artifact.Number <= 0 || strings.TrimSpace(artifact.Name) == "" {
+	if artifact.ID <= 0 || artifact.Number <= 0 || strings.TrimSpace(artifact.Name) == "" {
 		return fmt.Errorf("response omitted required artifact metadata")
 	}
-	// Storage IDs are opaque; preserve their wire representation rather than
-	// interpreting them as issue artifact IDs or accepting arbitrary JSON.
-	var id string
-	if err := json.Unmarshal(artifact.ID, &id); err == nil && id != "" {
-		return nil
-	}
-	var number uint64
-	if err := json.Unmarshal(artifact.ID, &number); err == nil && number > 0 {
-		return nil
-	}
-	return fmt.Errorf("response omitted a valid artifact ID")
+	return nil
 }
 
 func sanitizePullRequestArtifact(artifact *PullRequestArtifact) {
 	artifact.NameKey = base64.RawURLEncoding.EncodeToString([]byte(artifact.Name))
 	artifact.Name = sanitize.PlainText(artifact.Name)
+	artifact.Type = sanitize.PlainText(artifact.Type)
 	artifact.Body = sanitize.Content(artifact.Body)
-	if artifact.Creator != nil {
-		artifact.Creator.Login = sanitize.PlainText(artifact.Creator.Login)
+	sanitizePullRequestArtifactActor(artifact.Creator)
+	sanitizePullRequestArtifactActor(artifact.UpdatedByActor)
+}
+
+func sanitizePullRequestArtifactVersion(version *PullRequestArtifactVersion) {
+	version.Name = sanitize.PlainText(version.Name)
+	version.Body = sanitize.Content(version.Body)
+	sanitizePullRequestArtifactActor(version.Actor)
+}
+
+func sanitizePullRequestArtifactActor(actor *PullRequestArtifactCreator) {
+	if actor != nil {
+		actor.Login = sanitize.PlainText(actor.Login)
 	}
 }
 
