@@ -152,6 +152,10 @@ func Test_GetIssue(t *testing.T) {
 			{Login: new("octocat")},
 			{Login: new("mona")},
 		},
+		Milestone: &github.Milestone{
+			Number: new(7),
+			Title:  new("v1.0"),
+		},
 		Repository: &github.Repository{
 			Name: new("repo"),
 			Owner: &github.User{
@@ -295,6 +299,8 @@ func Test_GetIssue(t *testing.T) {
 			assert.Equal(t, tc.expectedIssue.GetState(), returnedIssue.State)
 			assert.Equal(t, tc.expectedIssue.GetHTMLURL(), returnedIssue.HTMLURL)
 			assert.Equal(t, tc.expectedIssue.GetUser().GetLogin(), returnedIssue.User.Login)
+			assert.Equal(t, tc.expectedIssue.GetMilestone().GetTitle(), returnedIssue.Milestone)
+			assert.Equal(t, tc.expectedIssue.GetMilestone().GetNumber(), returnedIssue.MilestoneNumber)
 
 			expectedAssignees := make([]string, 0, len(tc.expectedIssue.Assignees))
 			for _, assignee := range tc.expectedIssue.Assignees {

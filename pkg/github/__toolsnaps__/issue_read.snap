@@ -488,6 +488,10 @@
           "milestone": {
             "type": "string"
           },
+          "milestone_number": {
+            "description": "Milestone number, for issue_write and update_issue_milestone.",
+            "type": "integer"
+          },
           "number": {
             "type": "integer"
           },

@@ -36,6 +36,7 @@ func typedIssueDeps(t *testing.T) BaseDeps {
 	handlers := map[string]http.HandlerFunc{
 		"GET /orgs/{owner}/issue-types":                                     mockResponse(t, http.StatusOK, types),
 		"GET /repos/{owner}/{repo}/issue-types":                             mockResponse(t, http.StatusOK, types),
+		GetReposMilestonesByOwnerByRepo:                                     mockResponse(t, http.StatusOK, []*github.Milestone{{Number: new(3), Title: new("v1.0"), State: new("open"), OpenIssues: new(2), ClosedIssues: new(1)}}),
 		string(endpointGetIssue):                                            mockResponse(t, http.StatusOK, relatedIssue),
 		string(endpointAddBlock):                                            mockResponse(t, http.StatusCreated, subject),
 		string(endpointRemoveBlk):                                           mockResponse(t, http.StatusOK, subject),
@@ -88,7 +89,7 @@ func typedIssueDeps(t *testing.T) BaseDeps {
 func TestTypedIssueOutputs(t *testing.T) {
 	translate := translations.NullTranslationHelper
 	tools := []inventory.ServerTool{
-		IssueRead(translate), ListIssueTypes(translate), ListIssueFields(translate), AddIssueComment(translate),
+		IssueRead(translate), ListIssueTypes(translate), ListIssueFields(translate), ListMilestones(translate), AddIssueComment(translate),
 		UpdateIssueComment(translate), IssueDependencyRead(translate), IssueDependencyWrite(translate), FindDuplicate(translate),
 	}
 	// These tools remain feature-gated in production. Enable their existing
@@ -100,6 +101,7 @@ func TestTypedIssueOutputs(t *testing.T) {
 	const commentText = `{"id":"42","url":"https://github.com/owner/repo/issues/123#issuecomment-42"}`
 	const reactionText = `{"id":"9","url":"https://api.github.com/repos/owner/repo/issues/123/reactions/9"}`
 	const blockedText = `{"issues":[{"number":7,"title":"Blocker","state":"OPEN","url":"https://github.com/owner/repo/issues/7","repository":"owner/repo"}],"pageInfo":{"hasNextPage":false,"nextPage":0}}`
+	const milestonesText = `{"firstPage":0,"items":[{"number":3,"title":"v1.0","state":"open","open_issues":2,"closed_issues":1}],"lastPage":0,"nextPage":0,"prevPage":0}`
 	const dependencyRefs = `"blocked_issue":{"number":123,"title":"Subject","state":"OPEN","url":"https://github.com/owner/repo/issues/123","repository":"owner/repo"},"blocking_issue":{"number":7,"title":"Blocker","state":"OPEN","url":"https://github.com/owner/repo/issues/7","repository":"owner/repo"}`
 	calls := []struct {
 		name       string
@@ -112,6 +114,7 @@ func TestTypedIssueOutputs(t *testing.T) {
 		{name: "list_issue_types", args: map[string]any{"owner": "owner", "repo": "repo"}, text: `[{"id":1,"name":"Bug","is_enabled":false}]`, structured: `[{"id":1,"name":"Bug","is_enabled":false}]`},
 		{name: "list_issue_fields", args: map[string]any{"owner": "owner"}, text: `[{"id":"IF_1","full_database_id":99,"name":"Priority","description":"Importance","data_type":"SINGLE_SELECT","visibility":"ALL","options":[{"id":"OPT_1","name":"High","color":"red","priority":0}]}]`, structured: `[{"id":"IF_1","full_database_id":99,"name":"Priority","description":"Importance","data_type":"SINGLE_SELECT","visibility":"ALL","options":[{"id":"OPT_1","name":"High","color":"red","priority":0}]}]`},
 		{name: "list_issue_fields", args: map[string]any{"owner": "owner", "repo": "repo"}, text: `[{"id":"IF_1","full_database_id":99,"name":"Priority","description":"Importance","data_type":"SINGLE_SELECT","visibility":"ALL","options":[{"id":"OPT_1","name":"High","color":"red","priority":0}]}]`, structured: `[{"id":"IF_1","full_database_id":99,"name":"Priority","description":"Importance","data_type":"SINGLE_SELECT","visibility":"ALL","options":[{"id":"OPT_1","name":"High","color":"red","priority":0}]}]`},
+		{name: "list_milestones", args: map[string]any{"owner": "owner", "repo": "repo", "state": "all", "page": "0", "perPage": "0"}, text: milestonesText, structured: milestonesText},
 		{name: "add_issue_comment", args: map[string]any{"owner": "owner", "repo": "repo", "issue_number": "123.0", "body": "Hello"}, text: commentText, structured: `{"id":"42","html_url":"https://github.com/owner/repo/issues/123#issuecomment-42"}`},
 		{name: "add_issue_comment", args: map[string]any{"owner": "owner", "repo": "repo", "issue_number": "123", "reaction": "heart"}, text: reactionText, structured: `{"id":"9"}`},
 		{name: "add_issue_comment", args: map[string]any{"owner": "owner", "repo": "repo", "issue_number": "123", "body": "Hello", "reaction": "heart"}, text: `{"comment":` + commentText + `,"reaction":` + reactionText + `}`, structured: `{"comment":{"id":"42","html_url":"https://github.com/owner/repo/issues/123#issuecomment-42"},"reaction":{"id":"9"}}`},
@@ -208,6 +211,7 @@ func TestTypedIssueOutputs(t *testing.T) {
 			}{
 				{"list_issue_types", map[string]any{}, "missing required parameter: owner"},
 				{"list_issue_fields", map[string]any{"owner": "owner", "repo": nil}, "parameter repo is not of type string"},
+				{"list_milestones", map[string]any{"owner": "owner", "repo": "repo", "state": "pending"}, "state"},
 				{"add_issue_comment", map[string]any{"owner": "owner", "repo": "repo", "issue_number": 123}, "at least one of body or reaction is required"},
 				{"add_issue_comment", map[string]any{"owner": "owner", "repo": "repo", "issue_number": 123, "body": "Hello", "comment_id": 42}, "comment_id cannot be combined with body"},
 				{"update_issue_comment", map[string]any{"owner": "owner", "repo": "repo", "comment_id": "1.5", "body": "Hello"}, "non-integer numeric value"},
