@@ -47,6 +47,8 @@ func Test_UpdateRepository(t *testing.T) {
 		topicsStatus   int
 		expectedCalls  []apiCall
 		expectedErrMsg string
+		// unexpectedErrMsg must not be in the error message.
+		unexpectedErrMsg string
 	}{
 		{
 			name: "updates only the provided settings",
@@ -147,6 +149,27 @@ func Test_UpdateRepository(t *testing.T) {
 			expectedErrMsg: "repository topics were updated, but failed to update the other repository settings",
 		},
 		{
+			name:         "topics update fails after the repository is unarchived",
+			requestArgs:  map[string]any{"owner": "owner", "repo": "repo", "topics": []any{"active"}, "archived": false},
+			topicsStatus: http.StatusUnprocessableEntity,
+			expectedCalls: []apiCall{
+				{method: http.MethodPatch, body: map[string]any{"archived": false}},
+				{method: http.MethodPut, body: map[string]any{"names": []any{"active"}}},
+			},
+			// The repository stays unarchived, so the error tells that the settings were updated.
+			expectedErrMsg: "repository settings were updated, but failed to update repository topics",
+		},
+		{
+			name:        "unarchive fails and topics are not replaced",
+			requestArgs: map[string]any{"owner": "owner", "repo": "repo", "topics": []any{"active"}, "archived": false},
+			patchStatus: http.StatusForbidden,
+			expectedCalls: []apiCall{
+				{method: http.MethodPatch, body: map[string]any{"archived": false}},
+			},
+			expectedErrMsg:   "failed to update repository",
+			unexpectedErrMsg: "topics were updated",
+		},
+		{
 			name:           "topics update fails",
 			requestArgs:    map[string]any{"owner": "owner", "repo": "repo", "topics": []any{"Invalid Topic"}},
 			topicsStatus:   http.StatusUnprocessableEntity,
@@ -190,7 +213,11 @@ func Test_UpdateRepository(t *testing.T) {
 
 			if tc.expectedErrMsg != "" {
 				require.True(t, result.IsError)
-				assert.Contains(t, getErrorResult(t, result).Text, tc.expectedErrMsg)
+				errorText := getErrorResult(t, result).Text
+				assert.Contains(t, errorText, tc.expectedErrMsg)
+				if tc.unexpectedErrMsg != "" {
+					assert.NotContains(t, errorText, tc.unexpectedErrMsg)
+				}
 				return
 			}
 
