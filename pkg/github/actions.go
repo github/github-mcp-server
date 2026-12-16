@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	sdkjson "github.com/segmentio/encoding/json"
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	actionsMethodListWorkflowRuns         = "list_workflow_runs"
 	actionsMethodListWorkflowJobs         = "list_workflow_jobs"
 	actionsMethodListWorkflowArtifacts    = "list_workflow_run_artifacts"
+	actionsMethodListPendingDeployments   = "list_pending_deployments"
 	actionsMethodGetWorkflow              = "get_workflow"
 	actionsMethodGetWorkflowRun           = "get_workflow_run"
 	actionsMethodGetWorkflowJob           = "get_workflow_job"
@@ -45,6 +47,7 @@ const (
 	actionsMethodRerunFailedJobs          = "rerun_failed_jobs"
 	actionsMethodCancelWorkflowRun        = "cancel_workflow_run"
 	actionsMethodDeleteWorkflowRunLogs    = "delete_workflow_run_logs"
+	actionsMethodReviewPendingDeployments = "review_pending_deployments"
 )
 
 // handleFailedJobLogs gets logs for all failed jobs in a workflow run
@@ -201,7 +204,7 @@ func ActionsList(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: actionsListOutputSchema(),
 			Description: t("TOOL_ACTIONS_LIST_DESCRIPTION",
 				`Tools for listing GitHub Actions resources.
-Use this tool to list workflows in a repository, or list workflow runs, jobs, and artifacts for a specific workflow or workflow run.
+Use this tool to list workflows in a repository, or list workflow runs, jobs, artifacts, and pending deployment reviews for a specific workflow or workflow run.
 `),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_ACTIONS_LIST_USER_TITLE", "List GitHub Actions workflows in a repository"),
@@ -228,7 +231,7 @@ Use this tool to list workflows in a repository, or list workflow runs, jobs, an
 						Description: `The unique identifier of the resource. This will vary based on the "method" provided, so ensure you provide the correct ID:
 - Do not provide any resource ID for 'list_workflows' method.
 - Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'list_workflow_runs' method, or omit to list all workflow runs in the repository.
-- Provide a workflow run ID for 'list_workflow_jobs' and 'list_workflow_run_artifacts' methods.
+- Provide a workflow run ID for 'list_workflow_jobs', 'list_workflow_run_artifacts', and 'list_pending_deployments' methods.
 `,
 					},
 					"workflow_runs_filter": {
@@ -345,7 +348,7 @@ Use this tool to list workflows in a repository, or list workflow runs, jobs, an
 					return utils.NewToolResultError(fmt.Sprintf("missing required parameter for method %s: resource_id", method)), nil, nil
 				}
 
-				// resource ID must be an integer for jobs and artifacts
+				// These methods take a workflow run ID.
 				resourceIDInt, parseErr = strconv.ParseInt(resourceID, 10, 64)
 				if parseErr != nil {
 					return utils.NewToolResultError(fmt.Sprintf("invalid resource_id, must be an integer for method %s: %v", method, parseErr)), nil, nil
@@ -362,6 +365,12 @@ Use this tool to list workflows in a repository, or list workflow runs, jobs, an
 			case actionsMethodListWorkflowJobs:
 				result, payload, err := listWorkflowJobs(ctx, client, args.WorkflowJobsFilter, owner, repo, resourceIDInt, pagination)
 				return attachIFC(result), payload, err
+			case actionsMethodListPendingDeployments:
+				result, data := pendingDeployments(ctx, client, owner, repo, resourceIDInt, nil)
+				if result.IsError {
+					return result, nil, nil
+				}
+				return attachIFC(result), &ActionsListOutput{Method: actionsMethodListPendingDeployments, PendingDeployments: data}, nil
 			case actionsMethodListWorkflowArtifacts:
 				result, payload, err := listWorkflowArtifacts(ctx, client, owner, repo, resourceIDInt, pagination)
 				return attachIFC(result), payload, err
@@ -482,7 +491,7 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 		mcp.Tool{
 			Name:         "actions_run_trigger",
 			OutputSchema: actionsRunTriggerOutputSchema(),
-			Description:  t("TOOL_ACTIONS_RUN_TRIGGER_DESCRIPTION", "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, and deleting workflow run logs."),
+			Description:  t("TOOL_ACTIONS_RUN_TRIGGER_DESCRIPTION", "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, reviewing pending deployments, and deleting workflow run logs."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:           t("TOOL_ACTIONS_RUN_TRIGGER_USER_TITLE", "Trigger GitHub Actions workflow actions"),
 				ReadOnlyHint:    false,
@@ -517,6 +526,21 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 						Description: "Inputs the workflow accepts. Only used for 'run_workflow' method.",
 						Properties:  map[string]*jsonschema.Schema{},
 					},
+					"environment_ids": {
+						Type:        "array",
+						Items:       &jsonschema.Schema{Type: "integer", Minimum: new(1.0)},
+						MinItems:    new(1),
+						Description: "Environment IDs from list_pending_deployments to approve or reject. Required for review_pending_deployments.",
+					},
+					"state": {
+						Type:        "string",
+						Enum:        []any{"approved", "rejected"},
+						Description: "Decision for the specified environments. Required for review_pending_deployments.",
+					},
+					"comment": {
+						Type:        "string",
+						Description: "Comment accompanying the decision. Required for review_pending_deployments.",
+					},
 					"run_id": {
 						Type:        "number",
 						Description: "The ID of the workflow run. Required for all methods except 'run_workflow'.",
@@ -526,7 +550,13 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ActionsRunTriggerInput) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, call *mcp.CallToolRequest, args ActionsRunTriggerInput) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {
+			// SDK schema validation uses float64. Read the exact IDs for writes.
+			if args.Method == actionsMethodReviewPendingDeployments {
+				if _, err := sdkjson.Parse(call.Params.Arguments, &args, sdkjson.DontMatchCaseInsensitiveStructFields); err != nil {
+					return utils.NewToolResultErrorFromErr("invalid deployment review", err), nil, nil
+				}
+			}
 			owner, repo, method := args.Owner, args.Repo, args.Method
 			workflowID, ref, runID, inputs := args.WorkflowID, args.Ref, args.RunID, args.Inputs
 
@@ -556,6 +586,24 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 				return rerunFailedJobs(ctx, client, owner, repo, int64(runID))
 			case actionsMethodCancelWorkflowRun:
 				return cancelWorkflowRun(ctx, client, owner, repo, int64(runID))
+			case actionsMethodReviewPendingDeployments:
+				if len(args.EnvironmentIDs) == 0 {
+					return utils.NewToolResultError("environment_ids is required for review_pending_deployments"), nil, nil
+				}
+				if args.State != "approved" && args.State != "rejected" {
+					return utils.NewToolResultError("state must be approved or rejected"), nil, nil
+				}
+				if args.Comment == nil {
+					return utils.NewToolResultError("comment is required for review_pending_deployments"), nil, nil
+				}
+				result, data := pendingDeployments(ctx, client, owner, repo, int64(runID), &github.PendingDeploymentsRequest{
+					EnvironmentIDs: args.EnvironmentIDs, State: args.State, Comment: *args.Comment,
+				})
+				if result.IsError {
+					return result, nil, nil
+				}
+				result = attachRepoVisibilityIFCLabel(ctx, deps, client, owner, repo, result, ifc.LabelActionsResult)
+				return result, &ActionsRunTriggerOutput{Method: actionsMethodReviewPendingDeployments, Deployments: data}, nil
 			case actionsMethodDeleteWorkflowRunLogs:
 				return deleteWorkflowRunLogs(ctx, client, owner, repo, int64(runID))
 			default:
@@ -804,6 +852,37 @@ func listWorkflowJobs(ctx context.Context, client *github.Client, filter Actions
 	}
 
 	return utils.NewToolResultText(string(r)), &ActionsListOutput{Method: actionsMethodListWorkflowJobs, Jobs: &response.Jobs}, nil
+}
+
+// Preserve the REST arrays verbatim. go-github drops empty reviewers, null
+// timer timestamps and deployment fields such as production_environment.
+func pendingDeployments(ctx context.Context, client *github.Client, owner, repo string, runID int64, review *github.PendingDeploymentsRequest) (*mcp.CallToolResult, json.RawMessage) {
+	if runID <= 0 {
+		return utils.NewToolResultError("workflow run ID must be positive"), nil
+	}
+	repoPath, err := repositoryAPIPath(owner, repo)
+	if err != nil {
+		return utils.NewToolResultError(err.Error()), nil
+	}
+	path := fmt.Sprintf("%s/actions/runs/%d/pending_deployments", repoPath, runID)
+	method := http.MethodGet
+	var body any
+	if review != nil {
+		method, body = http.MethodPost, review
+	}
+	req, err := client.NewRequest(ctx, method, path, body)
+	if err != nil {
+		return utils.NewToolResultErrorFromErr("failed to create pending deployments request", err), nil
+	}
+	var data json.RawMessage
+	resp, err := client.Do(req, &data)
+	if err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, "pending deployments request failed", resp, err), nil
+	}
+	if len(data) == 0 || data[0] != '[' {
+		return utils.NewToolResultError("expected an array of deployments"), nil
+	}
+	return utils.NewToolResultText(string(data)), data
 }
 
 func listWorkflowArtifacts(ctx context.Context, client *github.Client, owner, repo string, resourceID int64, pagination PaginationParams) (*mcp.CallToolResult, *ActionsListOutput, error) {
