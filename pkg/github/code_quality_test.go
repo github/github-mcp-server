@@ -460,6 +460,46 @@ func Test_ListCodeQualityFindings(t *testing.T) {
 			expectError:    true,
 			expectedErrMsg: "missing required parameter: repo",
 		},
+		{
+			name:         "dot owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner": ".",
+				"repo":  "repo",
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir owner path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner": "..",
+				"repo":  "repo",
+			},
+			expectError:    true,
+			expectedErrMsg: "owner cannot be a dot path segment",
+		},
+		{
+			name:         "dot repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  ".",
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
+		{
+			name:         "parent dir repo path segment",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "..",
+			},
+			expectError:    true,
+			expectedErrMsg: "repo cannot be a dot path segment",
+		},
 	}
 
 	for _, tc := range tests {

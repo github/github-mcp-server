@@ -51,17 +51,8 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 		},
 		scopes.PublicRead(scopes.Repo),
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GetCodeQualityFindingInput) (*mcp.CallToolResult, *CodeQualityFindingOutput, error) {
-			if args.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
-			}
-			if args.Owner == "." || args.Owner == ".." {
-				return utils.NewToolResultError("owner cannot be a dot path segment"), nil, nil
-			}
-			if args.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), nil, nil
-			}
-			if args.Repo == "." || args.Repo == ".." {
-				return utils.NewToolResultError("repo cannot be a dot path segment"), nil, nil
+			if errMsg := validateCodeQualityRepo(args.Owner, args.Repo); errMsg != "" {
+				return utils.NewToolResultError(errMsg), nil, nil
 			}
 			if args.FindingNumber == 0 {
 				return utils.NewToolResultError("missing required parameter: findingNumber"), nil, nil
@@ -162,11 +153,8 @@ func ListCodeQualityFindings(t translations.TranslationHelperFunc) inventory.Ser
 			ValidationInputSchema: inventory.CloneSchemaWithoutDefaults(schema),
 		},
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ListCodeQualityFindingsInput) (*mcp.CallToolResult, CodeQualityFindingsOutput, error) {
-			if args.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), CodeQualityFindingsOutput{}, nil
-			}
-			if args.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), CodeQualityFindingsOutput{}, nil
+			if errMsg := validateCodeQualityRepo(args.Owner, args.Repo); errMsg != "" {
+				return utils.NewToolResultError(errMsg), CodeQualityFindingsOutput{}, nil
 			}
 
 			pagination := securityCursorPagination(args.PerPage, args.After)
@@ -248,6 +236,22 @@ func ListCodeQualityFindings(t translations.TranslationHelperFunc) inventory.Ser
 		},
 		normalizeTypedReadArguments(nil, false),
 	)
+}
+
+func validateCodeQualityRepo(owner, repo string) string {
+	if owner == "" {
+		return "missing required parameter: owner"
+	}
+	if owner == "." || owner == ".." {
+		return "owner cannot be a dot path segment"
+	}
+	if repo == "" {
+		return "missing required parameter: repo"
+	}
+	if repo == "." || repo == ".." {
+		return "repo cannot be a dot path segment"
+	}
+	return ""
 }
 
 func marshalLegacyCodeQualityFinding(rawFinding json.RawMessage) ([]byte, error) {
