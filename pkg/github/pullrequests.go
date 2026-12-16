@@ -1289,7 +1289,7 @@ func AddReplyToPullRequestComment(t translations.TranslationHelperFunc) inventor
 		mcp.Tool{
 			Name:         "add_reply_to_pull_request_comment",
 			OutputSchema: pullRequestCommentReplyOutputSchema(),
-			Description:  t("TOOL_ADD_REPLY_TO_PULL_REQUEST_COMMENT_DESCRIPTION", "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required."),
+			Description:  t("TOOL_ADD_REPLY_TO_PULL_REQUEST_COMMENT_DESCRIPTION", "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required. While the user has a pending review on the pull request, reply instead with add_comment_to_pending_review (or add_pull_request_review_comment) and the thread's node ID, so the reply is submitted with the review."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_ADD_REPLY_TO_PULL_REQUEST_COMMENT_USER_TITLE", "Add reply to pull request comment"),
 				ReadOnlyHint: false,
@@ -2307,10 +2307,13 @@ func ResolveReviewThreadWithReason(ctx context.Context, client *githubv4.Client,
 }
 
 // AddCommentToPendingReviewParams contains the parameters for adding a comment to a pending review.
+// A ThreadID makes the comment a reply in that existing review thread; the
+// path, subject type and diff position then do not apply.
 type AddCommentToPendingReviewParams struct {
 	Owner       string
 	Repo        string
 	PullNumber  int32
+	ThreadID    string
 	Path        string
 	Body        string
 	SubjectType string
@@ -2320,11 +2323,16 @@ type AddCommentToPendingReviewParams struct {
 	StartSide   *string
 }
 
-// AddCommentToPendingReviewCall adds a review comment to the viewer's pending pull request review.
+// AddCommentToPendingReviewCall adds a review comment to the viewer's pending pull request review,
+// either as a new review thread or as a reply in an existing one.
 func AddCommentToPendingReviewCall(ctx context.Context, client *githubv4.Client, params AddCommentToPendingReviewParams) (*mcp.CallToolResult, error) {
 	review, result := getPendingPullRequestReviewForViewer(ctx, client, params.Owner, params.Repo, params.PullNumber)
 	if result != nil {
 		return result, nil
+	}
+
+	if params.ThreadID != "" {
+		return addReplyToPendingReview(ctx, client, review, params.ThreadID, params.Body)
 	}
 
 	// Create a new review thread comment on the review.
@@ -2363,6 +2371,40 @@ func AddCommentToPendingReviewCall(ctx context.Context, client *githubv4.Client,
 	}
 
 	return utils.NewToolResultText("pull request review comment successfully added to pending review"), nil
+}
+
+// addReplyToPendingReview replies in an existing review thread as part of the
+// pending review, so the reply is published when the review is submitted.
+func addReplyToPendingReview(ctx context.Context, client *githubv4.Client, review *githubv4.ID, threadID, body string) (*mcp.CallToolResult, error) {
+	var addPullRequestReviewThreadReplyMutation struct {
+		AddPullRequestReviewThreadReply struct {
+			Comment struct {
+				ID githubv4.ID
+			}
+		} `graphql:"addPullRequestReviewThreadReply(input: $input)"`
+	}
+
+	if err := client.Mutate(
+		ctx,
+		&addPullRequestReviewThreadReplyMutation,
+		githubv4.AddPullRequestReviewThreadReplyInput{
+			PullRequestReviewThreadID: githubv4.ID(threadID),
+			Body:                      githubv4.String(body),
+			PullRequestReviewID:       review,
+		},
+		nil,
+	); err != nil {
+		return ghErrors.NewGitHubGraphQLErrorResponse(ctx,
+			"failed to add reply to pending review",
+			err,
+		), nil
+	}
+
+	if addPullRequestReviewThreadReplyMutation.AddPullRequestReviewThreadReply.Comment.ID == nil {
+		return utils.NewToolResultError("Failed to add reply to pending review. Check that the thread ID is the node ID (PRRT_...) of a review thread on this pull request."), nil
+	}
+
+	return utils.NewToolResultText("pull request review reply successfully added to pending review"), nil
 }
 
 type pendingReviewAuthor struct {
@@ -2485,9 +2527,13 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 				Type:        "number",
 				Description: "Pull request number",
 			},
+			"threadId": {
+				Type:        "string",
+				Description: "The node ID of an existing review thread to reply to (e.g., PRRT_kwDOxxx), from pull_request_read with method get_review_comments. Not the numeric comment ID that add_reply_to_pull_request_comment takes. When set, the comment is a reply in that thread, and path, subjectType, line, side, startLine and startSide are ignored.",
+			},
 			"path": {
 				Type:        "string",
-				Description: "The relative path to the file that necessitates a comment",
+				Description: "The relative path to the file that necessitates a comment. Required unless threadId is provided.",
 			},
 			"body": {
 				Type:        "string",
@@ -2495,7 +2541,7 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 			},
 			"subjectType": {
 				Type:        "string",
-				Description: "The level at which the comment is targeted",
+				Description: "The level at which the comment is targeted. Required unless threadId is provided.",
 				Enum:        []any{"FILE", "LINE"},
 			},
 			"line": {
@@ -2517,7 +2563,7 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 				Enum:        []any{"LEFT", "RIGHT"},
 			},
 		},
-		Required: []string{"owner", "repo", "pullNumber", "path", "body", "subjectType"},
+		Required: []string{"owner", "repo", "pullNumber", "body"},
 	}
 
 	st := NewTool[AddCommentToPendingReviewInput, *RepositoryMessageOutput](
@@ -2525,7 +2571,7 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 		mcp.Tool{
 			Name:         "add_comment_to_pending_review",
 			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
-			Description:  t("TOOL_ADD_COMMENT_TO_PENDING_REVIEW_DESCRIPTION", "Add review comment to the requester's latest pending pull request review. A pending review needs to already exist to call this (check with the user if not sure)."),
+			Description:  t("TOOL_ADD_COMMENT_TO_PENDING_REVIEW_DESCRIPTION", "Add review comment to the requester's latest pending pull request review, either on the diff or, with threadId, as a reply in an existing review thread. A pending review needs to already exist to call this (check with the user if not sure)."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_ADD_COMMENT_TO_PENDING_REVIEW_USER_TITLE", "Add review comment to the requester's latest pending pull request review"),
 				ReadOnlyHint: false,
@@ -2550,18 +2596,13 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
-			path, err := RequiredParam[string](args, "path")
-			if err != nil {
-				return utils.NewToolResultError(err.Error()), nil, nil
-			}
 			body, err := RequiredParam[string](args, "body")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
-			subjectType, err := RequiredParam[string](args, "subjectType")
-			if err != nil {
-				return utils.NewToolResultError(err.Error()), nil, nil
-			}
+			threadID, _ := OptionalParam[string](args, "threadId")
+			path, _ := OptionalParam[string](args, "path")
+			subjectType, _ := OptionalParam[string](args, "subjectType")
 			line, err := OptionalIntParam(args, "line")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
@@ -2599,6 +2640,7 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 				Owner:       owner,
 				Repo:        repo,
 				PullNumber:  int32(pullNumber), // #nosec G115 - PR numbers are always small positive integers
+				ThreadID:    threadID,
 				Path:        path,
 				Body:        body,
 				SubjectType: subjectType,

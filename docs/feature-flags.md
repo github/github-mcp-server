@@ -419,13 +419,14 @@ as output formatting) won't appear here.
   - `body`: The comment body (string, required)
   - `line`: The line number in the diff to comment on (optional) (number, optional)
   - `owner`: Repository owner (username or organization) (string, required)
-  - `path`: The relative path of the file to comment on (string, required)
+  - `path`: The relative path of the file to comment on (required unless threadID is provided) (string, optional)
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
   - `side`: The side of the diff to comment on (optional) (string, optional)
   - `startLine`: The start line of a multi-line comment (optional) (number, optional)
   - `startSide`: The start side of a multi-line comment (optional) (string, optional)
-  - `subjectType`: The subject type of the comment (string, required)
+  - `subjectType`: The subject type of the comment (required unless threadID is provided) (string, optional)
+  - `threadID`: The node ID of an existing review thread to reply to (e.g., PRRT_kwDOxxx), from pull_request_read with method get_review_comments; not a numeric comment ID. When set, path, subjectType, line, side, startLine and startSide are ignored (optional) (string, optional)
 
 - **add_pull_request_review_comment_reaction** - Add Pull Request Review Comment Reaction
   - **OAuth Challenge Scopes**: `repo`

@@ -87,9 +87,10 @@ type AddCommentToPendingReviewInput struct {
 	Owner       string  `json:"owner"`
 	Repo        string  `json:"repo"`
 	PullNumber  int     `json:"pullNumber"`
-	Path        string  `json:"path"`
+	ThreadID    string  `json:"threadId,omitempty"`
+	Path        string  `json:"path,omitempty"`
 	Body        string  `json:"body"`
-	SubjectType string  `json:"subjectType"`
+	SubjectType string  `json:"subjectType,omitempty"`
 	Line        *int    `json:"line,omitempty"`
 	Side        *string `json:"side,omitempty"`
 	StartLine   *int    `json:"startLine,omitempty"`
@@ -495,10 +496,8 @@ func normalizePullRequestArguments(kind string) func(json.RawMessage) (json.RawM
 			args[field] = value
 		}
 		if kind == "pending_comment" {
-			for _, field := range []string{"path", "body", "subjectType"} {
-				if _, err := RequiredParam[string](args, field); err != nil {
-					return nil, err
-				}
+			if _, err := normalizePendingReviewCommentFields(args, "threadId"); err != nil {
+				return nil, err
 			}
 		}
 		if kind == "reply" {
@@ -602,6 +601,33 @@ func normalizePullRequestArguments(kind string) func(json.RawMessage) (json.RawM
 		}
 		return json.Marshal(args)
 	}
+}
+
+// normalizePendingReviewCommentFields checks the fields a pending-review
+// comment requires, for both tool families, which spell the thread key
+// differently. A reply in an existing thread needs only body, and its
+// diff-position fields are dropped because they do not apply; a new thread
+// needs path, body and subjectType. It reports whether the comment is a reply.
+func normalizePendingReviewCommentFields(args map[string]any, threadKey string) (bool, error) {
+	threadID, err := OptionalParam[string](args, threadKey)
+	if err != nil {
+		return false, err
+	}
+	if threadID == "" {
+		for _, field := range []string{"path", "body", "subjectType"} {
+			if _, err := RequiredParam[string](args, field); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if _, err := RequiredParam[string](args, "body"); err != nil {
+		return true, err
+	}
+	for _, field := range []string{"path", "subjectType", "line", "side", "startLine", "startSide"} {
+		delete(args, field)
+	}
+	return true, nil
 }
 
 // normalizePullRequestReviewWriteArguments retains the legacy WeakDecode

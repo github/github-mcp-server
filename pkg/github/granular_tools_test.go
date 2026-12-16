@@ -1884,6 +1884,58 @@ func TestGranularAddPullRequestReviewComment(t *testing.T) {
 	assert.False(t, result.IsError)
 }
 
+func TestGranularAddPullRequestReviewCommentThreadReply(t *testing.T) {
+	mockedClient := githubv4mock.NewMockedHTTPClient(
+		viewerIDQuery("U_testuser"),
+		getPendingReviewsQuery(getPendingReviewsQueryParams{
+			owner: "owner",
+			repo:  "repo",
+			prNum: 1,
+			reviews: []pendingReviewQueryReview{
+				{id: "PRR_123", authorID: "U_testuser"},
+			},
+		}),
+		githubv4mock.NewMutationMatcher(
+			struct {
+				AddPullRequestReviewThreadReply struct {
+					Comment struct {
+						ID githubv4.ID
+					}
+				} `graphql:"addPullRequestReviewThreadReply(input: $input)"`
+			}{},
+			githubv4.AddPullRequestReviewThreadReplyInput{
+				PullRequestReviewThreadID: githubv4.ID("PRRT_456"),
+				Body:                      githubv4.String("Fixed in the latest commit"),
+				PullRequestReviewID:       githubv4mock.Ptr(githubv4.ID("PRR_123")),
+			},
+			nil,
+			githubv4mock.DataResponse(map[string]any{
+				"addPullRequestReviewThreadReply": map[string]any{
+					"comment": map[string]any{"id": "PRRC_789"},
+				},
+			}),
+		),
+	)
+	gqlClient := githubv4.NewClient(mockedClient)
+	deps := BaseDeps{GQLClient: gqlClient}
+	serverTool := GranularAddPullRequestReviewComment(translations.NullTranslationHelper)
+	handler := serverTool.Handler(deps)
+
+	request := createMCPRequest(map[string]any{
+		"owner":      "owner",
+		"repo":       "repo",
+		"pullNumber": float64(1),
+		"threadID":   "PRRT_456",
+		"body":       "Fixed in the latest commit",
+		"line":       "not a line",
+		"side":       "RIGHT",
+	})
+	result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, getTextResult(t, result).Text)
+	assert.Equal(t, "pull request review reply successfully added to pending review", getTextResult(t, result).Text)
+}
+
 func TestGranularResolveReviewThread(t *testing.T) {
 	tests := []struct {
 		name             string

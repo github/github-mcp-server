@@ -53,7 +53,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"pull-request-review-feedback": {
 		required: [][]string{{"pull_request_read"}, {"add_reply_to_pull_request_comment"}},
-		optional: []string{"add_issue_comment", "pull_request_review_write", "update_pull_request", "get_file_contents"},
+		optional: []string{"add_issue_comment", "pull_request_review_write", "add_comment_to_pending_review", "create_pull_request_review", "add_pull_request_review_comment", "submit_pending_pull_request_review", "update_pull_request", "get_file_contents"},
 	},
 	"release-preparation": {
 		required: [][]string{{"list_tags"}, {"list_commits"}},

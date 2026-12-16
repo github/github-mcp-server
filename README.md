@@ -1336,13 +1336,14 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `body`: The text of the review comment (string, required)
   - `line`: The line of the blob in the pull request diff that the comment applies to. For multi-line comments, the last line of the range (number, optional)
   - `owner`: Repository owner (string, required)
-  - `path`: The relative path to the file that necessitates a comment (string, required)
+  - `path`: The relative path to the file that necessitates a comment. Required unless threadId is provided. (string, optional)
   - `pullNumber`: Pull request number (number, required)
   - `repo`: Repository name (string, required)
   - `side`: The side of the diff to comment on. LEFT indicates the previous state, RIGHT indicates the new state (string, optional)
   - `startLine`: For multi-line comments, the first line of the range that the comment applies to (number, optional)
   - `startSide`: For multi-line comments, the starting side of the diff that the comment applies to. LEFT indicates the previous state, RIGHT indicates the new state (string, optional)
-  - `subjectType`: The level at which the comment is targeted (string, required)
+  - `subjectType`: The level at which the comment is targeted. Required unless threadId is provided. (string, optional)
+  - `threadId`: The node ID of an existing review thread to reply to (e.g., PRRT_kwDOxxx), from pull_request_read with method get_review_comments. Not the numeric comment ID that add_reply_to_pull_request_comment takes. When set, the comment is a reply in that thread, and path, subjectType, line, side, startLine and startSide are ignored. (string, optional)
 
 - **add_reply_to_pull_request_comment** - Add reply to pull request comment
   - **OAuth Challenge Scopes**: `repo`
