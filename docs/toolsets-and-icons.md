@@ -127,12 +127,11 @@ This means you only need to set the icon once on the toolset, and all tools in t
 
 ## How Icons Work in MCP
 
-The MCP protocol supports tool icons via the `icons` field. We provide icons in two formats:
+The MCP `icons` field includes light and dark variants. HTTP mode advertises
+URLs to the bundled PNGs; stdio and other non-HTTP transports continue to
+advertise inline PNG data URIs.
 
-1. **Data URIs** - Base64-encoded PNG images embedded in the tool definition
-2. **Light/Dark variants** - Both theme variants are provided for proper display
-
-The `octicons.Icons()` function generates the MCP-compatible icon objects:
+The `octicons.Icons()` function generates the default inline icon objects:
 
 ```go
 // Returns []mcp.Icon with both light and dark variants
@@ -176,7 +175,7 @@ icons := octicons.Icons("repo")
 ### Icons not appearing in MCP clients
 
 1. Verify the client supports MCP tool icons
-2. Check that the octicons package is properly generating base64 data URIs
+2. In HTTP mode, check that the advertised icon URL returns `200 OK` with `Content-Type: image/png`
 3. Ensure the icon name matches a file in `pkg/octicons/icons/`
 
 ## CI Validation

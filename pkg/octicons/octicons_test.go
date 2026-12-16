@@ -1,7 +1,6 @@
 package octicons
 
 import (
-	"embed"
 	"encoding/base64"
 	"io/fs"
 	"strings"
@@ -11,9 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-//go:embed icons/*.png
-var iconPNGs embed.FS
 
 func TestDataURI(t *testing.T) {
 	tests := []struct {
@@ -146,6 +142,16 @@ func TestIcons(t *testing.T) {
 func TestThemeConstants(t *testing.T) {
 	assert.Equal(t, Theme("light"), ThemeLight)
 	assert.Equal(t, Theme("dark"), ThemeDark)
+}
+
+func TestResolve(t *testing.T) {
+	original := append(Icons("repo"), mcp.Icon{Source: "https://example.com/custom.png"})
+	assert.Equal(t, original, Resolve(t.Context(), original))
+	resolved := Resolve(WithBaseURL(t.Context(), "https://example.com/icons/"), original)
+	assert.Equal(t, "https://example.com/icons/repo-light.png", resolved[0].Source)
+	assert.Equal(t, "https://example.com/icons/repo-dark.png", resolved[1].Source)
+	assert.Equal(t, original[2], resolved[2])
+	assert.Equal(t, DataURI("repo", ThemeLight), original[0].Source)
 }
 
 func TestEmbeddedIconsExist(t *testing.T) {

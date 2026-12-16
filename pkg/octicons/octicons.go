@@ -4,9 +4,13 @@ package octicons
 
 import (
 	"bufio"
-	_ "embed"
+	"context"
+	"embed"
 	"fmt"
+	"io/fs"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -16,6 +20,14 @@ var requiredIconsTxt string
 
 //go:embed icons_data_uris.txt
 var embeddedDataURIs string
+
+//go:embed icons/*.png
+var iconPNGs embed.FS
+
+const (
+	PNGContentType = "image/png"
+	dataURIPrefix  = "data:" + PNGContentType + ";base64,"
+)
 
 type dataURIKey struct {
 	name  string
@@ -29,7 +41,7 @@ func loadDataURIs() map[dataURIKey]string {
 	for line := range strings.SplitSeq(strings.TrimSpace(embeddedDataURIs), "\n") {
 		filename, dataURI, ok := strings.Cut(line, "\t")
 		separator := strings.LastIndexByte(filename, '-')
-		if !ok || separator <= 0 || !strings.HasPrefix(dataURI, "data:image/png;base64,") {
+		if !ok || separator <= 0 || !strings.HasPrefix(dataURI, dataURIPrefix) {
 			panic(fmt.Sprintf("invalid embedded icon data URI entry %q", line))
 		}
 		theme := Theme(filename[separator+1:])
@@ -42,6 +54,53 @@ func loadDataURIs() map[dataURIKey]string {
 		}] = dataURI
 	}
 	return dataURIs
+}
+
+// iconFilenames maps data URIs to PNG filenames. It is built on first use so
+// transports that never serve icon URLs pay nothing.
+var iconFilenames = sync.OnceValue(func() map[string]string {
+	filenames := make(map[string]string, len(dataURIs))
+	for key, dataURI := range dataURIs {
+		filenames[dataURI] = key.name + "-" + string(key.theme) + ".png"
+	}
+	return filenames
+})
+
+// ReadPNG reads a bundled icon by its filename, including the .png extension.
+func ReadPNG(filename string) ([]byte, error) {
+	if strings.Contains(filename, "/") || !strings.HasSuffix(filename, ".png") {
+		return nil, fs.ErrNotExist
+	}
+	return iconPNGs.ReadFile("icons/" + filename)
+}
+
+type baseURLKey struct{}
+
+// WithBaseURL sets the URL of the directory serving the bundled PNGs.
+func WithBaseURL(ctx context.Context, baseURL string) context.Context {
+	return context.WithValue(ctx, baseURLKey{}, strings.TrimRight(baseURL, "/"))
+}
+
+// Resolve replaces bundled data URIs with hosted URLs if a base URL is set.
+// It leaves custom icons and the original metadata unchanged.
+func Resolve(ctx context.Context, icons []mcp.Icon) []mcp.Icon {
+	baseURL, _ := ctx.Value(baseURLKey{}).(string)
+	if baseURL == "" {
+		return icons
+	}
+	var resolved []mcp.Icon
+	for i, icon := range icons {
+		if filename, ok := iconFilenames()[icon.Source]; ok {
+			if resolved == nil {
+				resolved = slices.Clone(icons)
+			}
+			resolved[i].Source = baseURL + "/" + filename
+		}
+	}
+	if resolved != nil {
+		return resolved
+	}
+	return icons
 }
 
 // RequiredIcons returns the list of icon names from required_icons.txt.
@@ -93,12 +152,12 @@ func Icons(name string) []mcp.Icon {
 	return []mcp.Icon{
 		{
 			Source:   DataURI(name, ThemeLight),
-			MIMEType: "image/png",
+			MIMEType: PNGContentType,
 			Theme:    mcp.IconThemeLight,
 		},
 		{
 			Source:   DataURI(name, ThemeDark),
-			MIMEType: "image/png",
+			MIMEType: PNGContentType,
 			Theme:    mcp.IconThemeDark,
 		},
 	}

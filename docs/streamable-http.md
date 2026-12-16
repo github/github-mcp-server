@@ -38,6 +38,12 @@ github-mcp-server http
 
 The server will be available at `http://localhost:8082`.
 
+MCP icon metadata points to bundled PNGs served without authentication at
+`/icons/<filename>.png`. Behind a reverse proxy, set `--base-url` to the public
+origin and `--base-path` if the proxy exposes the server under a prefix. For
+example, `--base-url https://myserver.com --base-path /mcp` advertises icon URLs
+under `https://myserver.com/mcp/icons/`.
+
 ### With Scope Challenge
 
 Enable scope validation to enforce GitHub permission checks:
