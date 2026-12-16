@@ -62,8 +62,8 @@ do it.
 - `labels` — must already exist on the repository. This tool applies labels; it does not
   create them.
 - `assignees` — assigning someone is a claim on their time. Only from an instruction.
-- `status` — on `issue_write` or `create_issue`, creation accepts Backlog, Todo,
-  In progress or In review. The parent and initial status can be set atomically.
+- `status` — on `issue_write` or `create_issue`, creation accepts Draft, Backlog,
+  Todo, In progress or In review. The parent and initial status can be set atomically.
   Closed statuses cannot be assigned at creation. A `status_warning` in the
   created issue response means the issue exists but its requested status was
   not applied. Correct it with `update_issue_status`, using the issue number from
