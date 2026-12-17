@@ -287,6 +287,14 @@ type MinimalCommit struct {
 	Files     []MinimalCommitFile `json:"files,omitempty"`
 }
 
+// GetCommitResult is the output of get_commit. Changed files are paginated, so
+// HasMoreFiles and NextFilesPage tell the caller when later pages hold more files.
+type GetCommitResult struct {
+	MinimalCommit
+	HasMoreFiles  bool `json:"has_more_files,omitempty"`
+	NextFilesPage int  `json:"next_files_page,omitempty"`
+}
+
 // MinimalRepoRef is a lightweight reference to a repository, used when a
 // result needs to identify which repository it belongs to (for example, in
 // cross-repo commit search results).
