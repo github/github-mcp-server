@@ -38,6 +38,30 @@ github-mcp-server http
 
 The server will be available at `http://localhost:8082`.
 
+MCP icon metadata points to bundled PNGs served without authentication under
+`/icons/`. Advertised URLs embed a hash of the image bytes, such as
+`/icons/repo-light.<hash>.png`, and are served with
+`Cache-Control: public, max-age=31536000, immutable`. Behind a reverse proxy, set
+`--base-url` to the public origin and `--base-path` if the proxy exposes the
+server under a prefix. For example, `--base-url https://myserver.com --base-path /mcp`
+advertises icon URLs under `https://myserver.com/mcp/icons/`.
+
+Every icon response carries a strong `ETag` and answers `If-None-Match` with
+`304 Not Modified`. The unversioned form (`/icons/repo-light.png`) stays available
+with `Cache-Control: public, no-cache`, so caches must revalidate it. When icon
+bytes change in a release, the hash and therefore the advertised URL change with
+them, so new icons are published without waiting for an old cache entry to
+expire. A client holding older metadata (a cached `tools/list`, or another
+instance during a rolling deploy) may still request an outdated hash. That URL
+returns the current image with `Cache-Control: public, no-cache`, not `immutable`,
+so it does not break and never becomes a long-lived wrong entry.
+
+A CDN or API gateway in front of this route (for example CAPI) must pass these
+headers through: keep `Cache-Control`, `ETag` and `Content-Type` unchanged,
+forward `If-None-Match` and return the origin's `304`, and cache by URL path
+(responses set no `Vary` or cookies). Do not add an `Authorization` requirement
+or rewrite `Cache-Control` to a shorter lifetime for hashed URLs.
+
 ### With Scope Challenge
 
 Enable scope validation to enforce GitHub permission checks:
