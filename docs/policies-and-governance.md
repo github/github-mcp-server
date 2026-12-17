@@ -104,7 +104,7 @@ Access is always constrained by GitHub's public API permission model and the aut
 * **What it controls:** Organization admins must install the app, select repositories, and grant permissions before the app can access organization-owned data or resources through the Remote GitHub Server.
 * **How it works:**
   * Organization admins must install the app, specify repositories, and approve permissions
-  * Only applies when the host registers a GitHub App AND the user authenticates through that flow
+  * Applies when authentication uses a GitHub App, including local GitHub App authentication.
 
 > **Note:** The authentication methods available depend on what your host application supports. While PATs work with any remote MCP-compatible host, OAuth and GitHub App authentication are only available if the host has registered an app with GitHub. Check your host application's documentation or support for more info.
 
