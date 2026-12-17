@@ -949,6 +949,7 @@ func buildStaticInventoryFromTools(cfg *ServerConfig, tools []inventory.ServerTo
 
 	b := inventory.NewBuilder().
 		SetTools(tools).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 
@@ -967,6 +968,39 @@ func buildStaticInventoryFromTools(cfg *ServerConfig, tools []inventory.ServerTo
 
 	ctx := context.Background()
 	return inv.AvailableTools(ctx), inv.AvailableResourceTemplates(ctx), inv.AvailablePrompts(ctx), nil
+}
+
+// TestStaticInventoryResolvesDeprecatedToolAliases checks that the static HTTP inventory
+// understands deprecated tool names in --exclude-tools and --tools, the same way the stdio
+// server and the per-request inventory do.
+func TestStaticInventoryResolvesDeprecatedToolAliases(t *testing.T) {
+	toolNames := func(tools []inventory.ServerTool) []string {
+		names := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			names = append(names, tool.Tool.Name)
+		}
+		return names
+	}
+
+	t.Run("excluding a deprecated tool name removes the renamed tool", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", EnabledToolsets: []string{"actions"}}
+		withTool, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.Contains(t, toolNames(withTool), "actions_run_trigger")
+
+		cfg.ExcludeTools = []string{"run_workflow"}
+		without, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.NotContains(t, toolNames(without), "actions_run_trigger")
+		require.Contains(t, toolNames(without), "actions_list")
+	})
+
+	t.Run("enabling a deprecated tool name selects the renamed tool", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", EnabledTools: []string{"run_workflow"}}
+		tools, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.Contains(t, toolNames(tools), "actions_run_trigger")
+	})
 }
 
 // TestStaticInventoryAppliesHostCapabilities guards against HTTP deployments

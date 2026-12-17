@@ -420,6 +420,7 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
 		SetPrompts(github.AllPrompts(t)).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 

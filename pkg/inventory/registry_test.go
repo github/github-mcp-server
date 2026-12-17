@@ -2459,6 +2459,116 @@ func TestWithExcludeTools_OverridesAdditionalTools(t *testing.T) {
 	require.False(t, names["tool3"], "tool3 should be excluded even though explicitly added via WithTools")
 }
 
+func TestWithExcludeTools_ResolvesDeprecatedAliases(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("tool1", "toolset1", true),
+		mockTool("new_write_tool", "toolset1", false),
+		mockTool("tool3", "toolset1", true),
+	}
+	aliases := map[string]string{
+		"old_write_tool":   "new_write_tool",
+		"older_write_tool": "new_write_tool",
+	}
+
+	tests := []struct {
+		name          string
+		excluded      []string
+		aliasesFirst  bool
+		expectedNames []string
+	}{
+		{
+			name:          "excluding by deprecated alias excludes the renamed tool",
+			excluded:      []string{"old_write_tool"},
+			aliasesFirst:  true,
+			expectedNames: []string{"tool1", "tool3"},
+		},
+		{
+			name:          "alias resolution does not depend on call order",
+			excluded:      []string{"old_write_tool"},
+			aliasesFirst:  false,
+			expectedNames: []string{"tool1", "tool3"},
+		},
+		{
+			name:          "excluding by canonical name still works",
+			excluded:      []string{"new_write_tool"},
+			aliasesFirst:  true,
+			expectedNames: []string{"tool1", "tool3"},
+		},
+		{
+			name:          "whitespace around an alias is trimmed",
+			excluded:      []string{"  older_write_tool "},
+			aliasesFirst:  true,
+			expectedNames: []string{"tool1", "tool3"},
+		},
+		{
+			name:          "an alias and its canonical name together",
+			excluded:      []string{"old_write_tool", "new_write_tool", "tool3"},
+			aliasesFirst:  true,
+			expectedNames: []string{"tool1"},
+		},
+		{
+			name:          "unrelated alias leaves other tools enabled",
+			excluded:      []string{"tool1"},
+			aliasesFirst:  true,
+			expectedNames: []string{"new_write_tool", "tool3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBuilder().SetTools(tools).WithToolsets([]string{"all"})
+			if tt.aliasesFirst {
+				b = b.WithDeprecatedAliases(aliases).WithExcludeTools(tt.excluded)
+			} else {
+				b = b.WithExcludeTools(tt.excluded).WithDeprecatedAliases(aliases)
+			}
+			reg := mustBuild(t, b)
+
+			var names []string
+			for _, tool := range reg.AvailableTools(context.Background()) {
+				names = append(names, tool.Tool.Name)
+			}
+			require.ElementsMatch(t, tt.expectedNames, names)
+		})
+	}
+}
+
+func TestWithExcludeTools_AliasExclusionOverridesAdditionalTools(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("tool1", "toolset1", true),
+		mockTool("new_write_tool", "toolset2", false),
+	}
+
+	// The tool is enabled by its old name and excluded by its old name: exclusion wins.
+	reg := mustBuild(t, NewBuilder().
+		SetTools(tools).
+		WithDeprecatedAliases(map[string]string{"old_write_tool": "new_write_tool"}).
+		WithToolsets([]string{"toolset1"}).
+		WithTools([]string{"old_write_tool"}).
+		WithExcludeTools([]string{"old_write_tool"}))
+
+	for _, tool := range reg.AvailableTools(context.Background()) {
+		require.NotEqual(t, "new_write_tool", tool.Tool.Name)
+	}
+}
+
+func TestBuildDoesNotMutateBuilderFilters(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("tool1", "toolset1", true),
+		mockTool("tool2", "toolset1", true),
+	}
+	b := NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).WithExcludeTools([]string{"tool2"})
+
+	first := mustBuild(t, b)
+	second := mustBuild(t, b)
+
+	for _, reg := range []*Inventory{first, second} {
+		available := reg.AvailableTools(context.Background())
+		require.Len(t, available, 1)
+		require.Equal(t, "tool1", available[0].Tool.Name)
+	}
+}
+
 func TestWithExcludeTools_CombinesWithReadOnly(t *testing.T) {
 	tools := []ServerTool{
 		mockTool("read_tool", "toolset1", true),
