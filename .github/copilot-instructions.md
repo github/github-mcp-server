@@ -171,7 +171,6 @@ Located in `.github/workflows/`:
 ### Code Patterns
 
 - **Keep changes minimal and focused** on the specific issue being addressed
-- **Atomic commits** - each commit should be a complete, logical change
 - Use table-driven tests for behavioral testing
 - Follow standard Go conventions (Effective Go, Go proverbs)
 - **Test changes thoroughly** before committing
