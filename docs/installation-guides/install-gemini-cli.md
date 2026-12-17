@@ -26,7 +26,7 @@ MCP servers for Gemini CLI are configured in its settings JSON under an `mcpServ
 - **Global configuration**: `~/.gemini/settings.json` where `~` is your home directory
 - **Project-specific**: `.gemini/settings.json` in your project directory
 
-After securely storing your PAT, you can add the GitHub MCP server configuration to your settings file using one of the methods below. You may need to restart the Gemini CLI for changes to take effect.
+You can add the GitHub MCP server configuration to your settings file using one of the methods below. If using PAT authentication, securely store your PAT first. You may need to restart the Gemini CLI for changes to take effect.
 
 > **Note:** For the most up-to-date configuration options, see the [main README.md](../../README.md).
 
