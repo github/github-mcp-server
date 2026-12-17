@@ -16,8 +16,7 @@ The GitHub MCP Server provides access to GitHub resources and capabilities throu
 
 ### 1. Local GitHub MCP Server
 * **Runs:** Locally alongside your IDE or application
-* **Authentication & Controls:** Requires Personal Access Tokens (PATs). Users must generate and configure a PAT to connect. Managed via [PAT policies](https://docs.github.com/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization#restricting-access-by-personal-access-tokens).
-  * Can optionally use GitHub App installation tokens when embedded in a GitHub App-based tool (rare).
+* **Authentication & Controls:** Supports [OAuth login](oauth-login.md), Personal Access Tokens (PATs), or [GitHub App authentication](github-app-auth.md). PATs are managed via [PAT policies](https://docs.github.com/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization#restricting-access-by-personal-access-tokens).
  
 **Supported SKUs:** Can be used with GitHub Enterprise Server (GHES) and GitHub Enterprise Cloud (GHEC).
 
