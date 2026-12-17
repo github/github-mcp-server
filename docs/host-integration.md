@@ -75,7 +75,7 @@ For more detail, see the [official MCP specification](https://modelcontextprotoc
 
 ### Authentication and Authorization
 
-GitHub MCP Servers require a valid access token in the `Authorization` header.  This is true for both the Local GitHub MCP Server and the Remote GitHub MCP Server.
+The Remote GitHub MCP Server requires a valid access token in the `Authorization` header.
 
 For the Remote GitHub MCP Server, the recommended way to obtain a valid access token is to ensure your client application supports [OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13).  It should be noted, however, that you may also supply any valid access token. For example, you may supply a pre-generated Personal Access Token (PAT).
 
