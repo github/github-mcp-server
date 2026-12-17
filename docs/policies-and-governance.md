@@ -96,7 +96,7 @@ Access is always constrained by GitHub's public API permission model and the aut
 * **Location:** Org → Settings → Third-party Access → OAuth app policy
 * **How it works:**
   * Organization admins must approve OAuth App requests before host apps can access organization data
-  * Only applies when the host registers an OAuth App AND the user connects via OAuth 2.0 flow
+  * Applies when authentication uses an OAuth App, including local OAuth login.
 
 #### b. GitHub App Installation
 * **Control Mechanism:** GitHub App installation and permissions
