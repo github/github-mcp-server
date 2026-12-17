@@ -205,7 +205,7 @@ To authenticate with a Personal Access Token instead (it takes precedence over O
    - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 5. Open the file in a text editor
 6. Paste one of the code blocks above, based on your chosen configuration (remote or local)
-7. Replace `YOUR_GITHUB_PAT` with your actual token or $GITHUB_PAT environment variable
+7. If using PAT authentication, replace `YOUR_GITHUB_PAT` with your actual token or $GITHUB_PAT environment variable
 8. Save the file
 9. Restart Claude Desktop
 
