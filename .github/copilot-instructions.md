@@ -130,7 +130,7 @@ Located in `.github/workflows/`:
 
 - Use `testify` for assertions (`require` for critical checks, `assert` for non-blocking)
 - Tests are in `*_test.go` files alongside implementation (internal and external test packages)
-- Mock GitHub API with `go-github-mock` (REST) or `githubv4mock` (GraphQL)
+- Mock GitHub REST API with `MockHTTPClientWithHandlers` from `pkg/github/helper_test.go`, and GraphQL with `githubv4mock`.
 - Test structure for tools:
   1. Test tool snapshot
   2. Verify critical schema properties (e.g., ReadOnly annotation)
