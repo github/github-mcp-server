@@ -122,7 +122,7 @@ Located in `.github/workflows/`:
 7. **goreleaser.yml** - Creates releases (version tags only)
 8. **registry-releaser.yml** - Updates MCP registry
 
-**All of these must pass for PR merge.** If docs-check fails, run `script/generate-docs` and commit changes.
+**All of these must pass for PR merge.**
 
 ## Testing Guidelines
 
