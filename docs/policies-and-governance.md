@@ -106,7 +106,7 @@ Access is always constrained by GitHub's public API permission model and the aut
   * Organization admins must install the app, specify repositories, and approve permissions
   * Applies when authentication uses a GitHub App, including local GitHub App authentication.
 
-> **Note:** The authentication methods available depend on what your host application supports. While PATs work with any remote MCP-compatible host, OAuth and GitHub App authentication are only available if the host has registered an app with GitHub. Check your host application's documentation or support for more info.
+> **Note:** For remote connections, authentication options depend on the host application's support and app registration. Local stdio authentication is configured on the server; see [OAuth login](oauth-login.md) and [GitHub App authentication](github-app-auth.md).
 
 ### 3. PAT Access from Any Host → PAT Restrictions
 
