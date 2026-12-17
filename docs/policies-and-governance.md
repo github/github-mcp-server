@@ -30,7 +30,7 @@ The GitHub MCP Server provides access to GitHub resources and capabilities throu
 
 **Supported Platforms:** Currently available only on GitHub Enterprise Cloud (GHEC). Remote hosting for GHES is not supported at this time.
 
-> **Note:** This does not apply to the Local GitHub MCP Server, which uses PATs and does not rely on GitHub App installations.
+> **Note:** For the local server, controls depend on whether you use a PAT, OAuth login, or GitHub App authentication.
 
 #### Enterprise Install Considerations
 
