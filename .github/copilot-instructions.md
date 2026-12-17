@@ -275,7 +275,7 @@ server.json         - MCP server registry metadata
 
 ## Important Reminders
 
-1. **REMOTE SERVER:** Ignore remote server instructions when making code changes (unless specifically asked). This repo is used as a library by the remote server, so keep functions exported (capitalized) if they could be called by other repos, even if not needed internally.
+1. **REMOTE SERVER:** Ignore remote server instructions when making code changes (unless specifically asked).
 2. **ALWAYS** trust these instructions first - only search if information is incomplete or incorrect
 3. **NEVER** use `script/tag-release` or push tags
 4. For specific test files, use `go test ./path -run TestName` not full suite
