@@ -141,7 +141,6 @@ Located in `.github/workflows/`:
 - Every MCP tool has a JSON schema snapshot in `pkg/github/__toolsnaps__/*.snap`
 - Tests fail if current schema differs from snapshot (shows diff)
 - To update after intentional changes: `UPDATE_TOOLSNAPS=true go test ./...`
-- **MUST commit updated .snap files** - they document API changes
 - Missing snapshots cause CI failure
 
 ### End-to-End Tests
