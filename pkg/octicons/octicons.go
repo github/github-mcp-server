@@ -5,7 +5,9 @@ package octicons
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -56,23 +58,80 @@ func loadDataURIs() map[dataURIKey]string {
 	return dataURIs
 }
 
-// iconFilenames maps data URIs to PNG filenames. It is built on first use so
-// transports that never serve icon URLs pay nothing.
-var iconFilenames = sync.OnceValue(func() map[string]string {
+const versionLength = 16
+
+// PNG is a bundled icon with a version derived from its bytes.
+type PNG struct {
+	Data []byte
+	// Version is a hex digest of Data. It changes whenever the bytes change.
+	Version string
+}
+
+// pngs is built on first use so transports that never serve icon URLs pay
+// nothing for hashing.
+var pngs = sync.OnceValue(func() map[string]PNG {
+	files, err := fs.ReadDir(iconPNGs, "icons")
+	if err != nil {
+		panic(fmt.Errorf("read embedded icons: %w", err))
+	}
+	pngs := make(map[string]PNG, len(files))
+	for _, file := range files {
+		data, err := iconPNGs.ReadFile("icons/" + file.Name())
+		if err != nil {
+			panic(fmt.Errorf("read embedded icon %s: %w", file.Name(), err))
+		}
+		digest := sha256.Sum256(data)
+		pngs[file.Name()] = PNG{Data: data, Version: hex.EncodeToString(digest[:])[:versionLength]}
+	}
+	return pngs
+})
+
+// LookupPNG returns a bundled icon by its unversioned filename, such as
+// "repo-light.png".
+func LookupPNG(filename string) (PNG, bool) {
+	png, ok := pngs()[filename]
+	return png, ok
+}
+
+// VersionedFilename inserts the icon's content version before the extension:
+// "repo-light.png" becomes "repo-light.<version>.png".
+func VersionedFilename(filename string) (string, bool) {
+	png, ok := LookupPNG(filename)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSuffix(filename, ".png") + "." + png.Version + ".png", true
+}
+
+// SplitVersionedFilename reverses VersionedFilename. For an unversioned name
+// it returns the name unchanged and an empty version. Icon names contain no
+// dots, so a trailing dot-separated hex segment is always a version.
+func SplitVersionedFilename(name string) (filename, version string) {
+	base, ok := strings.CutSuffix(name, ".png")
+	if !ok {
+		return name, ""
+	}
+	dot := strings.LastIndexByte(base, '.')
+	if dot < 0 || len(base)-dot-1 != versionLength {
+		return name, ""
+	}
+	version = base[dot+1:]
+	if _, err := hex.DecodeString(version); err != nil {
+		return name, ""
+	}
+	return base[:dot] + ".png", version
+}
+
+// hostedFilenames maps data URIs to versioned PNG filenames, built on first use.
+var hostedFilenames = sync.OnceValue(func() map[string]string {
 	filenames := make(map[string]string, len(dataURIs))
 	for key, dataURI := range dataURIs {
-		filenames[dataURI] = key.name + "-" + string(key.theme) + ".png"
+		if versioned, ok := VersionedFilename(key.name + "-" + string(key.theme) + ".png"); ok {
+			filenames[dataURI] = versioned
+		}
 	}
 	return filenames
 })
-
-// ReadPNG reads a bundled icon by its filename, including the .png extension.
-func ReadPNG(filename string) ([]byte, error) {
-	if strings.Contains(filename, "/") || !strings.HasSuffix(filename, ".png") {
-		return nil, fs.ErrNotExist
-	}
-	return iconPNGs.ReadFile("icons/" + filename)
-}
 
 type baseURLKey struct{}
 
@@ -81,8 +140,9 @@ func WithBaseURL(ctx context.Context, baseURL string) context.Context {
 	return context.WithValue(ctx, baseURLKey{}, strings.TrimRight(baseURL, "/"))
 }
 
-// Resolve replaces bundled data URIs with hosted URLs if a base URL is set.
-// It leaves custom icons and the original metadata unchanged.
+// Resolve replaces bundled data URIs with content-versioned hosted URLs if a
+// base URL is set, so each URL is immutable and cacheable for a long time. It
+// leaves custom icons and the original metadata unchanged.
 func Resolve(ctx context.Context, icons []mcp.Icon) []mcp.Icon {
 	baseURL, _ := ctx.Value(baseURLKey{}).(string)
 	if baseURL == "" {
@@ -90,7 +150,7 @@ func Resolve(ctx context.Context, icons []mcp.Icon) []mcp.Icon {
 	}
 	var resolved []mcp.Icon
 	for i, icon := range icons {
-		if filename, ok := iconFilenames()[icon.Source]; ok {
+		if filename, ok := hostedFilenames()[icon.Source]; ok {
 			if resolved == nil {
 				resolved = slices.Clone(icons)
 			}

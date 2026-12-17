@@ -50,18 +50,42 @@ func (h *Handler) iconBaseURL(r *http.Request) string {
 	return (&url.URL{Scheme: scheme, Host: host, Path: h.publicIconPath()}).String()
 }
 
+const (
+	// Versioned URLs embed a hash of the bytes, so they never change content.
+	immutableCacheControl = "public, max-age=31536000, immutable"
+	// Unversioned URLs may change between releases. Caches must revalidate,
+	// which the ETag makes cheap, so new bytes are visible immediately.
+	revalidateCacheControl = "public, no-cache"
+)
+
+// serveIcon serves "<name>-<theme>.<version>.png" as immutable and the
+// unversioned "<name>-<theme>.png" with revalidation. Both carry a strong ETag
+// and answer If-None-Match with 304 Not Modified (via http.ServeContent).
+// A versioned URL with an outdated hash, for example from cached MCP metadata
+// or another instance during a rolling deploy, still returns the current image
+// but is not marked immutable, so it never becomes a long-lived wrong entry.
+// Responses deliberately set no Vary, cookie, or auth-dependent headers so
+// shared caches and proxies in front of this route can store them by path.
 func serveIcon(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	filename := r.URL.Path
-	png, err := octicons.ReadPNG(filename)
-	if err != nil {
+	filename, version := octicons.SplitVersionedFilename(r.URL.Path)
+	png, ok := octicons.LookupPNG(filename)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", octicons.PNGContentType)
-	http.ServeContent(w, r, filename, time.Time{}, bytes.NewReader(png))
+	cacheControl := revalidateCacheControl
+	if version != "" && version == png.Version {
+		cacheControl = immutableCacheControl
+	}
+	h := w.Header()
+	h.Set("Content-Type", octicons.PNGContentType)
+	h.Set("Cache-Control", cacheControl)
+	h.Set("ETag", `"`+png.Version+`"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, filename, time.Time{}, bytes.NewReader(png.Data))
 }

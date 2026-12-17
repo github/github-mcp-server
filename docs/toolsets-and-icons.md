@@ -128,8 +128,9 @@ This means you only need to set the icon once on the toolset, and all tools in t
 ## How Icons Work in MCP
 
 The MCP `icons` field includes light and dark variants. HTTP mode advertises
-URLs to the bundled PNGs; stdio and other non-HTTP transports continue to
-advertise inline PNG data URIs.
+content-hashed URLs to the bundled PNGs (see
+[Streamable HTTP Server](./streamable-http.md) for the caching behavior);
+stdio and other non-HTTP transports continue to advertise inline PNG data URIs.
 
 The `octicons.Icons()` function generates the default inline icon objects:
 
