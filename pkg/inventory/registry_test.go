@@ -2552,20 +2552,35 @@ func TestWithExcludeTools_AliasExclusionOverridesAdditionalTools(t *testing.T) {
 	}
 }
 
-func TestBuildDoesNotMutateBuilderFilters(t *testing.T) {
+func TestBuildDoesNotShareFilterSliceWithBuilder(t *testing.T) {
 	tools := []ServerTool{
 		mockTool("tool1", "toolset1", true),
 		mockTool("tool2", "toolset1", true),
 	}
-	b := NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).WithExcludeTools([]string{"tool2"})
+	allowAll := func(context.Context, *ServerTool) (bool, error) { return true, nil }
+
+	// Three filters leave the builder's filter slice with length 3 and spare capacity 1
+	// (append grows 1, 2, 4), so an append in Build() that skips slices.Clip would write
+	// the exclusion filter into the builder's own backing array.
+	b := NewBuilder().
+		SetTools(tools).
+		WithToolsets([]string{"all"}).
+		WithFilter(allowAll).
+		WithFilter(allowAll).
+		WithFilter(allowAll).
+		WithExcludeTools([]string{"tool2"})
 
 	first := mustBuild(t, b)
+
+	// Adding a filter after the first Build() writes into that same spare slot if it is shared,
+	// which would replace the first inventory's exclusion filter.
+	b.WithFilter(allowAll)
 	second := mustBuild(t, b)
 
-	for _, reg := range []*Inventory{first, second} {
+	for name, reg := range map[string]*Inventory{"first": first, "second": second} {
 		available := reg.AvailableTools(context.Background())
-		require.Len(t, available, 1)
-		require.Equal(t, "tool1", available[0].Tool.Name)
+		require.Len(t, available, 1, name)
+		require.Equal(t, "tool1", available[0].Tool.Name, name)
 	}
 }
 
