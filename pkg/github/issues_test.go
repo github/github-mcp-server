@@ -2338,7 +2338,7 @@ func Test_IssueWrite_MCPAppsFeature_UIGate(t *testing.T) {
 				})
 				result, err := handler(ContextWithDeps(context.Background(), deps), &request)
 				require.NoError(t, err)
-				assert.True(t, result.IsError)
+				assert.False(t, result.IsError, "form-routing stub must not be an error so hosts render the form")
 				assert.Contains(t, getTextResult(t, result).Text, "interactive form has been shown to the user for creating a new issue")
 			})
 		}
