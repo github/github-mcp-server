@@ -157,7 +157,6 @@ Located in `.github/workflows/`:
 
 ### Go Code Requirements
 
-- **gofmt with simplify flag (-s)** - Automatically run by `script/lint`
 - **golangci-lint** with these linters enabled:
   - bodyclose, gocritic, gosec, makezero, misspell, nakedret, revive
   - errcheck, staticcheck, govet, ineffassign, unused
