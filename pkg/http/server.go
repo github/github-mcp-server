@@ -45,7 +45,7 @@ type ServerConfig struct {
 	// When empty, the server binds to all interfaces. Combined with Port.
 	ListenHost string
 
-	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata.
+	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata and icons.
 	// If not set, the server will derive the URL from incoming request headers.
 	BaseURL string
 
@@ -61,7 +61,7 @@ type ServerConfig struct {
 	AuthorizationServer string
 
 	// TrustProxyHeaders indicates whether X-Forwarded-Host and X-Forwarded-Proto
-	// should be honored when constructing OAuth resource metadata URLs. Only
+	// should be honored when constructing OAuth resource metadata and icon URLs. Only
 	// enable this when the server is deployed behind a trusted proxy that sets
 	// these headers. When BaseURL is set, it always wins and this setting has
 	// no effect.
@@ -119,8 +119,8 @@ type ServerConfig struct {
 	// the MCP endpoints. When zero, middleware.DefaultMaxRequestBodyBytes is used.
 	MaxRequestBodyBytes int64
 
-	disableDeleteRepository         bool
-	disableAgentAutomationMutations bool
+	disableDeleteRepository bool
+	disableDeleteAutomation bool
 }
 
 func RunHTTPServer(cfg ServerConfig) error {
@@ -218,7 +218,10 @@ func RunHTTPServer(cfg ServerConfig) error {
 			// Register MCP server routes
 			handler.RegisterRoutes(r)
 		},
-		oauthHandler.RegisterRoutes,
+		func(r chi.Router) {
+			oauthHandler.RegisterRoutes(r)
+			handler.RegisterIconRoutes(r)
+		},
 	)
 	logger.Info("MCP endpoints registered", "baseURL", cfg.BaseURL)
 	logger.Info("OAuth protected resource endpoints registered", "baseURL", cfg.BaseURL)
@@ -254,11 +257,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 	return nil
 }
 
-func newHTTPRouter(registerMCPRoutes, registerOAuthRoutes func(chi.Router)) chi.Router {
+func newHTTPRouter(registerMCPRoutes, registerPublicRoutes func(chi.Router)) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.SetCorsHeaders)
 	r.Group(registerMCPRoutes)
-	r.Group(registerOAuthRoutes)
+	r.Group(registerPublicRoutes)
 	return r
 }
 
@@ -284,7 +287,7 @@ func resolveListenAddress(host string, port int) string {
 func configureRequestState(cfg *ServerConfig, logger *slog.Logger) (github.RequestStateSealer, error) {
 	if cfg.MRTRStateKey == "" {
 		cfg.disableDeleteRepository = true
-		cfg.disableAgentAutomationMutations = true
+		cfg.disableDeleteAutomation = true
 		logger.Warn("multi-round-trip mutation tools disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
 		return nil, nil
 	}

@@ -206,9 +206,16 @@ func getPullRequest(ctx context.Context, client *github.Client, deps ToolDepende
 		}
 	}
 
-	minimalPR := convertToMinimalPullRequest(pr)
-
-	return MarshalledTextResult(minimalPR), &PullRequestReadOutput{PullRequest: &minimalPR}, nil
+	details := PullRequestDetailsOutput{MinimalPullRequest: convertToMinimalPullRequest(pr)}
+	if pr.AutoMerge != nil {
+		details.AutoMerge = &PullRequestAutoMergeOutput{
+			MergeMethod: pr.AutoMerge.GetMergeMethod(),
+		}
+		if pr.AutoMerge.EnabledBy != nil {
+			details.AutoMerge.EnabledBy = pr.AutoMerge.EnabledBy.GetLogin()
+		}
+	}
+	return MarshalledTextResult(details), &PullRequestReadOutput{PullRequest: &details.MinimalPullRequest, AutoMerge: details.AutoMerge}, nil
 }
 
 // enforcePullRequestLockdown returns a restricted tool result when lockdown mode is

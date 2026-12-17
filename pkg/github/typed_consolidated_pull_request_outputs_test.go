@@ -118,6 +118,8 @@ func consolidatedPullRequestDeps(t *testing.T) BaseDeps {
 		case path == "/repos/owner/repo/pulls/2":
 			// A sparse PR without a head SHA still yields a valid status payload.
 			write(http.StatusOK, `{"number":2,"head":{"sha":"abc"}}`)
+		case path == "/repos/owner/repo/pulls/4":
+			write(http.StatusOK, `{"number":4,"title":"Enabled","state":"open","html_url":"https://github.com/owner/repo/pull/4","auto_merge":{"merge_method":"squash","enabled_by":{"login":"octocat"}}}`)
 		case path == "/repos/owner/repo/pulls/3":
 			// A successful null API payload is normalized to the legacy zero-value PR.
 			write(http.StatusOK, `null`)
@@ -225,7 +227,8 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 		if tc.text == "null" {
 			assert.Equal(t, "null", text)
 			// Explicit wire presence is checked by the session middleware.
-			assert.Nil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.NotNil(t, result.StructuredContent, "%s %v", tc.tool, tc.args)
+			assert.JSONEq(t, "null", mustMarshalJSON(t, result.StructuredContent))
 			require.NoError(t, schema.Validate(nil))
 			continue
 		}
@@ -261,10 +264,11 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 }
 
 func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
-	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`
+	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","auto_merge":null}`
 	const prRef = `{"id":"0","url":"https://github.com/owner/repo/pull/1"}`
 	cases := []typedPullRequestCase{
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": "1"}, minimalPR},
+		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 4}, `{"number":4,"title":"Enabled","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/4","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`},
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 3}, `null`},
 		{"pull_request_read", map[string]any{"method": "get_diff", "pullNumber": 1.0}, typedPRDiff},
 		{"pull_request_read", map[string]any{"method": "get_status", "pullNumber": 1}, `{"state":"success","sha":"abc","total_count":1,"statuses":[{"state":"success","context":"ci","target_url":"https://ci"}]}`},
@@ -507,10 +511,10 @@ func TestTypedPullRequestContentParity(t *testing.T) {
 				require.NotNil(t, result.Meta["ifc"])
 				if protocol == inventory.ProtocolVersionMultiRoundTrip {
 					assert.JSONEq(t, mustMarshalJSON(t, result.StructuredContent), text)
-					require.NoError(t, schemas["pull_request_read"].Validate(result.StructuredContent))
+					require.NoError(t, schemas["pull_request_read"].Validate(mustJSONValue(t, result.StructuredContent)))
 				} else {
 					assert.Nil(t, result.StructuredContent)
-					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"}}`, text)
+					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"auto_merge":null}`, text)
 				}
 			})
 		}
@@ -525,7 +529,7 @@ func TestConsolidatedPullRequestOutputSchemas(t *testing.T) {
 	}{
 		{
 			pullRequestReadOutputSchema(),
-			[]string{`null`, `[]`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":""}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `[{"filename":"f"}]`, `[{"id":1,"html_url":""}]`},
+			[]string{`null`, `[]`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":null}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `[{"filename":"f"}]`, `[{"id":1,"html_url":""}]`},
 			[]string{`{}`, `"diff"`, `{"diff":1}`, `[{"unknown":1}]`, `{"number":1}`, `{"number":1,"title":"","state":"unknown","draft":false,"merged":false,"html_url":""}`},
 		},
 		{
