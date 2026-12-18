@@ -15,18 +15,28 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+var quotedSpanPattern = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+
+// stripQuotedSpans replaces double-quoted spans with empty quotes so qualifiers
+// inside quoted search phrases are ignored while qualifier:"value" retains a
+// non-whitespace value token.
+func stripQuotedSpans(query string) string {
+	return quotedSpanPattern.ReplaceAllString(query, `""`)
+}
+
 func hasFilter(query, filterType string) bool {
-	// Match filter at start of string, after whitespace, or after non-word characters like '('
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
+	// Match filter at start of string, after whitespace, or after '('; case-insensitive.
+	// Negated qualifiers (e.g. -repo:...) and quoted phrases (e.g. "repo:...") do not count.
+	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:\S+`, regexp.QuoteMeta(filterType))
+	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
 	return matched
 }
 
 func hasSpecificFilter(query, filterType, filterValue string) bool {
-	// Match specific filter:value at start, after whitespace, or after non-word characters
-	// End with word boundary, whitespace, or non-word characters like ')'
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
+	// Match specific filter:value at start, after whitespace, or after '(',
+	// ending at end of string, whitespace, or ')'; case-insensitive.
+	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:%s(?:$|\s|\))`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
+	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
 	return matched
 }
 
