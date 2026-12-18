@@ -769,18 +769,35 @@ func TestDefaultInventoryFactoryResolvesDeprecatedAliases(t *testing.T) {
 		},
 		{
 			name:        "request exclusion alias",
-			config:      &ServerConfig{Version: "test"},
+			config:      &ServerConfig{Version: "test", EnabledToolsets: []string{"actions"}},
 			excludeTool: "run_workflow",
 		},
 		{
 			name:        "static exclusion alias",
-			config:      &ServerConfig{Version: "test", ExcludeTools: []string{"run_workflow"}},
+			config:      &ServerConfig{Version: "test", EnabledToolsets: []string{"actions"}, ExcludeTools: []string{"run_workflow"}},
 			excludeTool: "run_workflow",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			baselineConfig := *tt.config
+			baselineConfig.ExcludeTools = nil
+			baselineFactory, err := NewDefaultInventoryFactory(
+				&baselineConfig,
+				translations.NullTranslationHelper,
+				nil,
+				allScopesFetcher{},
+			)
+			require.NoError(t, err)
+			baselineInventory, err := baselineFactory(httptest.NewRequest(http.MethodPost, "/", nil))
+			require.NoError(t, err)
+			baselineNames := make([]string, 0)
+			for _, tool := range baselineInventory.AvailableTools(context.Background()) {
+				baselineNames = append(baselineNames, tool.Tool.Name)
+			}
+			require.Contains(t, baselineNames, "actions_run_trigger", "canonical tool must be available before exclusions")
+
 			factory, err := NewDefaultInventoryFactory(
 				tt.config,
 				translations.NullTranslationHelper,
@@ -806,6 +823,104 @@ func TestDefaultInventoryFactoryResolvesDeprecatedAliases(t *testing.T) {
 				return
 			}
 			assert.NotContains(t, names, "actions_run_trigger")
+		})
+	}
+}
+
+func TestHTTPExcludeDeprecatedAliasFromToolsList(t *testing.T) {
+	newTool := func(name string, readOnly bool) inventory.ServerTool {
+		return inventory.NewServerTool(
+			mcp.Tool{
+				Name:        name,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly},
+				InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+			},
+			inventory.ToolsetMetadata{ID: "actions", Description: "Test actions"},
+			func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return nil, nil
+			},
+		)
+	}
+	tools := []inventory.ServerTool{
+		newTool("actions_run_trigger", false),
+		newTool("actions_list", true),
+	}
+	aliases := github.DeprecatedToolAliases
+	inventoryFactory := func(r *http.Request) (*inventory.Inventory, error) {
+		builder := inventory.NewBuilder().
+			SetTools(tools).
+			WithDeprecatedAliases(aliases).
+			WithToolsets([]string{"all"})
+		return InventoryFiltersForRequest(r, builder).Build()
+	}
+	serverFactory := func(r *http.Request, _ github.ToolDependencies, inv *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+		server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "v0.0.1"}, nil)
+		inv.RegisterAll(r.Context(), server, nil)
+		return server, nil
+	}
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+	handler := NewHTTPMcpHandler(
+		context.Background(),
+		&ServerConfig{Version: "test"},
+		nil,
+		translations.NullTranslationHelper,
+		slog.Default(),
+		apiHost,
+		WithInventoryFactory(inventoryFactory),
+		WithGitHubMCPServerFactory(serverFactory),
+		WithScopeFetcher(allScopesFetcher{}),
+	)
+	router := chi.NewRouter()
+	handler.RegisterMiddleware(router)
+	handler.RegisterRoutes(router)
+
+	for _, tt := range []struct {
+		name          string
+		excludeHeader string
+		wantTrigger   bool
+	}{
+		{name: "canonical tool is listed without exclusion", wantTrigger: true},
+		{name: "alias header excludes canonical tool", excludeHeader: "run_workflow"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+			req.Header.Set(headers.AcceptHeader, strings.Join([]string{headers.ContentTypeJSON, headers.ContentTypeEventStream}, ", "))
+			req.Header.Set(headers.MCPMethodHeader, "tools/list")
+			req.Header.Set(headers.MCPProtocolVersionHeader, inventory.ProtocolVersionMultiRoundTrip)
+			req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+			if tt.excludeHeader != "" {
+				req.Header.Set(headers.MCPExcludeToolsHeader, tt.excludeHeader)
+			}
+
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, http.StatusOK, response.Code, "response body: %s", response.Body.String())
+
+			responseBody := response.Body.String()
+			for line := range strings.SplitSeq(responseBody, "\n") {
+				if data, ok := strings.CutPrefix(line, "data: "); ok {
+					responseBody = data
+					break
+				}
+			}
+			var result struct {
+				Result struct {
+					Tools []struct {
+						Name string `json:"name"`
+					} `json:"tools"`
+				} `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(responseBody), &result))
+			names := make([]string, 0, len(result.Result.Tools))
+			for _, tool := range result.Result.Tools {
+				names = append(names, tool.Name)
+			}
+			assert.Equal(t, tt.wantTrigger, slices.Contains(names, "actions_run_trigger"))
+			assert.Contains(t, names, "actions_list")
 		})
 	}
 }

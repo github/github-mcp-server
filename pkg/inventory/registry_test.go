@@ -616,16 +616,37 @@ func TestWithExcludeToolsResolvesAliases(t *testing.T) {
 		mockTool("issue_write", "toolset1", false),
 	}
 
-	reg := mustBuild(t, NewBuilder().SetTools(tools).
-		WithExcludeTools([]string{"get_issue"}).
-		WithDeprecatedAliases(map[string]string{
-			"get_issue": "issue_read",
-		}).
-		WithToolsets([]string{"all"}))
+	baseline := mustBuild(t, NewBuilder().SetTools(tools).WithToolsets([]string{"all"}))
+	require.Contains(t, toolNames(baseline.AvailableTools(context.Background())), "issue_read")
 
-	available := reg.AvailableTools(context.Background())
-	require.Len(t, available, 1)
-	require.Equal(t, "issue_write", available[0].Tool.Name)
+	for _, aliasBeforeExclude := range []bool{false, true} {
+		name := "aliases added after exclusion"
+		if aliasBeforeExclude {
+			name = "aliases added before exclusion"
+		}
+		t.Run(name, func(t *testing.T) {
+			builder := NewBuilder().SetTools(tools).WithToolsets([]string{"all"})
+			aliases := map[string]string{"get_issue": "issue_read"}
+			if aliasBeforeExclude {
+				builder = builder.WithDeprecatedAliases(aliases).WithExcludeTools([]string{"get_issue"})
+			} else {
+				builder = builder.WithExcludeTools([]string{"get_issue"}).WithDeprecatedAliases(aliases)
+			}
+
+			reg := mustBuild(t, builder)
+			available := toolNames(reg.AvailableTools(context.Background()))
+			require.NotContains(t, available, "issue_read")
+			require.Contains(t, available, "issue_write")
+		})
+	}
+}
+
+func toolNames(tools []ServerTool) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Tool.Name)
+	}
+	return names
 }
 
 func TestHasToolset(t *testing.T) {
