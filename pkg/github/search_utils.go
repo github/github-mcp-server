@@ -26,12 +26,15 @@ func hasSpecificFilter(query, filterType, filterValue string) bool {
 func hasSearchFilter(query, filterType, filterValue string) bool {
 	for i := 0; i < len(query); i++ {
 		if query[i] == '"' {
+			if isSearchQuoteEscaped(query, i) {
+				continue
+			}
 			// A qualifier-looking string inside a quoted phrase is free text.
-			end := strings.IndexByte(query[i+1:], '"')
+			end := findSearchQuoteEnd(query, i)
 			if end < 0 {
 				return false
 			}
-			i += end + 1
+			i = end
 			continue
 		}
 
@@ -47,16 +50,17 @@ func hasSearchFilter(query, filterType, filterValue string) bool {
 			continue
 		}
 		if query[valueStart] == '"' {
-			if end := strings.IndexByte(query[valueStart+1:], '"'); end >= 0 {
-				valueEnd := valueStart + end + 1
-				if filterValue == "" {
-					return end > 0
-				}
-				if strings.EqualFold(query[valueStart+1:valueEnd], filterValue) && isSearchFilterValueBoundary(query, valueEnd+1) {
-					return true
-				}
-				i = valueEnd
+			end := findSearchQuoteEnd(query, valueStart)
+			if end < 0 {
+				return false
 			}
+			if filterValue == "" && end > valueStart+1 {
+				return true
+			}
+			if filterValue != "" && strings.EqualFold(query[valueStart+1:end], filterValue) && isSearchFilterValueBoundary(query, end+1) {
+				return true
+			}
+			i = end
 			continue
 		}
 
@@ -73,6 +77,23 @@ func hasSearchFilter(query, filterType, filterValue string) bool {
 	}
 
 	return false
+}
+
+func findSearchQuoteEnd(query string, start int) int {
+	for i := start + 1; i < len(query); i++ {
+		if query[i] == '"' && !isSearchQuoteEscaped(query, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSearchQuoteEscaped(query string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && query[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
 }
 
 func isSearchFilterValueBoundary(query string, index int) bool {

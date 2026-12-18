@@ -139,6 +139,24 @@ func Test_hasFilter(t *testing.T) {
 			filterType: "repo",
 			expected:   true,
 		},
+		{
+			name:       "empty quoted qualifier value does not hide a later qualifier",
+			query:      `repo:"" repo:other/x`,
+			filterType: "repo",
+			expected:   true,
+		},
+		{
+			name:       "escaped quote does not end a quoted phrase",
+			query:      `"phrase with \" repo:github/docs" bug`,
+			filterType: "repo",
+			expected:   false,
+		},
+		{
+			name:       "qualifier after escaped quote phrase is recognized",
+			query:      `"phrase with \" repo:github/docs" repo:other/x`,
+			filterType: "repo",
+			expected:   true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -396,6 +414,18 @@ func Test_prepareSearchArgsQualifierScoping(t *testing.T) {
 			query:      "bug (label:urgent OR repo:other/x)",
 			targetType: "issue",
 			expected:   "is:issue bug (label:urgent OR repo:other/x)",
+		},
+		{
+			name:       "later repo filter is found after an empty quoted value",
+			query:      `repo:"" repo:other/x bug`,
+			targetType: "issue",
+			expected:   `is:issue repo:"" repo:other/x bug`,
+		},
+		{
+			name:       "quoted repo text with escaped quote still receives scope",
+			query:      `"phrase with \" repo:other/x" bug`,
+			targetType: "issue",
+			expected:   `repo:github/github-mcp-server is:issue "phrase with \" repo:other/x" bug`,
 		},
 		{
 			name:       "quoted is filter does not suppress issue type",
