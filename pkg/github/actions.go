@@ -561,8 +561,21 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 				return utils.NewToolResultError("missing required parameter: run_id"), nil, nil
 			}
 			if method == actionsMethodReviewPendingDeployments {
+				if runID < 1 {
+					return utils.NewToolResultError("run_id must be a positive integer for review_pending_deployments action"), nil, nil
+				}
 				if len(args.EnvironmentIDs) == 0 {
 					return utils.NewToolResultError("environment_ids is required for review_pending_deployments action"), nil, nil
+				}
+				seenEnvironmentIDs := make(map[int64]struct{}, len(args.EnvironmentIDs))
+				for _, environmentID := range args.EnvironmentIDs {
+					if environmentID < 1 {
+						return utils.NewToolResultError("environment_ids must contain only positive integers"), nil, nil
+					}
+					if _, exists := seenEnvironmentIDs[environmentID]; exists {
+						return utils.NewToolResultError("environment_ids must not contain duplicates"), nil, nil
+					}
+					seenEnvironmentIDs[environmentID] = struct{}{}
 				}
 				if args.State != "approved" && args.State != "rejected" {
 					return utils.NewToolResultError("state must be either approved or rejected for review_pending_deployments action"), nil, nil

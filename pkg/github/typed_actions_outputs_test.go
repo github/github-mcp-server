@@ -108,6 +108,7 @@ func actionsWireCases() []actionsWireCase {
 		{"actions_run_trigger", "rerun_failed_jobs", map[string]any{"run_id": "7e0"}, "/repos/owner/repo/actions/runs/7/rerun-failed-jobs", "", "", `{"message":"Failed jobs have been queued for re-run","run_id":7,"status":"201 Created","status_code":201}`, 201},
 		{"actions_run_trigger", "cancel_workflow_run", map[string]any{"run_id": 7}, "/repos/owner/repo/actions/runs/7/cancel", "", `{}`, `{"message":"Workflow run has been cancelled","run_id":7,"status":"202 Accepted","status_code":202}`, 202},
 		{"actions_run_trigger", "delete_workflow_run_logs", map[string]any{"run_id": 7}, "/repos/owner/repo/actions/runs/7/logs", "", "", `{"message":"Workflow run logs have been deleted","run_id":7,"status":"204 No Content","status_code":204}`, 204},
+		{"actions_run_trigger", "review_pending_deployments", map[string]any{"run_id": 7, "environment_ids": []any{float64(3), float64(4)}, "state": "approved", "comment": "Reviewed"}, "/repos/owner/repo/actions/runs/7/pending_deployments", "", `[{"id":10,"environment":"production"}]`, `[{"id":10,"environment":"production"}]`, 201},
 	}
 }
 
@@ -141,6 +142,13 @@ func actionsCaseDeps(t *testing.T, current **actionsWireCase, apiError bool) Bas
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 			assert.Equal(t, tc.args["ref"], payload["ref"])
 			assert.JSONEq(t, mustMarshalJSON(t, tc.args["inputs"]), mustMarshalJSON(t, payload["inputs"]))
+		}
+		if tc.method == "review_pending_deployments" {
+			var payload github.PendingDeploymentsRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			assert.Equal(t, []int64{3, 4}, payload.EnvironmentIDs)
+			assert.Equal(t, "approved", payload.State)
+			assert.Equal(t, "Reviewed", payload.Comment)
 		}
 		if tc.status == 302 {
 			w.Header().Set("Location", "https://logs.example/archive")
@@ -208,6 +216,8 @@ func TestTypedActionsWireOutputs(t *testing.T) {
 						projected = `{"id":8,"run_id":0,"name":"","status":"","steps":[{"name":"test","number":1,"status":"","started_at":"2026-01-01T00:00:00Z"}],"labels":["linux"]}`
 					case tc.method == "get_workflow_run_usage" && tc.body != "{}" && tc.body != "null":
 						projected = `{"billable":[{"runner":"CUSTOM","total_ms":42,"jobs":1,"job_runs":[{"job_id":8,"duration_ms":42}]}],"run_duration_ms":42}`
+					case tc.method == "review_pending_deployments":
+						projected = `{"message":"Pending deployment review submitted","run_id":7,"status":"approved","deployments":[{"id":10,"environment":"production"}],"status_code":201}`
 					}
 					projected = actionsProjectedEnvelope(t, tc.method, projected)
 					assertActionsWireResult(t, result, schemas[tc.name], tc.text, false, projected)
@@ -224,8 +234,10 @@ func actionsProjectedEnvelope(t *testing.T, method, projected string) string {
 		"list_workflow_jobs": "workflow_jobs", "list_workflow_run_artifacts": "artifacts",
 		"get_workflow": "workflow", "get_workflow_run": "workflow_run", "get_workflow_job": "workflow_job",
 		"get_workflow_run_usage": "usage", "download_workflow_run_artifact": "artifact", "get_workflow_run_logs_url": "logs",
-		"run_workflow": "dispatch", "rerun_workflow_run": "rerun", "rerun_failed_jobs": "rerun_failed",
+		"get_pending_deployments": "pending_deployments",
+		"run_workflow":            "dispatch", "rerun_workflow_run": "rerun", "rerun_failed_jobs": "rerun_failed",
 		"cancel_workflow_run": "cancel", "delete_workflow_run_logs": "delete_logs",
+		"review_pending_deployments": "review_pending_deployments",
 	}[method]
 	require.NotEmpty(t, field)
 	envelope := map[string]any{"method": method}

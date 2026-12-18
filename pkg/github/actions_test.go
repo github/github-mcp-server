@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -345,6 +346,62 @@ func Test_ActionsGet_GetPendingDeployments(t *testing.T) {
 	assert.Equal(t, "release", *response[0].Reviewers[1].Reviewer.Slug)
 }
 
+func Test_ActionsGet_GetPendingDeploymentsEmptyAndErrors(t *testing.T) {
+	toolDef := ActionsGet(translations.NullTranslationHelper)
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		wantError bool
+		wantText  string
+	}{
+		{name: "empty", status: http.StatusOK, body: `[]`, wantText: `[]`},
+		{name: "API failure", status: http.StatusForbidden, body: `{"message":"Resource not accessible"}`, wantError: true, wantText: "failed to get pending deployments"},
+		{name: "malformed response", status: http.StatusOK, body: `[`, wantError: true, wantText: "failed to get pending deployments"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposActionsRunsPendingDeploymentsByOwnerByRepoByRunID: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				},
+			}))
+			deps := BaseDeps{Client: client}
+			handler := toolDef.Handler(deps)
+			request := createMCPRequest(map[string]any{
+				"method": "get_pending_deployments", "owner": "owner", "repo": "repo", "resource_id": "12345",
+			})
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantError, result.IsError)
+			assert.Contains(t, getTextResult(t, result).Text, tc.wantText)
+		})
+	}
+}
+
+func Test_ActionsPendingDeploymentReadOnlyAndScopeFiltering(t *testing.T) {
+	tr := translations.NullTranslationHelper
+	readTool, writeTool := ActionsGet(tr), ActionsRunTrigger(tr)
+	require.True(t, readTool.ScopeAccess.Visible(nil))
+	require.False(t, writeTool.ScopeAccess.Visible(nil))
+	require.True(t, writeTool.ScopeAccess.Visible([]string{"repo"}))
+	assert.Equal(t, []string{"repo"}, readTool.ScopeAccess.Challenge(nil, nil))
+	assert.Equal(t, []string{"repo"}, writeTool.ScopeAccess.Challenge(nil, nil))
+
+	reg, err := inventory.NewBuilder().
+		SetTools([]inventory.ServerTool{readTool, writeTool}).
+		WithToolsets([]string{"all"}).
+		WithReadOnly(true).
+		Build()
+	require.NoError(t, err)
+
+	var available []string
+	for _, tool := range reg.AvailableTools(context.Background()) {
+		available = append(available, tool.Tool.Name)
+	}
+	assert.Equal(t, []string{"actions_get"}, available)
+}
+
 func Test_ActionsGet_GetWorkflowRun(t *testing.T) {
 	toolDef := ActionsGet(translations.NullTranslationHelper)
 
@@ -538,9 +595,39 @@ func Test_ActionsRunTrigger_ReviewPendingDeploymentsValidation(t *testing.T) {
 			wantError: "environment_ids is required",
 		},
 		{
+			name:      "missing run ID",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "environment_ids": []any{float64(1)}, "state": "approved"},
+			wantError: "missing required parameter: run_id",
+		},
+		{
 			name:      "invalid state",
 			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(1)}, "state": "pending"},
 			wantError: "state must be either approved or rejected",
+		},
+		{
+			name:      "missing state",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(1)}},
+			wantError: "state must be either approved or rejected",
+		},
+		{
+			name:      "non-positive run ID",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(-1), "environment_ids": []any{float64(1)}, "state": "approved"},
+			wantError: "run_id must be a positive integer",
+		},
+		{
+			name:      "non-positive environment ID",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(0)}, "state": "approved"},
+			wantError: "environment_ids must contain only positive integers",
+		},
+		{
+			name:      "duplicate environment IDs",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(1), float64(1)}, "state": "approved"},
+			wantError: "environment_ids must not contain duplicates",
+		},
+		{
+			name:      "fractional environment ID",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(1.5)}, "state": "approved"},
+			wantError: "environment_ids",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
