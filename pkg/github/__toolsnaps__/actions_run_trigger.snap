@@ -8,6 +8,17 @@
   "description": "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, and deleting workflow run logs.",
   "inputSchema": {
     "properties": {
+      "comment": {
+        "description": "Optional comment explaining the deployment review decision.",
+        "type": "string"
+      },
+      "environment_ids": {
+        "description": "Environment IDs to approve or reject. Required for 'review_pending_deployments'.",
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
       "inputs": {
         "description": "Inputs the workflow accepts. Only used for 'run_workflow' method.",
         "properties": {},
@@ -20,7 +31,8 @@
           "rerun_workflow_run",
           "rerun_failed_jobs",
           "cancel_workflow_run",
-          "delete_workflow_run_logs"
+          "delete_workflow_run_logs",
+          "review_pending_deployments"
         ],
         "type": "string"
       },
@@ -39,6 +51,14 @@
       "run_id": {
         "description": "The ID of the workflow run. Required for all methods except 'run_workflow'.",
         "type": "number"
+      },
+      "state": {
+        "description": "Deployment review decision. Required for 'review_pending_deployments'.",
+        "enum": [
+          "approved",
+          "rejected"
+        ],
+        "type": "string"
       },
       "workflow_id": {
         "description": "The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method.",
@@ -109,6 +129,11 @@
             "not": {
               "description": "Any value."
             }
+          },
+          "review_pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           }
         },
         "required": [
@@ -138,6 +163,11 @@
             ]
           },
           "rerun_failed": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "review_pending_deployments": {
             "not": {
               "description": "Any value."
             }
@@ -173,6 +203,11 @@
             "not": {
               "description": "Any value."
             }
+          },
+          "review_pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           }
         },
         "required": [
@@ -202,6 +237,11 @@
             }
           },
           "rerun_failed": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "review_pending_deployments": {
             "not": {
               "description": "Any value."
             }
@@ -237,10 +277,52 @@
             "not": {
               "description": "Any value."
             }
+          },
+          "review_pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           }
         },
         "required": [
           "delete_logs"
+        ]
+      },
+      {
+        "properties": {
+          "cancel": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "delete_logs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "dispatch": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "method": {
+            "enum": [
+              "review_pending_deployments"
+            ]
+          },
+          "rerun": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "rerun_failed": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "review_pending_deployments"
         ]
       }
     ],
@@ -306,7 +388,8 @@
           "rerun_workflow_run",
           "rerun_failed_jobs",
           "cancel_workflow_run",
-          "delete_workflow_run_logs"
+          "delete_workflow_run_logs",
+          "review_pending_deployments"
         ],
         "type": "string"
       },
@@ -315,6 +398,91 @@
       },
       "rerun_failed": {
         "$ref": "#/$defs/run_operation"
+      },
+      "review_pending_deployments": {
+        "additionalProperties": false,
+        "properties": {
+          "deployments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "created_at": {
+                  "description": "Timestamp in RFC3339 format.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "environment": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "id": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "ref": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sha": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "updated_at": {
+                  "description": "Timestamp in RFC3339 format.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "url": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "status": {
+            "description": "HTTP response status.",
+            "enum": [
+              "approved",
+              "rejected"
+            ],
+            "type": "string"
+          },
+          "status_code": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "message",
+          "run_id",
+          "status",
+          "deployments",
+          "status_code"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
       }
     },
     "required": [

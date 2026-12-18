@@ -40,11 +40,13 @@ const (
 	actionsMethodGetWorkflowRunUsage      = "get_workflow_run_usage"
 	actionsMethodGetWorkflowRunLogsURL    = "get_workflow_run_logs_url"
 	actionsMethodDownloadWorkflowArtifact = "download_workflow_run_artifact"
+	actionsMethodGetPendingDeployments    = "get_pending_deployments"
 	actionsMethodRunWorkflow              = "run_workflow"
 	actionsMethodRerunWorkflowRun         = "rerun_workflow_run"
 	actionsMethodRerunFailedJobs          = "rerun_failed_jobs"
 	actionsMethodCancelWorkflowRun        = "cancel_workflow_run"
 	actionsMethodDeleteWorkflowRunLogs    = "delete_workflow_run_logs"
+	actionsMethodReviewPendingDeployments = "review_pending_deployments"
 )
 
 // handleFailedJobLogs gets logs for all failed jobs in a workflow run
@@ -408,7 +410,7 @@ Use this tool to get details about individual workflows, workflow runs, jobs, an
 						Type: "string",
 						Description: `The unique identifier of the resource. This will vary based on the "method" provided, so ensure you provide the correct ID:
 - Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'get_workflow' method.
-- Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', and 'get_workflow_run_logs_url' methods.
+- Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', 'get_workflow_run_logs_url', and 'get_pending_deployments' methods.
 - Provide an artifact ID for 'download_workflow_run_artifact' method.
 - Provide a job ID for 'get_workflow_job' method.
 `,
@@ -466,6 +468,9 @@ Use this tool to get details about individual workflows, workflow runs, jobs, an
 			case actionsMethodGetWorkflowRunLogsURL:
 				result, payload, err := getWorkflowRunLogsURL(ctx, client, owner, repo, resourceIDInt)
 				return attachIFC(result), payload, err
+			case actionsMethodGetPendingDeployments:
+				result, payload, err := getPendingDeployments(ctx, client, owner, repo, resourceIDInt)
+				return attachIFC(result), payload, err
 			default:
 				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
 			}
@@ -521,6 +526,20 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 						Type:        "number",
 						Description: "The ID of the workflow run. Required for all methods except 'run_workflow'.",
 					},
+					"environment_ids": {
+						Type:        "array",
+						Description: "Environment IDs to approve or reject. Required for 'review_pending_deployments'.",
+						Items:       &jsonschema.Schema{Type: "integer"},
+					},
+					"state": {
+						Type:        "string",
+						Description: "Deployment review decision. Required for 'review_pending_deployments'.",
+						Enum:        []any{"approved", "rejected"},
+					},
+					"comment": {
+						Type:        "string",
+						Description: "Optional comment explaining the deployment review decision.",
+					},
 				},
 				Required: []string{"method", "owner", "repo"},
 			},
@@ -541,6 +560,14 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 			} else if runID == 0 {
 				return utils.NewToolResultError("missing required parameter: run_id"), nil, nil
 			}
+			if method == actionsMethodReviewPendingDeployments {
+				if len(args.EnvironmentIDs) == 0 {
+					return utils.NewToolResultError("environment_ids is required for review_pending_deployments action"), nil, nil
+				}
+				if args.State != "approved" && args.State != "rejected" {
+					return utils.NewToolResultError("state must be either approved or rejected for review_pending_deployments action"), nil, nil
+				}
+			}
 
 			client, err := deps.GetClient(ctx)
 			if err != nil {
@@ -558,6 +585,8 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 				return cancelWorkflowRun(ctx, client, owner, repo, int64(runID))
 			case actionsMethodDeleteWorkflowRunLogs:
 				return deleteWorkflowRunLogs(ctx, client, owner, repo, int64(runID))
+			case actionsMethodReviewPendingDeployments:
+				return reviewPendingDeployments(ctx, client, owner, repo, int64(runID), args.EnvironmentIDs, args.State, args.Comment)
 			default:
 				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
 			}
@@ -888,6 +917,53 @@ func getWorkflowRunUsage(ctx context.Context, client *github.Client, owner, repo
 	}
 
 	return utils.NewToolResultText(string(r)), &ActionsGetOutput{Method: actionsMethodGetWorkflowRunUsage, Usage: convertToActionsRunUsage(usage)}, nil
+}
+
+func getPendingDeployments(ctx context.Context, client *github.Client, owner, repo string, runID int64) (*mcp.CallToolResult, *ActionsGetOutput, error) {
+	deployments, resp, err := client.Actions.GetPendingDeployments(ctx, owner, repo, runID)
+	if err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to get pending deployments", resp, err), nil, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	output := convertToActionsPendingDeployments(deployments)
+	r, err := json.Marshal(output)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to marshal pending deployments: %w", err)
+	}
+	return utils.NewToolResultText(string(r)), &ActionsGetOutput{
+		Method:             actionsMethodGetPendingDeployments,
+		PendingDeployments: output,
+	}, nil
+}
+
+func reviewPendingDeployments(ctx context.Context, client *github.Client, owner, repo string, runID int64, environmentIDs []int64, state, comment string) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {
+	request := github.PendingDeploymentsRequest{
+		EnvironmentIDs: environmentIDs,
+		State:          state,
+		Comment:        comment,
+	}
+	deployments, resp, err := client.Actions.PendingDeployments(ctx, owner, repo, runID, request)
+	if err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to review pending deployments", resp, err), nil, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	output := &ActionsPendingDeploymentReviewOutput{
+		Message:     "Pending deployment review submitted",
+		RunID:       runID,
+		Status:      ActionsPendingDeploymentState(state),
+		Deployments: convertToActionsReviewedDeployments(deployments),
+		StatusCode:  resp.StatusCode,
+	}
+	r, err := json.Marshal(output.Deployments)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to marshal pending deployment review: %w", err)
+	}
+	return utils.NewToolResultText(string(r)), &ActionsRunTriggerOutput{
+		Method:                   actionsMethodReviewPendingDeployments,
+		ReviewPendingDeployments: output,
+	}, nil
 }
 
 func runWorkflow(ctx context.Context, client *github.Client, owner, repo, workflowID, ref string, inputs map[string]any) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {

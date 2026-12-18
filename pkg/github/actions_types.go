@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ type ActionsGetMethod string
 type ActionsRunTriggerMethod string
 type ActionsWorkflowState string
 type ActionsWorkflowType string
+type ActionsPendingDeploymentState string
 
 var actionsEnumSchemas = sync.OnceValue(func() map[reflect.Type]*jsonschema.Schema {
 	return map[reflect.Type]*jsonschema.Schema{
@@ -29,15 +31,18 @@ var actionsEnumSchemas = sync.OnceValue(func() map[reflect.Type]*jsonschema.Sche
 		reflect.TypeFor[ActionsGetMethod](): {Type: "string", Enum: []any{
 			actionsMethodGetWorkflow, actionsMethodGetWorkflowRun, actionsMethodGetWorkflowJob,
 			actionsMethodDownloadWorkflowArtifact, actionsMethodGetWorkflowRunUsage, actionsMethodGetWorkflowRunLogsURL,
+			actionsMethodGetPendingDeployments,
 		}},
 		reflect.TypeFor[ActionsRunTriggerMethod](): {Type: "string", Enum: []any{
 			actionsMethodRunWorkflow, actionsMethodRerunWorkflowRun, actionsMethodRerunFailedJobs,
 			actionsMethodCancelWorkflowRun, actionsMethodDeleteWorkflowRunLogs,
+			actionsMethodReviewPendingDeployments,
 		}},
 		reflect.TypeFor[ActionsWorkflowState](): {Type: "string", Enum: []any{
 			"active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually",
 		}},
-		reflect.TypeFor[ActionsWorkflowType](): {Type: "string", Enum: []any{"workflow_file", "workflow_id"}},
+		reflect.TypeFor[ActionsWorkflowType]():           {Type: "string", Enum: []any{"workflow_file", "workflow_id"}},
+		reflect.TypeFor[ActionsPendingDeploymentState](): {Type: "string", Enum: []any{"approved", "rejected"}},
 	}
 })
 
@@ -158,13 +163,16 @@ type ActionsGetInput struct {
 }
 
 type ActionsRunTriggerInput struct {
-	Method     string         `json:"method"`
-	Owner      string         `json:"owner"`
-	Repo       string         `json:"repo"`
-	WorkflowID string         `json:"workflow_id,omitempty"`
-	Ref        string         `json:"ref,omitempty"`
-	RunID      int            `json:"run_id,omitempty"`
-	Inputs     map[string]any `json:"inputs,omitempty"`
+	Method         string         `json:"method"`
+	Owner          string         `json:"owner"`
+	Repo           string         `json:"repo"`
+	WorkflowID     string         `json:"workflow_id,omitempty"`
+	Ref            string         `json:"ref,omitempty"`
+	RunID          int            `json:"run_id,omitempty"`
+	Inputs         map[string]any `json:"inputs,omitempty"`
+	EnvironmentIDs []int64        `json:"environment_ids,omitempty"`
+	State          string         `json:"state,omitempty"`
+	Comment        string         `json:"comment,omitempty"`
 }
 
 type ActionsGetJobLogsInput struct {
@@ -239,13 +247,61 @@ var actionsListOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 })
 
 type ActionsGetOutput struct {
-	Method   ActionsGetMethod               `json:"method,omitempty"`
-	Workflow *ActionsWorkflow               `json:"workflow,omitempty"`
-	Run      *MinimalWorkflowRun            `json:"workflow_run,omitempty"`
-	Job      *MinimalWorkflowJob            `json:"workflow_job,omitempty"`
-	Usage    *ActionsRunUsageOutput         `json:"usage,omitempty"`
-	Artifact *ActionsArtifactDownloadOutput `json:"artifact,omitempty"`
-	Logs     *ActionsRunLogsOutput          `json:"logs,omitempty"`
+	Method             ActionsGetMethod               `json:"method,omitempty"`
+	Workflow           *ActionsWorkflow               `json:"workflow,omitempty"`
+	Run                *MinimalWorkflowRun            `json:"workflow_run,omitempty"`
+	Job                *MinimalWorkflowJob            `json:"workflow_job,omitempty"`
+	Usage              *ActionsRunUsageOutput         `json:"usage,omitempty"`
+	Artifact           *ActionsArtifactDownloadOutput `json:"artifact,omitempty"`
+	Logs               *ActionsRunLogsOutput          `json:"logs,omitempty"`
+	PendingDeployments []ActionsPendingDeployment     `json:"pending_deployments,omitempty"`
+}
+
+type ActionsPendingDeployment struct {
+	Environment           *ActionsPendingDeploymentEnvironment `json:"environment,omitempty"`
+	WaitTimer             *int64                               `json:"wait_timer,omitempty"`
+	WaitTimerStartedAt    string                               `json:"wait_timer_started_at,omitempty"`
+	CurrentUserCanApprove *bool                                `json:"current_user_can_approve,omitempty"`
+	Reviewers             []ActionsPendingDeploymentReviewer   `json:"reviewers,omitempty"`
+}
+
+type ActionsPendingDeploymentEnvironment struct {
+	ID      *int64  `json:"id,omitempty"`
+	NodeID  *string `json:"node_id,omitempty"`
+	Name    *string `json:"name,omitempty"`
+	URL     *string `json:"url,omitempty"`
+	HTMLURL *string `json:"html_url,omitempty"`
+}
+
+type ActionsPendingDeploymentReviewer struct {
+	Type     string                                    `json:"type,omitempty"`
+	Reviewer *ActionsPendingDeploymentReviewerIdentity `json:"reviewer,omitempty"`
+}
+
+type ActionsPendingDeploymentReviewerIdentity struct {
+	ID      *int64  `json:"id,omitempty"`
+	Login   *string `json:"login,omitempty"`
+	Name    *string `json:"name,omitempty"`
+	Slug    *string `json:"slug,omitempty"`
+	HTMLURL *string `json:"html_url,omitempty"`
+}
+
+type ActionsReviewedDeployment struct {
+	ID          *int64  `json:"id,omitempty"`
+	SHA         *string `json:"sha,omitempty"`
+	Ref         *string `json:"ref,omitempty"`
+	Environment *string `json:"environment,omitempty"`
+	URL         *string `json:"url,omitempty"`
+	CreatedAt   string  `json:"created_at,omitempty"`
+	UpdatedAt   string  `json:"updated_at,omitempty"`
+}
+
+type ActionsPendingDeploymentReviewOutput struct {
+	Message     string                        `json:"message"`
+	RunID       int64                         `json:"run_id"`
+	Status      ActionsPendingDeploymentState `json:"status"`
+	Deployments []ActionsReviewedDeployment   `json:"deployments"`
+	StatusCode  int                           `json:"status_code"`
 }
 
 type ActionsRunUsageOutput struct {
@@ -318,6 +374,93 @@ func convertToActionsArtifacts(artifacts *github.ArtifactList) *ActionsArtifacts
 	return out
 }
 
+func convertToActionsPendingDeployments(deployments []*github.PendingDeployment) []ActionsPendingDeployment {
+	out := make([]ActionsPendingDeployment, 0, len(deployments))
+	for _, deployment := range deployments {
+		if deployment == nil {
+			continue
+		}
+		item := ActionsPendingDeployment{
+			WaitTimer:             deployment.WaitTimer,
+			WaitTimerStartedAt:    formatMinimalTimestamp(deployment.WaitTimerStartedAt),
+			CurrentUserCanApprove: deployment.CurrentUserCanApprove,
+			Reviewers:             make([]ActionsPendingDeploymentReviewer, 0, len(deployment.Reviewers)),
+		}
+		if environment := deployment.Environment; environment != nil {
+			item.Environment = &ActionsPendingDeploymentEnvironment{
+				ID: environment.ID, NodeID: environment.NodeID, Name: environment.Name,
+				URL: environment.URL, HTMLURL: environment.HTMLURL,
+			}
+		}
+		for _, reviewer := range deployment.Reviewers {
+			if reviewer == nil {
+				continue
+			}
+			item.Reviewers = append(item.Reviewers, convertToActionsPendingDeploymentReviewer(reviewer))
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func convertToActionsPendingDeploymentReviewer(reviewer *github.RequiredReviewer) ActionsPendingDeploymentReviewer {
+	item := ActionsPendingDeploymentReviewer{Type: reviewer.GetType()}
+	switch identity := reviewer.Reviewer.(type) {
+	case *github.User:
+		if identity != nil {
+			item.Reviewer = &ActionsPendingDeploymentReviewerIdentity{
+				ID: identity.ID, Login: identity.Login, HTMLURL: identity.HTMLURL,
+			}
+		}
+	case *github.Team:
+		if identity != nil {
+			item.Reviewer = &ActionsPendingDeploymentReviewerIdentity{
+				ID: identity.ID, Name: identity.Name, Slug: identity.Slug, HTMLURL: identity.HTMLURL,
+			}
+		}
+	case map[string]any:
+		item.Reviewer = convertPendingReviewerMap(identity)
+	}
+	return item
+}
+
+func convertPendingReviewerMap(identity map[string]any) *ActionsPendingDeploymentReviewerIdentity {
+	item := &ActionsPendingDeploymentReviewerIdentity{}
+	if value, ok := identity["id"].(float64); ok {
+		id := int64(value)
+		item.ID = &id
+	}
+	if value, ok := identity["login"].(string); ok {
+		item.Login = &value
+	}
+	if value, ok := identity["name"].(string); ok {
+		item.Name = &value
+	}
+	if value, ok := identity["slug"].(string); ok {
+		item.Slug = &value
+	}
+	if value, ok := identity["html_url"].(string); ok {
+		item.HTMLURL = &value
+	}
+	return item
+}
+
+func convertToActionsReviewedDeployments(deployments []*github.Deployment) []ActionsReviewedDeployment {
+	out := make([]ActionsReviewedDeployment, 0, len(deployments))
+	for _, deployment := range deployments {
+		if deployment == nil {
+			continue
+		}
+		out = append(out, ActionsReviewedDeployment{
+			ID: deployment.ID, SHA: deployment.SHA, Ref: deployment.Ref,
+			Environment: deployment.Environment, URL: deployment.URL,
+			CreatedAt: formatMinimalTimestamp(deployment.CreatedAt),
+			UpdatedAt: formatMinimalTimestamp(deployment.UpdatedAt),
+		})
+	}
+	return out
+}
+
 func convertToActionsRunUsage(usage *github.WorkflowRunUsage) *ActionsRunUsageOutput {
 	if usage == nil {
 		return nil
@@ -367,17 +510,19 @@ var actionsGetOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 		actionsMethodGetWorkflow: "workflow", actionsMethodGetWorkflowRun: "workflow_run",
 		actionsMethodGetWorkflowJob: "workflow_job", actionsMethodGetWorkflowRunUsage: "usage",
 		actionsMethodDownloadWorkflowArtifact: "artifact", actionsMethodGetWorkflowRunLogsURL: "logs",
+		actionsMethodGetPendingDeployments: "pending_deployments",
 	}, "workflow", "workflow_job", "usage")
 	return schema
 })
 
 type ActionsRunTriggerOutput struct {
-	Method      ActionsRunTriggerMethod    `json:"method,omitempty"`
-	Dispatch    *ActionsDispatchOutput     `json:"dispatch,omitempty"`
-	Rerun       *ActionsRunOperationOutput `json:"rerun,omitempty"`
-	RerunFailed *ActionsRunOperationOutput `json:"rerun_failed,omitempty"`
-	Cancel      *ActionsRunOperationOutput `json:"cancel,omitempty"`
-	DeleteLogs  *ActionsRunOperationOutput `json:"delete_logs,omitempty"`
+	Method                   ActionsRunTriggerMethod               `json:"method,omitempty"`
+	Dispatch                 *ActionsDispatchOutput                `json:"dispatch,omitempty"`
+	Rerun                    *ActionsRunOperationOutput            `json:"rerun,omitempty"`
+	RerunFailed              *ActionsRunOperationOutput            `json:"rerun_failed,omitempty"`
+	Cancel                   *ActionsRunOperationOutput            `json:"cancel,omitempty"`
+	DeleteLogs               *ActionsRunOperationOutput            `json:"delete_logs,omitempty"`
+	ReviewPendingDeployments *ActionsPendingDeploymentReviewOutput `json:"review_pending_deployments,omitempty"`
 }
 
 // Workflow dispatch inputs are arbitrary user JSON, echoed verbatim by the
@@ -413,7 +558,8 @@ var actionsRunTriggerOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	constrainMethodOutput(schema, map[string]string{
 		actionsMethodRunWorkflow: "dispatch", actionsMethodRerunWorkflowRun: "rerun",
 		actionsMethodRerunFailedJobs: "rerun_failed", actionsMethodCancelWorkflowRun: "cancel",
-		actionsMethodDeleteWorkflowRunLogs: "delete_logs",
+		actionsMethodDeleteWorkflowRunLogs:    "delete_logs",
+		actionsMethodReviewPendingDeployments: "review_pending_deployments",
 	})
 	return schema
 })
@@ -558,6 +704,32 @@ func describeActionsOutput(schema *jsonschema.Schema) {
 	}
 }
 
+func normalizeActionsEnvironmentIDs(args map[string]any) error {
+	value, ok := args["environment_ids"]
+	if !ok || value == nil {
+		args["environment_ids"] = []int64{}
+		return nil
+	}
+	raw, ok := value.([]any)
+	if !ok {
+		if ids, ok := value.([]int64); ok {
+			args["environment_ids"] = ids
+			return nil
+		}
+		return fmt.Errorf("parameter environment_ids is not of type array, is %T", value)
+	}
+	ids := make([]int64, 0, len(raw))
+	for index, item := range raw {
+		id, err := toInt64(item)
+		if err != nil {
+			return fmt.Errorf("parameter environment_ids: failed to convert element %d: %w", index, err)
+		}
+		ids = append(ids, id)
+	}
+	args["environment_ids"] = ids
+	return nil
+}
+
 // Normalize only fields inspected by each legacy method. Ignored optional
 // trigger values and non-string filter values retain their legacy defaults.
 func normalizeActionsArguments(kind string) inventory.InputNormalizer {
@@ -632,7 +804,19 @@ func normalizeActionsFields(args map[string]any, kind string) error {
 		runID, _ := OptionalIntParam(args, "run_id")
 		args["run_id"] = runID
 		_, err := OptionalParam[map[string]any](args, "inputs")
-		return err
+		if err != nil {
+			return err
+		}
+		if err := normalizeActionsEnvironmentIDs(args); err != nil {
+			return err
+		}
+		if _, err := OptionalParam[string](args, "state"); err != nil {
+			return err
+		}
+		if _, err := OptionalParam[string](args, "comment"); err != nil {
+			return err
+		}
+		return nil
 	case "logs":
 		for _, field := range []string{"job_id", "run_id"} {
 			value, err := OptionalIntParam(args, field)

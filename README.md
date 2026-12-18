@@ -690,7 +690,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `repo`: Repository name (string, required)
   - `resource_id`: The unique identifier of the resource. This will vary based on the "method" provided, so ensure you provide the correct ID:
     - Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'get_workflow' method.
-    - Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', and 'get_workflow_run_logs_url' methods.
+    - Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', 'get_workflow_run_logs_url', and 'get_pending_deployments' methods.
     - Provide an artifact ID for 'download_workflow_run_artifact' method.
     - Provide a job ID for 'get_workflow_job' method.
      (string, required)
@@ -712,12 +712,15 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **actions_run_trigger** - Trigger GitHub Actions workflow actions
   - **OAuth Challenge Scopes**: `repo`
+  - `comment`: Optional comment explaining the deployment review decision. (string, optional)
+  - `environment_ids`: Environment IDs to approve or reject. Required for 'review_pending_deployments'. (integer[], optional)
   - `inputs`: Inputs the workflow accepts. Only used for 'run_workflow' method. (object, optional)
   - `method`: The method to execute (string, required)
   - `owner`: Repository owner (string, required)
   - `ref`: The git reference for the workflow. The reference can be a branch or tag name. Required for 'run_workflow' method. (string, optional)
   - `repo`: Repository name (string, required)
   - `run_id`: The ID of the workflow run. Required for all methods except 'run_workflow'. (number, optional)
+  - `state`: Deployment review decision. Required for 'review_pending_deployments'. (string, optional)
   - `workflow_id`: The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method. (string, optional)
 
 - **get_job_logs** - Get GitHub Actions workflow job logs

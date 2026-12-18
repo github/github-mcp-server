@@ -253,6 +253,7 @@ func Test_ActionsGet(t *testing.T) {
 
 	assert.Equal(t, "actions_get", toolDef.Tool.Name)
 	assert.NotEmpty(t, toolDef.Tool.Description)
+	assert.True(t, toolDef.Tool.Annotations.ReadOnlyHint)
 	inputSchema := toolDef.Tool.InputSchema.(*jsonschema.Schema)
 	assert.Contains(t, inputSchema.Properties, "method")
 	assert.Contains(t, inputSchema.Properties, "owner")
@@ -302,6 +303,46 @@ func Test_ActionsGet_GetWorkflow(t *testing.T) {
 		assert.NotNil(t, response.ID)
 		assert.Equal(t, "CI", *response.Name)
 	})
+}
+
+func Test_ActionsGet_GetPendingDeployments(t *testing.T) {
+	toolDef := ActionsGet(translations.NullTranslationHelper)
+	mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetReposActionsRunsPendingDeploymentsByOwnerByRepoByRunID: mockResponse(t, http.StatusOK, []*github.PendingDeployment{
+			{
+				Environment: &github.PendingDeploymentEnvironment{
+					ID: new(int64(1)), Name: new("production"), HTMLURL: new("https://github.com/owner/repo/deployments"),
+				},
+				WaitTimer:             new(int64(30)),
+				CurrentUserCanApprove: new(true),
+				Reviewers: []*github.RequiredReviewer{
+					{Type: new("User"), Reviewer: &github.User{ID: new(int64(42)), Login: new("octocat")}},
+					{Type: new("Team"), Reviewer: &github.Team{ID: new(int64(7)), Name: new("Release"), Slug: new("release")}},
+				},
+			},
+		}),
+	})
+
+	handler := toolDef.Handler(BaseDeps{Client: mustNewGHClient(t, mockedClient)})
+	request := createMCPRequest(map[string]any{
+		"method":      "get_pending_deployments",
+		"owner":       "owner",
+		"repo":        "repo",
+		"resource_id": "12345",
+	})
+	result, err := handler(ContextWithDeps(context.Background(), BaseDeps{Client: mustNewGHClient(t, mockedClient)}), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+
+	var response []ActionsPendingDeployment
+	require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &response))
+	require.Len(t, response, 1)
+	assert.Equal(t, int64(1), *response[0].Environment.ID)
+	assert.Equal(t, "production", *response[0].Environment.Name)
+	assert.True(t, *response[0].CurrentUserCanApprove)
+	require.Len(t, response[0].Reviewers, 2)
+	assert.Equal(t, "octocat", *response[0].Reviewers[0].Reviewer.Login)
+	assert.Equal(t, "release", *response[0].Reviewers[1].Reviewer.Slug)
 }
 
 func Test_ActionsGet_GetWorkflowRun(t *testing.T) {
@@ -359,6 +400,7 @@ func Test_ActionsRunTrigger(t *testing.T) {
 
 	assert.Equal(t, "actions_run_trigger", toolDef.Tool.Name)
 	assert.NotEmpty(t, toolDef.Tool.Description)
+	assert.False(t, toolDef.Tool.Annotations.ReadOnlyHint)
 	inputSchema := toolDef.Tool.InputSchema.(*jsonschema.Schema)
 	assert.Contains(t, inputSchema.Properties, "method")
 	assert.Contains(t, inputSchema.Properties, "owner")
@@ -479,6 +521,73 @@ func Test_ActionsRunTrigger_RunWorkflow(t *testing.T) {
 			assert.Equal(t, "Workflow run has been queued", response["message"])
 		})
 	}
+}
+
+func Test_ActionsRunTrigger_ReviewPendingDeploymentsValidation(t *testing.T) {
+	toolDef := ActionsRunTrigger(translations.NullTranslationHelper)
+	deps := BaseDeps{Client: mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}))}
+
+	for _, tc := range []struct {
+		name      string
+		args      map[string]any
+		wantError string
+	}{
+		{
+			name:      "missing environment IDs",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "state": "approved"},
+			wantError: "environment_ids is required",
+		},
+		{
+			name:      "invalid state",
+			args:      map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo", "run_id": float64(123), "environment_ids": []any{float64(1)}, "state": "pending"},
+			wantError: "state must be either approved or rejected",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := toolDef.Handler(deps)
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Contains(t, getTextResult(t, result).Text, tc.wantError)
+		})
+	}
+}
+
+func Test_ActionsRunTrigger_ReviewPendingDeployments(t *testing.T) {
+	toolDef := ActionsRunTrigger(translations.NullTranslationHelper)
+	mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		PostReposActionsRunsPendingDeploymentsByOwnerByRepoByRunID: func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method)
+			var body github.PendingDeploymentsRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, []int64{1, 2}, body.EnvironmentIDs)
+			assert.Equal(t, "approved", body.State)
+			assert.Equal(t, "Release reviewed", body.Comment)
+			w.WriteHeader(http.StatusCreated)
+			require.NoError(t, json.NewEncoder(w).Encode([]*github.Deployment{{ID: new(int64(10)), Environment: new("production")}}))
+		},
+	})
+
+	deps := BaseDeps{Client: mustNewGHClient(t, mockedClient)}
+	handler := toolDef.Handler(deps)
+	request := createMCPRequest(map[string]any{
+		"method":          "review_pending_deployments",
+		"owner":           "owner",
+		"repo":            "repo",
+		"run_id":          float64(12345),
+		"environment_ids": []any{float64(1), float64(2)},
+		"state":           "approved",
+		"comment":         "Release reviewed",
+	})
+	result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+
+	var response []ActionsReviewedDeployment
+	require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &response))
+	require.Len(t, response, 1)
+	assert.Equal(t, int64(10), *response[0].ID)
 }
 
 func Test_ActionsRunTrigger_CancelWorkflowRun(t *testing.T) {

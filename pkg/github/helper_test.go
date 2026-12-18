@@ -142,6 +142,8 @@ const (
 	GetReposActionsWorkflowsRunsByOwnerByRepoByWorkflowID        = "GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs"
 	GetReposActionsRunsByOwnerByRepo                             = "GET /repos/{owner}/{repo}/actions/runs"
 	GetReposActionsRunsByOwnerByRepoByRunID                      = "GET /repos/{owner}/{repo}/actions/runs/{run_id}"
+	GetReposActionsRunsPendingDeploymentsByOwnerByRepoByRunID    = "GET /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments"
+	PostReposActionsRunsPendingDeploymentsByOwnerByRepoByRunID   = "POST /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments"
 	GetReposActionsRunsLogsByOwnerByRepoByRunID                  = "GET /repos/{owner}/{repo}/actions/runs/{run_id}/logs"
 	GetReposActionsRunsJobsByOwnerByRepoByRunID                  = "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs"
 	GetReposActionsRunsArtifactsByOwnerByRepoByRunID             = "GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts"

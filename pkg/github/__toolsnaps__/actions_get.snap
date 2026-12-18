@@ -15,7 +15,8 @@
           "get_workflow_job",
           "download_workflow_run_artifact",
           "get_workflow_run_usage",
-          "get_workflow_run_logs_url"
+          "get_workflow_run_logs_url",
+          "get_pending_deployments"
         ],
         "type": "string"
       },
@@ -28,7 +29,7 @@
         "type": "string"
       },
       "resource_id": {
-        "description": "The unique identifier of the resource. This will vary based on the \"method\" provided, so ensure you provide the correct ID:\n- Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'get_workflow' method.\n- Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', and 'get_workflow_run_logs_url' methods.\n- Provide an artifact ID for 'download_workflow_run_artifact' method.\n- Provide a job ID for 'get_workflow_job' method.\n",
+        "description": "The unique identifier of the resource. This will vary based on the \"method\" provided, so ensure you provide the correct ID:\n- Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'get_workflow' method.\n- Provide a workflow run ID for 'get_workflow_run', 'get_workflow_run_usage', 'get_workflow_run_logs_url', and 'get_pending_deployments' methods.\n- Provide an artifact ID for 'download_workflow_run_artifact' method.\n- Provide a job ID for 'get_workflow_job' method.\n",
         "type": "string"
       }
     },
@@ -60,6 +61,11 @@
             "enum": [
               "get_workflow"
             ]
+          },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           },
           "usage": {
             "not": {
@@ -94,6 +100,11 @@
             "enum": [
               "get_workflow_run"
             ]
+          },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           },
           "usage": {
             "not": {
@@ -132,6 +143,11 @@
               "get_workflow_job"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "usage": {
             "not": {
               "description": "Any value."
@@ -160,6 +176,11 @@
             "enum": [
               "download_workflow_run_artifact"
             ]
+          },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           },
           "usage": {
             "not": {
@@ -203,6 +224,11 @@
               "get_workflow_run_usage"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "workflow": {
             "not": {
               "description": "Any value."
@@ -232,6 +258,11 @@
               "get_workflow_run_logs_url"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "usage": {
             "not": {
               "description": "Any value."
@@ -255,6 +286,48 @@
         },
         "required": [
           "logs"
+        ]
+      },
+      {
+        "properties": {
+          "artifact": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "logs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "method": {
+            "enum": [
+              "get_pending_deployments"
+            ]
+          },
+          "usage": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "workflow": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "workflow_job": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "workflow_run": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "pending_deployments"
         ]
       }
     ],
@@ -325,9 +398,134 @@
           "get_workflow_job",
           "download_workflow_run_artifact",
           "get_workflow_run_usage",
-          "get_workflow_run_logs_url"
+          "get_workflow_run_logs_url",
+          "get_pending_deployments"
         ],
         "type": "string"
+      },
+      "pending_deployments": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "current_user_can_approve": {
+              "type": [
+                "null",
+                "boolean"
+              ]
+            },
+            "environment": {
+              "additionalProperties": false,
+              "properties": {
+                "html_url": {
+                  "description": "Browser URL.",
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "id": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "name": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "node_id": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "type": [
+                "null",
+                "object"
+              ]
+            },
+            "reviewers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "reviewer": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "html_url": {
+                        "description": "Browser URL.",
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "null",
+                          "integer"
+                        ]
+                      },
+                      "login": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "name": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "slug": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      }
+                    },
+                    "type": [
+                      "null",
+                      "object"
+                    ]
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": [
+                "null",
+                "array"
+              ]
+            },
+            "wait_timer": {
+              "type": [
+                "null",
+                "integer"
+              ]
+            },
+            "wait_timer_started_at": {
+              "description": "Timestamp in RFC3339 format.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
       },
       "usage": {
         "additionalProperties": false,
