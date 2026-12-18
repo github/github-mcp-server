@@ -62,6 +62,11 @@ const FeatureFlagSkillsExtension = "skills"
 // FeatureFlagFilesExtension enables experimental public file download targets.
 const FeatureFlagFilesExtension = "files_extension"
 
+// FeatureFlagEvents serves the MCP Events extension (events/list and
+// events/poll) for events whose toolset is enabled. It is an explicit opt-in
+// and is not part of insiders mode.
+const FeatureFlagEvents = "events"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -84,6 +89,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 	FeatureFlagFilesExtension,
+	FeatureFlagEvents,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.

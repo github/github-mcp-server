@@ -73,6 +73,12 @@ type MCPServerConfig struct {
 	// The catalog is filtered against this request's configured tools.
 	SkillsSource *skills.Registry
 
+	// EventBackends overrides how events are produced when the events feature
+	// is enabled; nil polls the GitHub REST API as the caller. A backend
+	// replaces how an event is sourced, never its definition: contracts,
+	// payloads and event IDs stay those of this package.
+	EventBackends EventBackends
+
 	// TokenScopes contains the OAuth scopes available to the token.
 	// When non-nil, tools requiring scopes not in this list will be hidden.
 	// This is used for PAT scope filtering where we can't issue scope challenges.
@@ -159,10 +165,26 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		publisher.DeclareCapability(serverOpts.Capabilities)
 	}
 
+	eventsPub, err := eventsPublisher(ctx, cfg, deps, inv)
+	if err != nil {
+		return nil, err
+	}
+	if eventsPub != nil {
+		if serverOpts.Capabilities == nil {
+			serverOpts.Capabilities = &mcp.ServerCapabilities{}
+		}
+		eventsPub.DeclareCapability(serverOpts.Capabilities)
+	}
+
 	ghServer := newServer(ctx, cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
 	if publisher != nil {
 		if err := publisher.Install(ghServer); err != nil {
 			return nil, fmt.Errorf("install skills extension: %w", err)
+		}
+	}
+	if eventsPub != nil {
+		if err := eventsPub.Install(ghServer); err != nil {
+			return nil, fmt.Errorf("install events extension: %w", err)
 		}
 	}
 

@@ -156,6 +156,73 @@ additional skill's `RequiredTools` (groups of alternative tool names) and
 catalog per request and removes instructions when its feature checker enables
 `github.FeatureFlagSkillsExtension`.
 
+## MCP events
+
+The `events` flag serves the [MCP Events
+extension](https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx)
+(`io.modelcontextprotocol/events`) so a client can wait for GitHub activity by
+polling instead of repeatedly calling read tools. It is **off by default**,
+including in Insiders mode:
+
+```bash
+github-mcp-server stdio --features=events
+# Equivalent opt-in: GITHUB_FEATURES=events
+```
+
+The extension is advertised in `server/discover` (and `initialize`) only when
+at least one event is available. Clients list events with `events/list` and
+read them with `events/poll`; only the `poll` delivery mode is offered.
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs toolset |
+|-------|------------------------|-------------------|-----------|---------------|
+| `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions` |
+| `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issues` |
+
+```json
+{"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
+```
+
+A run completes once per attempt, so a rerun reports again with a higher
+`run_attempt` and a new `eventId`. Every close, reopen, label or assignment
+change of an issue is its own occurrence, so repeated transitions are never
+collapsed. Pull requests share the issue number space but are never reported:
+subscribing to one fails with `NotFound`. Payloads carry identifiers and
+outcomes only, never titles, bodies, branch names or actors.
+
+An event is offered only when its toolset is enabled for the connection, using
+the same toolset, read-only, exclusion and token-scope filtering as tools, and
+only the caller's own token is used to read GitHub, so a caller can never
+receive more than it could read with the tools.
+
+Polling follows the extension's rules:
+
+- `cursor: null` (or absent) starts from now and replays nothing. Subscribe
+  first, then read current state with a tool, so a change between the two is
+  not missed.
+- Cursors are opaque, bound to their subscription, and limited to 2 KiB.
+  Persist the one returned by each poll, including empty ones.
+- `maxEvents` defaults to 50 and is capped at 100. When `hasMore` is true,
+  poll again at once; otherwise wait `nextPollMs`.
+- `truncated: true` means events may have been skipped (for example, a
+  `maxAgeMs` window cut off older occurrences); re-read state with a tool.
+- A poll reads a bounded number of GitHub API pages and returns immediately; a
+  long backlog drains over successive polls. Each poll costs a few REST
+  requests against the caller's rate limit, and rate limiting is reported as
+  `ResourceExhausted`.
+
+Over Streamable HTTP with protocol 2026-07-28 or later, `events/poll` requires
+an `Mcp-Name` header equal to `params.name`; a missing or different value is
+rejected with the extension's `HeaderMismatch` error code. The server raises
+that error from the method handler, so the HTTP response is `200` carrying the
+JSON-RPC error rather than the `400` the extension describes.
+
+Polling is the OSS backend only. Event definitions, validation, identifiers and
+cursor handling live in `pkg/events` and the contracts in
+`pkg/github/events_contracts.go`, separate from the REST pollers. An integrator
+can supply different backends for the same contracts through
+`MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
+nil, is not listed, and does not change what clients see for the others.
+
 ## Declaring tool availability
 
 ### Agent automations
