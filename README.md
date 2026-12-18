@@ -720,6 +720,13 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `run_id`: The ID of the workflow run. Required for all methods except 'run_workflow'. (number, optional)
   - `workflow_id`: The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method. (string, optional)
 
+- **get_actions_billing** - Get GitHub Actions billing usage
+  - **OAuth Challenge Scopes**: `user`, `admin:org`
+  - `month`: Month to report usage for, 1-12. Requires year to be set as well. (integer, optional)
+  - `owner`: The user or organization login that owns the billing account (string, required)
+  - `owner_type`: Whether owner is a 'user' or an 'org' (organization) (string, required)
+  - `year`: Four-digit year to report usage for, for example 2026. Defaults to the current year. Only data from the past 24 months is accessible. (integer, optional)
+
 - **get_job_logs** - Get GitHub Actions workflow job logs
   - **OAuth Challenge Scopes**: `repo`
   - `failed_only`: When true, gets logs for all failed jobs in the workflow run specified by run_id. Requires run_id to be provided. (boolean, optional)
