@@ -1,13 +1,17 @@
 package http
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/github"
 	"github.com/github/github-mcp-server/v2/pkg/http/headers"
 	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
@@ -225,7 +229,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// inventory factory, so their per-user checker has its full context here.
 	r = r.WithContext(invToUse.WithFeatureState(r.Context()))
 
-	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, &github.MCPServerConfig{
+	serverCfg := &github.MCPServerConfig{
 		Version:           h.config.Version,
 		IconBaseURL:       h.iconBaseURL(r),
 		Translator:        h.t,
@@ -240,8 +244,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				so.SchemaCache = h.schemaCache
 			},
 		},
-	})
+	}
 
+	if h.rejectInvalidEventsRouting(w, r, serverCfg, invToUse) {
+		return
+	}
+
+	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, serverCfg)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -268,6 +277,56 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 
 	mcpHandler.ServeHTTP(w, r)
+}
+
+// rejectInvalidEventsRouting answers an events/poll whose Mcp-Name header is
+// missing or does not match params.name with HTTP 400 and error -32020, as the
+// Streamable HTTP transport requires. The SDK validates that header only for
+// the methods it defines, and an error returned by a custom method cannot
+// change the HTTP status, so the check happens here. It applies only where the
+// extension is served: other methods, older protocol revisions and
+// connections without events are left to the SDK. It reports whether it
+// responded.
+func (h *Handler) rejectInvalidEventsRouting(w http.ResponseWriter, r *http.Request, cfg *github.MCPServerConfig, inv *inventory.Inventory) bool {
+	info, ok := ghcontext.MCPMethod(r.Context())
+	if !ok || info == nil || info.Method != events.MethodPoll || !events.SupportsProtocol(info.ProtocolVersion) {
+		return false
+	}
+	var rpcErr *jsonrpc.Error
+	if !errors.As(events.ValidateNameHeader(r.Header, info.ItemName), &rpcErr) {
+		return false
+	}
+	if !github.EventsEnabled(r.Context(), cfg, h.deps, inv) {
+		return false
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var envelope struct {
+		ID json.RawMessage `json:"id"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+	if len(envelope.ID) == 0 {
+		envelope.ID = json.RawMessage("null")
+	}
+
+	response, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      envelope.ID,
+		"error":   map[string]any{"code": rpcErr.Code, "message": rpcErr.Message},
+	})
+	if err != nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	if _, err := w.Write(response); err != nil {
+		h.logger.Error("failed to write response", "error", err)
+	}
+	return true
 }
 
 func rejectSubscriptionsListen(next mcp.MethodHandler) mcp.MethodHandler {

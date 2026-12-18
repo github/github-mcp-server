@@ -133,6 +133,10 @@ func newRegistry(t *testing.T, backend events.Backend) *events.Registry {
 	return r
 }
 
+// siblingExtension stands in for any other extension a server declares, which
+// the events extension must leave alone.
+const siblingExtension = "example.com/sibling"
+
 type connection struct {
 	session *mcp.ClientSession
 }
@@ -152,7 +156,7 @@ func connect(t *testing.T, reg *events.Registry, version string) *connection {
 
 func serve(t *testing.T, pub *events.Publisher, version string) *connection {
 	t.Helper()
-	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}}
+	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Extensions: map[string]any{siblingExtension: map[string]any{}}}}
 	pub.DeclareCapability(opts.Capabilities)
 	s := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "0.0.1"}, opts)
 	require.NoError(t, pub.Install(s))
@@ -225,14 +229,57 @@ func TestDiscoveryAndList(t *testing.T) {
 	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), rpcError(t, err).Code)
 }
 
-func TestResultTypeOmittedBeforeTheExtensionProtocol(t *testing.T) {
-	total := 0
-	conn := connect(t, newRegistry(t, events.Backend{Poller: slicePoller{&total}}), "2025-11-25")
+func TestNotServedBeforeTheExtensionProtocol(t *testing.T) {
+	for _, version := range []string{"2025-03-26", "2025-11-25", events.ProtocolVersion} {
+		t.Run(version, func(t *testing.T) {
+			total := 0
+			conn := connect(t, newRegistry(t, events.Backend{Poller: slicePoller{&total}}), version)
+			caps := conn.session.InitializeResult().Capabilities
+			assert.Contains(t, caps.Extensions, siblingExtension, "other extensions are left alone")
 
-	assert.Empty(t, conn.list(t).ResultType)
-	res, err := conn.poll(t, pollParams("a", nil))
-	require.NoError(t, err)
-	assert.Empty(t, res.ResultType)
+			_, listErr := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), conn.session, events.MethodList, &events.ListParams{})
+			_, pollErr := conn.poll(t, pollParams("a", nil))
+			if events.SupportsProtocol(version) {
+				assert.Contains(t, caps.Extensions, events.ExtensionID)
+				require.NoError(t, listErr)
+				require.NoError(t, pollErr)
+				return
+			}
+			assert.NotContains(t, caps.Extensions, events.ExtensionID, "not advertised on a protocol that does not define it")
+			assert.Equal(t, int64(jsonrpc.CodeMethodNotFound), rpcError(t, listErr).Code)
+			assert.Equal(t, int64(jsonrpc.CodeMethodNotFound), rpcError(t, pollErr).Code)
+		})
+	}
+}
+
+func TestValidateNameHeader(t *testing.T) {
+	encoded := "=?base64?" + base64.StdEncoding.EncodeToString([]byte("toy.ticked")) + "?="
+	tests := []struct {
+		name   string
+		values []string
+		wantOK bool
+	}{
+		{name: "matching", values: []string{"toy.ticked"}, wantOK: true},
+		{name: "wrapped", values: []string{encoded}, wantOK: true},
+		{name: "missing"},
+		{name: "mismatched", values: []string{"toy.other"}},
+		{name: "repeated", values: []string{"toy.ticked", "toy.ticked"}},
+		{name: "undecodable wrapper", values: []string{"=?base64?***?="}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			header := http.Header{}
+			for _, v := range tc.values {
+				header.Add("Mcp-Name", v)
+			}
+			err := events.ValidateNameHeader(header, "toy.ticked")
+			if tc.wantOK {
+				require.NoError(t, err)
+				return
+			}
+			assert.Equal(t, int64(events.CodeHeaderMismatch), rpcError(t, err).Code)
+		})
+	}
 }
 
 func TestNothingAdvertisedWithoutAPollableEvent(t *testing.T) {

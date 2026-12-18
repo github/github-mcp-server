@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/skills"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -235,7 +237,7 @@ func restRegistry(t *testing.T, client *gogithub.Client) *events.Registry {
 	t.Helper()
 	reg, err := NewEventsRegistry(
 		RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil }),
-		func(inventory.ToolsetID) bool { return true },
+		EventAccess{ToolConfigured: func(string) bool { return true }},
 	)
 	require.NoError(t, err)
 	return reg
@@ -757,26 +759,43 @@ func TestIssueLifecycleUpstreamFailures(t *testing.T) {
 	assert.Equal(t, int64(events.CodeForbidden), code)
 }
 
+// eventsServerOptions describes one connection to a full server.
+type eventsServerOptions struct {
+	flags    []string
+	toolsets []string
+	lockdown bool
+	// protocol is the version the client negotiates; it defaults to the one
+	// the extension targets.
+	protocol string
+	tune     func(*MCPServerConfig, *inventory.Builder)
+	// method narrows the inventory the way a request-scoped HTTP server does.
+	method string
+}
+
 // newEventsServer builds a full server with the given configuration, as a
-// deployment would, and connects an in-memory client at the protocol version
-// the extension targets.
-func newEventsServer(t *testing.T, client *gogithub.Client, flags []string, toolsets []string, tune func(*MCPServerConfig, *inventory.Builder), method string) *mcp.ClientSession {
+// deployment would, and connects an in-memory client.
+func newEventsServer(t *testing.T, client *gogithub.Client, opts eventsServerOptions) *mcp.ClientSession {
 	t.Helper()
-	checker := featureCheckerFor(toFeatureFlags(flags)...)
+	checker := featureCheckerFor(toFeatureFlags(opts.flags)...)
 	cfg := MCPServerConfig{Version: "test", Translator: translations.NullTranslationHelper}
-	deps := NewBaseDeps(client, nil, nil, nil, cfg.Translator, FeatureFlags{}, 0, checker, stubExporters())
-	builder := NewInventory(cfg.Translator).WithToolsets(toolsets).WithFeatureChecker(checker)
-	if tune != nil {
-		tune(&cfg, builder)
+	deps := NewBaseDeps(client, nil, nil, nil, cfg.Translator, FeatureFlags{LockdownMode: opts.lockdown}, 0, checker, stubExporters())
+	builder := NewInventory(cfg.Translator).WithToolsets(opts.toolsets).WithFeatureChecker(checker)
+	if opts.tune != nil {
+		opts.tune(&cfg, builder)
 	}
 	inv, err := builder.Build()
 	require.NoError(t, err)
-	if method != "" {
-		inv = inv.ForMCPRequest(method, "")
+	if opts.method != "" {
+		inv = inv.ForMCPRequest(opts.method, "")
 	}
 	server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
 	require.NoError(t, err)
 
+	return connectEventsClient(t, server, cmp.Or(opts.protocol, events.ProtocolVersion))
+}
+
+func connectEventsClient(t *testing.T, server *mcp.Server, protocol string) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, st, nil)
@@ -786,7 +805,7 @@ func newEventsServer(t *testing.T, client *gogithub.Client, flags []string, tool
 	c := mcp.NewClient(&mcp.Implementation{Name: "events-test", Version: "1"}, nil)
 	require.NoError(t, mcp.AddSendingCustomMethod[*events.ListParams, *events.ListResult](c, events.MethodList))
 	require.NoError(t, mcp.AddSendingCustomMethod[*events.PollRequestParams, *events.PollResultBody](c, events.MethodPoll))
-	session, err := c.Connect(ctx, ct, &mcp.ClientSessionOptions{ProtocolVersion: events.ProtocolVersion})
+	session, err := c.Connect(ctx, ct, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 	return session
@@ -821,14 +840,16 @@ func advertisesEvents(session *mcp.ClientSession) bool {
 	return ok
 }
 
-func TestEventsAreOffByDefaultAndFollowToolsets(t *testing.T) {
+func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
 
+	both := []string{EventWorkflowRunCompleted, EventIssueLifecycleChange}
 	tests := []struct {
 		name     string
 		flags    []string
 		toolsets []string
+		lockdown bool
 		tune     func(*MCPServerConfig, *inventory.Builder)
 		want     []string
 	}{
@@ -836,31 +857,138 @@ func TestEventsAreOffByDefaultAndFollowToolsets(t *testing.T) {
 		{name: "unrelated flag", flags: []string{FeatureFlagCSVOutput}, toolsets: []string{"issues", "actions"}},
 		{name: "issues toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, want: []string{EventIssueLifecycleChange}},
 		{name: "actions toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions"}, want: []string{EventWorkflowRunCompleted}},
-		{name: "both toolsets", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, want: []string{EventWorkflowRunCompleted, EventIssueLifecycleChange}},
+		{name: "both toolsets", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, want: both},
 		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"context"}},
 		{
-			name: "read-only mode still reads", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"},
+			name: "read-only mode still reads", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },
+			want: both,
+		},
+		{
+			name: "granular issue tools still read issues", flags: []string{FeatureFlagEvents, FeatureFlagIssuesGranular}, toolsets: []string{"issues"},
 			want: []string{EventIssueLifecycleChange},
 		},
+		{
+			name: "excluding issue_read withdraws the issue event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"issue_read"}) },
+			want: []string{EventWorkflowRunCompleted},
+		},
+		{
+			name: "excluding actions_get withdraws the workflow event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"actions_get"}) },
+			want: []string{EventIssueLifecycleChange},
+		},
+		{
+			name: "other tools of the toolset do not offer the event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+				b.WithExcludeTools([]string{"issue_read", "actions_get"})
+			},
+		},
+		{
+			name: "an allowlist naming the reader offers its event", flags: []string{FeatureFlagEvents}, toolsets: []string{},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithTools([]string{"issue_read"}) },
+			want: []string{EventIssueLifecycleChange},
+		},
+		{
+			name: "an allowlist of other tools offers neither", flags: []string{FeatureFlagEvents}, toolsets: []string{},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithTools([]string{"list_issues", "actions_list"}) },
+		},
+		{
+			name: "a filter hiding the reader withdraws its event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+				b.WithFilter(func(_ context.Context, tool *inventory.ServerTool) (bool, error) {
+					return tool.Tool.Name != "actions_get", nil
+				})
+			},
+			want: []string{EventIssueLifecycleChange},
+		},
+		{
+			// Both readers are public-read tools, so a token without repository
+			// scopes still sees them and the events follow.
+			name: "token scope filtering follows the readers", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithFilter(CreateToolScopeFilter([]string{"gist"})) },
+			want: both,
+		},
+		{
+			name: "lockdown withholds the issue event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, lockdown: true,
+			want: []string{EventWorkflowRunCompleted},
+		},
+		{name: "lockdown with only issues offers nothing", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, lockdown: true},
 	}
 	for _, tc := range tests {
 		for _, method := range []string{"", "server/discover", "events/list", "events/poll"} {
 			t.Run(tc.name+"/"+method, func(t *testing.T) {
 				t.Parallel()
-				session := newEventsServer(t, client, tc.flags, tc.toolsets, tc.tune, method)
+				session := newEventsServer(t, client, eventsServerOptions{flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown, tune: tc.tune, method: method})
 				assert.Equal(t, tc.want != nil, advertisesEvents(session))
-				assert.Equal(t, tc.want, listedEvents(t, session), "availability does not depend on how the request narrows the inventory")
+				assert.ElementsMatch(t, tc.want, listedEvents(t, session), "availability does not depend on how the request narrows the inventory")
 			})
 		}
 	}
+}
+
+func TestEventsAreOnlyServedOnProtocolsThatDefineThem(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	api.setIssue(1, false)
+
+	for _, protocol := range []string{"2025-03-26", "2025-06-18", "2025-11-25", events.ProtocolVersion} {
+		t.Run(protocol, func(t *testing.T) {
+			t.Parallel()
+			session := newEventsServer(t, client, eventsServerOptions{
+				flags:    []string{FeatureFlagEvents, FeatureFlagSkillsExtension},
+				toolsets: []string{"issues", "actions"},
+				protocol: protocol,
+			})
+			caps := session.InitializeResult().Capabilities
+			assert.Contains(t, caps.Extensions, skills.ExtensionID, "unrelated extensions are preserved")
+			assert.NotNil(t, caps.Tools, "unrelated capabilities are preserved")
+
+			supported := events.SupportsProtocol(protocol)
+			assert.Equal(t, supported, advertisesEvents(session))
+
+			_, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), session, events.MethodList, &events.ListParams{})
+			args, marshalErr := json.Marshal(issueArgs(1))
+			require.NoError(t, marshalErr)
+			_, pollErr := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
+				&events.PollRequestParams{Name: EventIssueLifecycleChange, Arguments: args})
+			if supported {
+				require.NoError(t, err)
+				require.NoError(t, pollErr)
+				return
+			}
+			for _, got := range []error{err, pollErr} {
+				code, _ := rpcCode(t, got)
+				assert.Equal(t, int64(jsonrpc.CodeMethodNotFound), code)
+			}
+		})
+	}
+}
+
+func TestWithdrawingEventsFromOneConnectionDoesNotAffectAnother(t *testing.T) {
+	t.Parallel()
+	_, client := newFakeGitHub(t)
+	checker := featureCheckerFor(FeatureFlagEvents)
+	cfg := MCPServerConfig{Version: "test", Translator: translations.NullTranslationHelper}
+	deps := NewBaseDeps(client, nil, nil, nil, cfg.Translator, FeatureFlags{}, 0, checker, stubExporters())
+	inv, err := NewInventory(cfg.Translator).WithToolsets([]string{"issues"}).WithFeatureChecker(checker).Build()
+	require.NoError(t, err)
+	server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+	require.NoError(t, err)
+
+	older := connectEventsClient(t, server, "2025-11-25")
+	current := connectEventsClient(t, server, events.ProtocolVersion)
+	olderAgain := connectEventsClient(t, server, "2025-06-18")
+	assert.False(t, advertisesEvents(older))
+	assert.True(t, advertisesEvents(current))
+	assert.False(t, advertisesEvents(olderAgain))
 }
 
 func TestEventsEndToEndOverMCP(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	api.setIssue(7, false, issueEvent(1, "labeled", withLabel("bug")))
-	session := newEventsServer(t, client, []string{FeatureFlagEvents}, []string{"issues"}, nil, "")
+	session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}})
 
 	args, err := json.Marshal(issueArgs(7))
 	require.NoError(t, err)
@@ -899,7 +1027,7 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 	api, client := newFakeGitHub(t)
 	api.setIssue(7, false)
 
-	restSession := newEventsServer(t, client, []string{FeatureFlagEvents}, []string{"issues"}, nil, "")
+	restSession := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}})
 
 	var delivered []events.Occurrence
 	swapped := EventBackends{EventIssueLifecycleChange: {Poller: events.TypedPoller[IssueLifecycleChangedArgs](
@@ -915,9 +1043,9 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 			delivered = out.Events
 			return out, nil
 		})}}
-	swappedSession := newEventsServer(t, nil, []string{FeatureFlagEvents}, []string{"issues"}, func(cfg *MCPServerConfig, _ *inventory.Builder) {
+	swappedSession := newEventsServer(t, nil, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		cfg.EventBackends = swapped
-	}, "")
+	}})
 
 	list := func(session *mcp.ClientSession) []byte {
 		res, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), session, events.MethodList, &events.ListParams{})
@@ -959,16 +1087,16 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 
 	// A backend with no poller, one that delivers by another path entirely, is
 	// simply not offered over poll; it never has to supply a poll method.
-	session := newEventsServer(t, client, []string{FeatureFlagEvents}, []string{"issues", "actions"}, func(cfg *MCPServerConfig, _ *inventory.Builder) {
+	session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues", "actions"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		backends := RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })
 		backends[EventIssueLifecycleChange] = events.Backend{}
 		cfg.EventBackends = backends
-	}, "")
+	}})
 	assert.Equal(t, []string{EventWorkflowRunCompleted}, listedEvents(t, session))
 
-	onlyNonPolling := newEventsServer(t, client, []string{FeatureFlagEvents}, []string{"issues"}, func(cfg *MCPServerConfig, _ *inventory.Builder) {
+	onlyNonPolling := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		cfg.EventBackends = EventBackends{EventIssueLifecycleChange: {}}
-	}, "")
+	}})
 	assert.False(t, advertisesEvents(onlyNonPolling), "nothing is advertised that cannot be served")
 	assert.Empty(t, listedEvents(t, onlyNonPolling))
 }

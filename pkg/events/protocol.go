@@ -4,16 +4,27 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // resultTypeComplete marks a result as whole rather than a fragment of a
 // multi-part response.
 const resultTypeComplete = "complete"
+
+// SupportsProtocol reports whether a protocol version is one the extension is
+// defined for: 2026-07-28 or later. An unknown (empty) version is treated as
+// older, the conservative reading. Versions are ISO dates, so they order
+// lexically.
+func SupportsProtocol(version string) bool {
+	return version >= ProtocolVersion
+}
 
 // ListParams are the parameters of events/list.
 type ListParams struct {
@@ -27,9 +38,7 @@ type ListParams struct {
 // ListResult is the result of events/list.
 type ListResult struct {
 	mcp.ResultBase
-	// ResultType marks the result complete. It is omitted for protocol
-	// versions that predate the attribute.
-	ResultType string       `json:"resultType,omitempty"`
+	ResultType string       `json:"resultType"`
 	Events     []Descriptor `json:"events"`
 	NextCursor string       `json:"nextCursor,omitempty"`
 }
@@ -48,7 +57,7 @@ type PollRequestParams struct {
 // PollResultBody is the result of events/poll.
 type PollResultBody struct {
 	mcp.ResultBase
-	ResultType string       `json:"resultType,omitempty"`
+	ResultType string       `json:"resultType"`
 	Events     []Occurrence `json:"events"`
 	Cursor     string       `json:"cursor"`
 	Truncated  bool         `json:"truncated"`
@@ -64,6 +73,10 @@ type PollResultBody struct {
 // build the server, then install the methods on the server itself. Both do
 // nothing when the registry has no pollable event, which keeps a server from
 // advertising an extension it cannot serve.
+//
+// The extension exists from protocol version 2026-07-28. Connections that
+// negotiate an earlier version are not offered it: the capability is removed
+// from their initialize result and the methods are unknown to them.
 type Publisher struct {
 	registry *Registry
 }
@@ -102,25 +115,18 @@ func (p *Publisher) Install(s *mcp.Server) error {
 	if err := mcp.AddReceivingCustomMethod(s, MethodPoll, p.handlePoll); err != nil {
 		return err
 	}
-	s.AddReceivingMiddleware(requireNameHeader)
+	s.AddReceivingMiddleware(gateByProtocol)
 	return nil
 }
 
-func (p *Publisher) handleList(ctx context.Context, ss *mcp.ServerSession, params *ListParams) (*ListResult, error) {
-	var meta mcp.Meta
-	if params != nil {
-		if params.Cursor != "" {
-			return nil, InvalidParams("cursor is not valid: events/list has a single page")
-		}
-		meta = params.Meta
+func (p *Publisher) handleList(_ context.Context, _ *mcp.ServerSession, params *ListParams) (*ListResult, error) {
+	if params != nil && params.Cursor != "" {
+		return nil, InvalidParams("cursor is not valid: events/list has a single page")
 	}
-	return &ListResult{
-		ResultType: resultTypeFor(negotiatedVersion(ctx, meta, ss)),
-		Events:     p.registry.Descriptors(ModePoll),
-	}, nil
+	return &ListResult{ResultType: resultTypeComplete, Events: p.registry.Descriptors(ModePoll)}, nil
 }
 
-func (p *Publisher) handlePoll(ctx context.Context, ss *mcp.ServerSession, params *PollRequestParams) (*PollResultBody, error) {
+func (p *Publisher) handlePoll(ctx context.Context, _ *mcp.ServerSession, params *PollRequestParams) (*PollResultBody, error) {
 	if params == nil || params.Name == "" {
 		return nil, InvalidParams("name is required")
 	}
@@ -143,7 +149,7 @@ func (p *Publisher) handlePoll(ctx context.Context, ss *mcp.ServerSession, param
 		return nil, err
 	}
 	return &PollResultBody{
-		ResultType: resultTypeFor(negotiatedVersion(ctx, params.Meta, ss)),
+		ResultType: resultTypeComplete,
 		Events:     out.Events,
 		Cursor:     out.Cursor,
 		Truncated:  out.Truncated,
@@ -152,39 +158,70 @@ func (p *Publisher) handlePoll(ctx context.Context, ss *mcp.ServerSession, param
 	}, nil
 }
 
-// requireNameHeader enforces, on Streamable HTTP, the rule that Mcp-Name must
-// carry params.name of an events/poll request. The SDK applies the same rule
-// to its own named methods but cannot know this one.
-func requireNameHeader(next mcp.MethodHandler) mcp.MethodHandler {
+// gateByProtocol confines the extension to the protocol versions it is defined
+// for. On older revisions it is not served (events/list and events/poll are
+// unknown methods) and not advertised: the capability is withdrawn from the
+// initialize result, leaving every other capability intact. On revisions that
+// serve it, it also enforces the Streamable HTTP rule that Mcp-Name carries
+// the name of an events/poll request.
+func gateByProtocol(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if method == MethodPoll {
-			if err := checkNameHeader(req); err != nil {
-				return nil, err
+		switch method {
+		case "initialize":
+			result, err := next(ctx, method, req)
+			if init, ok := result.(*mcp.InitializeResult); ok && err == nil && init != nil && !SupportsProtocol(init.ProtocolVersion) {
+				if init.Capabilities != nil {
+					delete(init.Capabilities.Extensions, ExtensionID)
+					if len(init.Capabilities.Extensions) == 0 {
+						init.Capabilities.Extensions = nil
+					}
+				}
+			}
+			return result, err
+		case MethodList, MethodPoll:
+			ss, _ := req.GetSession().(*mcp.ServerSession)
+			if !SupportsProtocol(negotiatedVersion(ctx, requestMeta(req), ss)) {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: fmt.Sprintf("method not found: %q", method)}
+			}
+			if poll, ok := req.GetParams().(*PollRequestParams); ok && method == MethodPoll && poll != nil {
+				if extra := req.GetExtra(); extra != nil && extra.Header != nil {
+					if err := ValidateNameHeader(extra.Header, poll.Name); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 		return next(ctx, method, req)
 	}
 }
 
-func checkNameHeader(req mcp.Request) error {
-	extra := req.GetExtra()
-	if extra == nil || extra.Header == nil {
-		return nil
+// requestMeta returns the _meta of an events request, which is where a
+// 2026-07-28 client states its protocol version.
+func requestMeta(req mcp.Request) mcp.Meta {
+	switch params := req.GetParams().(type) {
+	case *PollRequestParams:
+		if params != nil {
+			return params.Meta
+		}
+	case *ListParams:
+		if params != nil {
+			return params.Meta
+		}
 	}
-	// Standard headers exist only from the protocol version that defines them.
-	if v := extra.Header.Get("Mcp-Protocol-Version"); v == "" || v < ProtocolVersion {
-		return nil
-	}
-	params, ok := req.GetParams().(*PollRequestParams)
-	if !ok || params == nil {
-		return nil
-	}
-	values := extra.Header.Values("Mcp-Name")
+	return nil
+}
+
+// ValidateNameHeader applies the Streamable HTTP routing rule for events/poll:
+// the Mcp-Name header must be present once and carry params.name, directly or
+// in the Base64 sentinel form. A violation is a HeaderMismatch error. It
+// applies only to requests the extension serves, so callers must have settled
+// the protocol version first.
+func ValidateNameHeader(header http.Header, name string) error {
+	values := header.Values("Mcp-Name")
 	if len(values) != 1 {
 		return HeaderMismatch("events/poll requires exactly one Mcp-Name header")
 	}
-	name, ok := decodeHeaderValue(values[0])
-	if !ok || name != params.Name {
+	if decoded, ok := decodeHeaderValue(values[0]); !ok || decoded != name {
 		return HeaderMismatch("Mcp-Name header does not match params.name")
 	}
 	return nil
@@ -220,13 +257,6 @@ func negotiatedVersion(ctx context.Context, meta mcp.Meta, ss *mcp.ServerSession
 		if init := ss.InitializeParams(); init != nil {
 			return init.ProtocolVersion
 		}
-	}
-	return ""
-}
-
-func resultTypeFor(version string) string {
-	if version >= ProtocolVersion {
-		return resultTypeComplete
 	}
 	return ""
 }

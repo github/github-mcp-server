@@ -169,14 +169,17 @@ github-mcp-server stdio --features=events
 # Equivalent opt-in: GITHUB_FEATURES=events
 ```
 
-The extension is advertised in `server/discover` (and `initialize`) only when
-at least one event is available. Clients list events with `events/list` and
+The extension is defined for protocol 2026-07-28 and later, and is served only
+there. It is advertised in `server/discover` only when at least one event is
+available. On earlier protocol revisions the capability is left out of the
+`initialize` result (other capabilities are unchanged) and `events/list` and
+`events/poll` are unknown methods. Clients list events with `events/list` and
 read them with `events/poll`; only the `poll` delivery mode is offered.
 
-| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs toolset |
-|-------|------------------------|-------------------|-----------|---------------|
-| `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions` |
-| `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issues` |
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool |
+|-------|------------------------|-------------------|-----------|------------|
+| `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
+| `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
@@ -189,10 +192,15 @@ collapsed. Pull requests share the issue number space but are never reported:
 subscribing to one fails with `NotFound`. Payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
-An event is offered only when its toolset is enabled for the connection, using
-the same toolset, read-only, exclusion and token-scope filtering as tools, and
-only the caller's own token is used to read GitHub, so a caller can never
-receive more than it could read with the tools.
+An event is offered only when the tool that reads the same data is available to
+the connection: `actions_get` for workflow runs and `issue_read` for issues.
+Toolset selection, tool allowlists and exclusions, read-only mode and
+token-scope filtering therefore apply as they do to tools; enabling another
+tool of the toolset does not offer the event. Issue events are also withheld
+in lockdown mode, where `issue_read` restricts what it returns, so a locked
+down connection never receives issue data a normal read would withhold. Only
+the caller's own token is used to read GitHub, so a caller can never receive
+more than it could read with the tools.
 
 Polling follows the extension's rules:
 
@@ -210,11 +218,15 @@ Polling follows the extension's rules:
   requests against the caller's rate limit, and rate limiting is reported as
   `ResourceExhausted`.
 
-Over Streamable HTTP with protocol 2026-07-28 or later, `events/poll` requires
-an `Mcp-Name` header equal to `params.name`; a missing or different value is
-rejected with the extension's `HeaderMismatch` error code. The server raises
-that error from the method handler, so the HTTP response is `200` carrying the
-JSON-RPC error rather than the `400` the extension describes.
+Over Streamable HTTP, `events/poll` requires an `Mcp-Name` header equal to
+`params.name` (or its `=?base64?...?=` form). The HTTP server in `pkg/http`
+rejects a missing or different value with HTTP `400` and JSON-RPC error
+`-32020` (`HeaderMismatch`) before the request reaches the MCP server. This
+applies only to an enabled extension, so other methods, older protocol
+revisions and connections without events are unaffected. An embedder that
+serves `pkg/github` through its own HTTP front end still gets the `-32020`
+error from the method handler, but the SDK then answers with HTTP `200`; it
+can call `events.ValidateNameHeader` before routing to return `400`.
 
 Polling is the OSS backend only. Event definitions, validation, identifiers and
 cursor handling live in `pkg/events` and the contracts in

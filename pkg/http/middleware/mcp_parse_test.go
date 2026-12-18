@@ -144,6 +144,15 @@ func TestWithMCPParse(t *testing.T) {
 			expectedItem:   "my_prompt",
 		},
 		{
+			name:           "events/poll parses name",
+			method:         http.MethodPost,
+			path:           "/mcp",
+			body:           `{"jsonrpc":"2.0","method":"events/poll","params":{"name":"actions.workflow_run.completed"}}`,
+			expectInfo:     true,
+			expectedMethod: "events/poll",
+			expectedItem:   "actions.workflow_run.completed",
+		},
+		{
 			name:           "resources/read parses URI as item name",
 			method:         http.MethodPost,
 			path:           "/mcp",

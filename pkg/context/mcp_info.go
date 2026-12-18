@@ -19,8 +19,9 @@ var mcpMethodInfoCtxKey mcpMethodInfoCtx = "mcpmethodinfo"
 type MCPMethodInfo struct {
 	// Method is the MCP method being called (e.g., "tools/call", "tools/list", "initialize")
 	Method string
-	// ItemName is the name of the specific item being accessed (tool name, resource URI, prompt name)
-	// Only populated for call/get methods (tools/call, prompts/get, resources/read)
+	// ItemName is the name of the specific item being accessed (tool name, resource URI, prompt name,
+	// event name). Only populated for call/get/poll methods (tools/call, prompts/get, resources/read,
+	// events/poll)
 	ItemName string
 	// RawArguments contains the unmaterialized tool arguments for tools/call requests.
 	RawArguments json.RawMessage

@@ -27,25 +27,39 @@ func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error
 	}
 }
 
-// eventDefinition ties an event type to the toolset whose enablement exposes
-// it, so events never reach beyond what the connection's tools allow.
+// eventDefinition ties an event type to the tool that reads the same data, so
+// an event is never offered where the corresponding read is not.
 type eventDefinition struct {
 	contract *events.Contract
-	toolset  inventory.ToolsetMetadata
+	// reader is the tool whose availability gates the event.
+	reader string
+	// withheldInLockdown keeps the event from connections in lockdown mode,
+	// whose reads of the same data are restricted.
+	withheldInLockdown bool
 }
 
 var eventDefinitions = []eventDefinition{
-	{WorkflowRunCompletedContract, ToolsetMetadataActions},
-	{IssueLifecycleChangedContract, ToolsetMetadataIssues},
+	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
+	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
 }
 
-// NewEventsRegistry registers the events whose toolset is enabled and whose
-// backend is supplied.
-func NewEventsRegistry(backends EventBackends, toolsetEnabled func(inventory.ToolsetID) bool) (*events.Registry, error) {
+// EventAccess describes what the current connection may read.
+type EventAccess struct {
+	// ToolConfigured reports whether a tool is available to the connection
+	// after toolsets, allowlists, exclusions, read-only mode and token-scope
+	// filtering.
+	ToolConfigured func(name string) bool
+	// Lockdown reports that lockdown mode is active.
+	Lockdown bool
+}
+
+// NewEventsRegistry registers the events the connection may read and for which
+// a backend is supplied.
+func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Registry, error) {
 	registry := events.NewRegistry()
 	for _, def := range eventDefinitions {
 		backend, ok := backends[def.contract.Definition.Name]
-		if !ok || !toolsetEnabled(def.toolset.ID) {
+		if !ok || !access.ToolConfigured(def.reader) || (def.withheldInLockdown && access.Lockdown) {
 			continue
 		}
 		if err := registry.Register(def.contract, backend); err != nil {
@@ -55,29 +69,40 @@ func NewEventsRegistry(backends EventBackends, toolsetEnabled func(inventory.Too
 	return registry, nil
 }
 
+// EventsEnabled reports whether the events extension is served to a connection
+// configured like this one.
+func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) bool {
+	publisher, err := eventsPublisher(ctx, cfg, deps, inv)
+	return err == nil && publisher != nil
+}
+
 // eventsPublisher returns the events extension for this connection, or nil when
 // the feature is off or no event can be served.
 //
-// Availability follows the connection's configured tools, read with
-// ConfiguredTools because discovery requests narrow the inventory they
-// register: an event is offered only when a tool from its toolset is, so
-// toolset selection, read-only mode, exclusions and token-scope filtering all
-// apply. Polls then run with the caller's own client, so what a caller can
+// An event is offered only when the tool that reads the same data is
+// configured, read with ConfiguredTools because discovery requests narrow the
+// inventory they register. Toolset selection, tool allowlists, exclusions,
+// read-only mode and token-scope filtering therefore all apply. Issue events
+// are also withheld in lockdown mode, where reads of issue data are
+// restricted. Polls then run with the caller's own client, so what a caller can
 // receive is what the token can read.
 func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) (*events.Publisher, error) {
 	if !deps.IsFeatureEnabled(ctx, FeatureFlagEvents) {
 		return nil, nil
 	}
 
-	enabled := make(map[inventory.ToolsetID]bool)
+	configured := make(map[string]bool)
 	for _, tool := range inv.ConfiguredTools(ctx) {
-		enabled[tool.Toolset.ID] = true
+		configured[tool.Tool.Name] = true
 	}
 	backends := cfg.EventBackends
 	if backends == nil {
 		backends = RESTEventBackends(deps.GetClient)
 	}
-	registry, err := NewEventsRegistry(backends, func(id inventory.ToolsetID) bool { return enabled[id] })
+	registry, err := NewEventsRegistry(backends, EventAccess{
+		ToolConfigured: func(name string) bool { return configured[name] },
+		Lockdown:       deps.GetFlags(ctx).LockdownMode,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("build events registry: %w", err)
 	}
