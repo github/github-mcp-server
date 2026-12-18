@@ -23,6 +23,8 @@ const (
 	// User endpoints
 	GetUser                        = "GET /user"
 	GetUsersByUsername             = "GET /users/{username}"
+	GetUsersBillingUsageSummary    = "GET /users/{username}/settings/billing/usage/summary"
+	GetOrgsBillingUsageSummary     = "GET /organizations/{org}/settings/billing/usage/summary"
 	GetUserStarred                 = "GET /user/starred"
 	GetUsersGistsByUsername        = "GET /users/{username}/gists"
 	GetUsersStarredByUsername      = "GET /users/{username}/starred"
