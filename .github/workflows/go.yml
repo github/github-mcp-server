@@ -42,3 +42,31 @@ jobs:
 
       - name: Build
         run: go build -v ./cmd/github-mcp-server
+
+      - name: Set up Node.js for Inspector
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ui/package.json
+
+      - name: Smoke test with MCP Inspector
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GITHUB_PERSONAL_ACCESS_TOKEN: ""
+          GITHUB_APP_ID: ""
+          GITHUB_APP_INSTALLATION_ID: ""
+          GITHUB_APP_PRIVATE_KEY: ""
+        run: |
+          # OAuth is lazy: a placeholder client ID permits initialization without credentials.
+          inspector=(timeout 60s npx --yes @modelcontextprotocol/inspector@2.19.0 --cli)
+          server=(./github-mcp-server stdio --oauth-client-id inspector-smoke-test --gh-host http://127.0.0.1:9)
+          "${inspector[@]}" --method initialize "${server[@]}" |
+            jq -e 'select(.serverInfo.name == "github-mcp-server" and (.protocolVersion | type == "string" and length > 0) and (.capabilities.tools | type == "object")) | {server: .serverInfo.name, protocolVersion}'
+          "${inspector[@]}" --method tools/list "${server[@]}" |
+            jq -e '{count: (.tools | length), has_get_me: any(.tools[]; .name == "get_me")} | select(.count > 0 and .has_get_me)'
+
+          # A failed server process must not be reported as a successful inspection.
+          status=0
+          "${inspector[@]}" --method tools/list ./github-mcp-server definitely-invalid-command || status=$?
+          test "$status" -eq 14
