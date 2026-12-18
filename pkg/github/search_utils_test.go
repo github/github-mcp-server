@@ -103,6 +103,42 @@ func Test_hasFilter(t *testing.T) {
 			filterType: "label",
 			expected:   true,
 		},
+		{
+			name:       "negated filter is not a positive qualifier",
+			query:      "bug -repo:github/docs",
+			filterType: "repo",
+			expected:   false,
+		},
+		{
+			name:       "quoted filter-looking text is not a qualifier",
+			query:      `"repo:github/docs" bug`,
+			filterType: "repo",
+			expected:   false,
+		},
+		{
+			name:       "filter in quoted text after an opening parenthesis is ignored",
+			query:      `("repo:github/docs" OR label:bug)`,
+			filterType: "repo",
+			expected:   false,
+		},
+		{
+			name:       "case-insensitive filter after OR in parentheses",
+			query:      "(label:bug OR Repo:github/docs)",
+			filterType: "repo",
+			expected:   true,
+		},
+		{
+			name:       "hyphenated text before qualifier is not a boundary",
+			query:      "bug-repo:github/docs",
+			filterType: "repo",
+			expected:   false,
+		},
+		{
+			name:       "quoted qualifier value is still a qualifier",
+			query:      `repo:"github/docs" bug`,
+			filterType: "repo",
+			expected:   true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -285,12 +321,111 @@ func Test_hasSpecificFilter(t *testing.T) {
 			filterValue: "issue",
 			expected:    true,
 		},
+		{
+			name:        "quoted filter-looking text is not a qualifier",
+			query:       `"is:issue" bug`,
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    false,
+		},
+		{
+			name:        "negated filter is not a positive qualifier",
+			query:       "bug -is:issue",
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    false,
+		},
+		{
+			name:        "case-insensitive filter in OR group",
+			query:       "(label:bug OR IS:ISSUE)",
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    true,
+		},
+		{
+			name:        "quoted filter value is recognized",
+			query:       `is:"issue" bug`,
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    true,
+		},
+		{
+			name:        "filter with a longer value is not an exact match",
+			query:       "is:issues bug",
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := hasSpecificFilter(tt.query, tt.filterType, tt.filterValue)
 			assert.Equal(t, tt.expected, result, "hasSpecificFilter(%q, %q, %q) = %v, expected %v", tt.query, tt.filterType, tt.filterValue, result, tt.expected)
+		})
+	}
+}
+
+func Test_prepareSearchArgsQualifierScoping(t *testing.T) {
+	tests := []struct {
+		name       string
+		query      string
+		targetType string
+		expected   string
+	}{
+		{
+			name:       "negated repo filter does not suppress repository scope",
+			query:      "bug -repo:github/docs",
+			targetType: "issue",
+			expected:   "repo:github/github-mcp-server is:issue bug -repo:github/docs",
+		},
+		{
+			name:       "quoted repo text does not suppress repository scope",
+			query:      `"repo:foo/bar" bug`,
+			targetType: "issue",
+			expected:   `repo:github/github-mcp-server is:issue "repo:foo/bar" bug`,
+		},
+		{
+			name:       "case-insensitive repo filter suppresses duplicate scope",
+			query:      "Repo:other/x bug",
+			targetType: "issue",
+			expected:   "is:issue Repo:other/x bug",
+		},
+		{
+			name:       "repo filter in OR group suppresses duplicate scope",
+			query:      "bug (label:urgent OR repo:other/x)",
+			targetType: "issue",
+			expected:   "is:issue bug (label:urgent OR repo:other/x)",
+		},
+		{
+			name:       "quoted is filter does not suppress issue type",
+			query:      `"is:issue" bug`,
+			targetType: "issue",
+			expected:   `repo:github/github-mcp-server is:issue "is:issue" bug`,
+		},
+		{
+			name:       "negated is filter does not suppress issue type",
+			query:      "bug -is:issue",
+			targetType: "issue",
+			expected:   "repo:github/github-mcp-server is:issue bug -is:issue",
+		},
+		{
+			name:       "negated repo filter does not suppress pull request scope",
+			query:      "fix -repo:github/docs",
+			targetType: "pr",
+			expected:   "repo:github/github-mcp-server is:pr fix -repo:github/docs",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query, _, err := prepareSearchArgs(SearchIssuesInput{
+				Query: tt.query,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			}, tt.targetType, searchModeLexical)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, query)
 		})
 	}
 }
@@ -340,6 +475,21 @@ func Test_hasTypeFilter(t *testing.T) {
 			name:     "complex query with OR expression",
 			query:    "type:user (location:seattle OR location:california)",
 			expected: true,
+		},
+		{
+			name:     "case-insensitive type filter",
+			query:    "Type:ORG location:seattle",
+			expected: true,
+		},
+		{
+			name:     "negated type filter is not a positive qualifier",
+			query:    "location:seattle -type:org",
+			expected: false,
+		},
+		{
+			name:     "quoted type filter-looking text is not a qualifier",
+			query:    `"type:org" location:seattle`,
+			expected: false,
 		},
 	}
 
