@@ -61,10 +61,11 @@ jobs:
           # OAuth is lazy: a placeholder client ID permits initialization without credentials.
           inspector=(timeout 60s npx --yes @modelcontextprotocol/inspector@2.19.0 --cli)
           server=(./github-mcp-server stdio --oauth-client-id inspector-smoke-test --gh-host http://127.0.0.1:9)
-          "${inspector[@]}" --method initialize "${server[@]}" |
-            jq -e 'select(.serverInfo.name == "github-mcp-server" and (.protocolVersion | type == "string" and length > 0) and (.capabilities.tools | type == "object")) | {server: .serverInfo.name, protocolVersion}'
-          "${inspector[@]}" --method tools/list "${server[@]}" |
-            jq -e '{count: (.tools | length), has_get_me: any(.tools[]; .name == "get_me")} | select(.count > 0 and .has_get_me)'
+          # Inspector uses a separate session for each command; print sanitized JSONL response summaries.
+          "${inspector[@]}" --format json --method initialize "${server[@]}" |
+            jq -ce '.result | select(.serverInfo.name == "github-mcp-server" and (.protocolVersion | type == "string" and length > 0) and (.capabilities.tools | type == "object")) | {method: "initialize", result: {server: .serverInfo.name, protocolVersion, toolsCapability: true}}'
+          "${inspector[@]}" --format json --method tools/list "${server[@]}" |
+            jq -ce '.result | select((.tools | type == "array" and length > 0) and all(.tools[]; .name | type == "string") and any(.tools[]; .name == "get_me")) | {method: "tools/list", result: {tools: [.tools[].name]}}'
 
           # A failed server process must not be reported as a successful inspection.
           status=0
