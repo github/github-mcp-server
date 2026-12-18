@@ -38,6 +38,17 @@ github-mcp-server http
 
 The server will be available at `http://localhost:8082`.
 
+Set the minimum HTTP server log level with `--log-level` or `GITHUB_LOG_LEVEL`:
+
+```bash
+github-mcp-server http --log-level warn
+```
+
+Supported levels are `debug`, `info`, `warn`, and `error`. By default, logs to
+stderr use `info`, while logs written with `--log-file` use `debug`. Setting
+`warn` suppresses per-request informational session messages while retaining
+warnings and errors.
+
 MCP icon metadata points to bundled PNGs served without authentication under
 `/icons/`. Advertised URLs embed a hash of the image bytes, such as
 `/icons/repo-light.<hash>.png`, and are served with
