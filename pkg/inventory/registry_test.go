@@ -610,6 +610,24 @@ func TestWithToolsResolvesAliases(t *testing.T) {
 	}
 }
 
+func TestWithExcludeToolsResolvesAliases(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("issue_read", "toolset1", true),
+		mockTool("issue_write", "toolset1", false),
+	}
+
+	reg := mustBuild(t, NewBuilder().SetTools(tools).
+		WithExcludeTools([]string{"get_issue"}).
+		WithDeprecatedAliases(map[string]string{
+			"get_issue": "issue_read",
+		}).
+		WithToolsets([]string{"all"}))
+
+	available := reg.AvailableTools(context.Background())
+	require.Len(t, available, 1)
+	require.Equal(t, "issue_write", available[0].Tool.Name)
+}
+
 func TestHasToolset(t *testing.T) {
 	tools := []ServerTool{
 		mockTool("tool1", "toolset1", true),

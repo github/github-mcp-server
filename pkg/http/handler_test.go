@@ -755,6 +755,61 @@ func TestDefaultInventoryFactoriesRejectInvalidEnabledTools(t *testing.T) {
 	}
 }
 
+func TestDefaultInventoryFactoryResolvesDeprecatedAliases(t *testing.T) {
+	tests := []struct {
+		name          string
+		config        *ServerConfig
+		excludeTool   string
+		expectTrigger bool
+	}{
+		{
+			name:          "static enabled alias",
+			config:        &ServerConfig{Version: "test", EnabledTools: []string{"run_workflow"}},
+			expectTrigger: true,
+		},
+		{
+			name:        "request exclusion alias",
+			config:      &ServerConfig{Version: "test"},
+			excludeTool: "run_workflow",
+		},
+		{
+			name:        "static exclusion alias",
+			config:      &ServerConfig{Version: "test", ExcludeTools: []string{"run_workflow"}},
+			excludeTool: "run_workflow",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			factory, err := NewDefaultInventoryFactory(
+				tt.config,
+				translations.NullTranslationHelper,
+				nil,
+				allScopesFetcher{},
+			)
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			if tt.excludeTool != "" && len(tt.config.ExcludeTools) == 0 {
+				req = req.WithContext(ghcontext.WithExcludeTools(req.Context(), []string{tt.excludeTool}))
+			}
+			inv, err := factory(req)
+			require.NoError(t, err)
+
+			names := make([]string, 0)
+			for _, tool := range inv.AvailableTools(req.Context()) {
+				names = append(names, tool.Tool.Name)
+			}
+			if tt.expectTrigger {
+				assert.Contains(t, names, "actions_run_trigger")
+				assert.Len(t, names, 1)
+				return
+			}
+			assert.NotContains(t, names, "actions_run_trigger")
+		})
+	}
+}
+
 func TestStaticInventoryInvalidEnabledToolsReturnsBadRequest(t *testing.T) {
 	apiHost, err := utils.NewAPIHost("https://api.github.com")
 	require.NoError(t, err)
