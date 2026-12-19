@@ -120,6 +120,16 @@ func Test_hasRepoFilter(t *testing.T) {
 		expected bool
 	}{
 		{
+			name:     "escaped quote inside a label",
+			query:    `label:"check \"repo:example/other\""`,
+			expected: false,
+		},
+		{
+			name:     "quoted repository value is still a filter",
+			query:    `label:"repo:example/other" (repo:"octo/service")`,
+			expected: true,
+		},
+		{
 			name:     "query with repo: filter at beginning",
 			query:    "repo:github/github-mcp-server is:issue",
 			expected: true,
