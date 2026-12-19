@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -48,19 +49,26 @@ func openBrowser(url string) error {
 	return nil
 }
 
-// isRunningInDocker reports whether the process is running inside a Docker (or
-// containerd) container. Detection relies on Linux-specific paths and is always
-// false elsewhere. It is used only to skip a PKCE flow that cannot work: a
-// random callback port inside a container cannot be reached from the host
-// browser, so we go straight to device flow in that case.
+// isRunningInDocker reports whether the process is running inside a Docker,
+// containerd, or Podman container. Detection relies on Linux-specific paths and
+// is always false elsewhere. The result decides whether to skip a random-port
+// PKCE flow and whether to bind the callback listener to all interfaces so a
+// fixed published port can reach it.
 func isRunningInDocker() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	if _, err := os.Stat("/.dockerenv"); err == nil {
+	return containerMarkersPresent("/")
+}
+
+func containerMarkersPresent(root string) bool {
+	if _, err := os.Stat(filepath.Join(root, ".dockerenv")); err == nil {
 		return true
 	}
-	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "run", ".containerenv")); err == nil {
+		return true
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "proc", "1", "cgroup")); err == nil {
 		s := string(data)
 		if strings.Contains(s, "docker") || strings.Contains(s, "containerd") {
 			return true
