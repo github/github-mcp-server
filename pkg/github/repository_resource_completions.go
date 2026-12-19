@@ -243,21 +243,19 @@ func completePath(ctx context.Context, client *github.Client, resolved map[strin
 	if owner == "" || repo == "" {
 		return nil, errors.New("owner or repo not specified")
 	}
-	refVal := resolved["branch"]
-	if refVal == "" {
+	refVal := "HEAD"
+	switch {
+	case resolved["branch"] != "":
+		refVal = "refs/heads/" + resolved["branch"]
+	case resolved["sha"] != "":
 		refVal = resolved["sha"]
-	}
-	if refVal == "" {
-		refVal = resolved["tag"]
-	}
-	if refVal == "" && resolved["prNumber"] != "" {
+	case resolved["tag"] != "":
+		refVal = "refs/tags/" + resolved["tag"]
+	case resolved["prNumber"] != "":
 		if _, err := strconv.Atoi(resolved["prNumber"]); err != nil {
 			return nil, fmt.Errorf("invalid pull request number: %w", err)
 		}
 		refVal = "refs/pull/" + resolved["prNumber"] + "/head"
-	}
-	if refVal == "" {
-		refVal = "HEAD"
 	}
 
 	// Determine the prefix to complete (directory path or file path)
