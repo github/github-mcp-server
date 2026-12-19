@@ -15,18 +15,51 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// stripQuotedSpans replaces double-quoted spans with empty quotes so qualifiers
+// inside quoted search phrases are ignored while qualifier:"value" retains a
+// non-whitespace value token. Escaped characters (including \") are skipped
+// both outside and inside quotes.
+func stripQuotedSpans(query string) string {
+	var b strings.Builder
+	b.Grow(len(query))
+
+	inQuote := false
+	for i := 0; i < len(query); i++ {
+		if query[i] == '\\' && i+1 < len(query) {
+			if !inQuote {
+				b.WriteByte(query[i])
+				b.WriteByte(query[i+1])
+			}
+			i++
+			continue
+		}
+		if query[i] == '"' {
+			if !inQuote {
+				b.WriteString(`""`)
+			}
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote {
+			b.WriteByte(query[i])
+		}
+	}
+	return b.String()
+}
+
 func hasFilter(query, filterType string) bool {
-	// Match filter at start of string, after whitespace, or after non-word characters like '('
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
+	// Match filter at start of string, after whitespace, or after '('; case-insensitive.
+	// Negated qualifiers (e.g. -repo:...) and quoted phrases (e.g. "repo:...") do not count.
+	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:\S+`, regexp.QuoteMeta(filterType))
+	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
 	return matched
 }
 
 func hasSpecificFilter(query, filterType, filterValue string) bool {
-	// Match specific filter:value at start, after whitespace, or after non-word characters
-	// End with word boundary, whitespace, or non-word characters like ')'
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
+	// Match specific filter:value at start, after whitespace, or after '(',
+	// ending at end of string, whitespace, or ')'; case-insensitive.
+	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:%s(?:$|\s|\))`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
+	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
 	return matched
 }
 
@@ -140,21 +173,66 @@ func prepareSearchArgs(input SearchIssuesInput, targetType string, mode searchMo
 	return query, opts, nil
 }
 
-// qualifierQuotePattern matches a quoted qualifier value, e.g. label:"needs
-// triage". The quotes there are meaningful — they delimit a value containing
-// spaces — so they must survive stripFreeTextQuotes.
-var qualifierQuotePattern = regexp.MustCompile(`([-\w.]+:)"([^"]*)"`)
+var (
+	// qualifierPrefixPattern matches a qualifier key immediately preceding an opening quote,
+	// e.g. label:"needs triage".
+	qualifierPrefixPattern = regexp.MustCompile(`[-\w.]+:$`)
+	// qualifierTokenPattern matches a qualifier-like token inside a quoted phrase,
+	// e.g. "repo:foo/bar", so stripFreeTextQuotes keeps it quoted and inert.
+	qualifierTokenPattern = regexp.MustCompile(`(?:^|\s|\()-?[-\w.]+:\S+`)
+)
+
+// findClosingQuote returns the index of the next unescaped '"' starting at start,
+// or -1 if no closing quote exists.
+func findClosingQuote(s string, start int) int {
+	for i := start; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '"' {
+			return i
+		}
+	}
+	return -1
+}
 
 // stripFreeTextQuotes removes quotes around free text while preserving them
-// around qualifier values — since these delimit a value containing spaces.
+// around qualifier values (which delimit values containing spaces) and around
+// quoted phrases that contain qualifier-like tokens (so they remain inert).
 func stripFreeTextQuotes(query string) string {
-	const sentinel = "\x00"
+	var b strings.Builder
+	b.Grow(len(query))
 
-	// Hide qualifier quotes behind a sentinel that cannot appear in a query,
-	// strip what remains, then restore them.
-	protected := qualifierQuotePattern.ReplaceAllString(query, "${1}"+sentinel+"${2}"+sentinel)
-	stripped := strings.ReplaceAll(protected, `"`, "")
-	return strings.ReplaceAll(stripped, sentinel, `"`)
+	for i := 0; i < len(query); i++ {
+		if query[i] == '\\' && i+1 < len(query) {
+			b.WriteByte(query[i])
+			b.WriteByte(query[i+1])
+			i++
+			continue
+		}
+		if query[i] != '"' {
+			b.WriteByte(query[i])
+			continue
+		}
+
+		end := findClosingQuote(query, i+1)
+		if end == -1 {
+			// Unmatched quote: drop it as free-text punctuation.
+			continue
+		}
+
+		inner := query[i+1 : end]
+		if qualifierPrefixPattern.MatchString(b.String()) || qualifierTokenPattern.MatchString(inner) {
+			b.WriteByte('"')
+			b.WriteString(inner)
+			b.WriteByte('"')
+		} else {
+			b.WriteString(inner)
+		}
+		i = end
+	}
+	return b.String()
 }
 
 // applySemanticSearch switches the request to the semantic index.
