@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const getTeamsOrganizationsQuery = "query($after:String$login:String!){user(login: $login){organizations(first: 100, after: $after){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description},pageInfo{hasNextPage,endCursor}}},pageInfo{hasNextPage,endCursor}}}}"
+
 func Test_GetMe(t *testing.T) {
 	t.Parallel()
 
@@ -178,8 +180,8 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		CreatedAt: &github.Timestamp{Time: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)},
 	}
 	teamsMatcher := githubv4mock.NewQueryMatcher(
-		"query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}",
-		map[string]any{"login": "specificuser"},
+		getTeamsOrganizationsQuery,
+		map[string]any{"login": "specificuser", "after": nil},
 		githubv4mock.DataResponse(map[string]any{
 			"user": map[string]any{
 				"organizations": map[string]any{
@@ -211,15 +213,15 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		}),
 	)
 	emptyOrganizationsMatcher := githubv4mock.NewQueryMatcher(
-		"query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}",
-		map[string]any{"login": "no-orgs"},
+		getTeamsOrganizationsQuery,
+		map[string]any{"login": "no-orgs", "after": nil},
 		githubv4mock.DataResponse(map[string]any{
 			"user": map[string]any{"organizations": map[string]any{"nodes": []any{}}},
 		}),
 	)
 	emptyTeamsMatcher := githubv4mock.NewQueryMatcher(
-		"query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}",
-		map[string]any{"login": "no-teams"},
+		getTeamsOrganizationsQuery,
+		map[string]any{"login": "no-teams", "after": nil},
 		githubv4mock.DataResponse(map[string]any{
 			"user": map[string]any{"organizations": map[string]any{"nodes": []any{
 				map[string]any{"login": "testorg", "teams": map[string]any{"nodes": []any{}}},
@@ -602,31 +604,31 @@ func Test_GetTeams(t *testing.T) {
 	// Create GQL clients for different test scenarios - these are factory functions
 	// to ensure each test gets a fresh client
 	gqlClientForTestuser := func() *githubv4.Client {
-		queryStr := "query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}"
 		vars := map[string]any{
 			"login": "testuser",
+			"after": nil,
 		}
-		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockTeamsResponse)
+		matcher := githubv4mock.NewQueryMatcher(getTeamsOrganizationsQuery, vars, mockTeamsResponse)
 		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
 		return githubv4.NewClient(httpClient)
 	}
 
 	gqlClientForSpecificuser := func() *githubv4.Client {
-		queryStr := "query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}"
 		vars := map[string]any{
 			"login": "specificuser",
+			"after": nil,
 		}
-		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockTeamsResponse)
+		matcher := githubv4mock.NewQueryMatcher(getTeamsOrganizationsQuery, vars, mockTeamsResponse)
 		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
 		return githubv4.NewClient(httpClient)
 	}
 
 	gqlClientNoTeams := func() *githubv4.Client {
-		queryStr := "query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}"
 		vars := map[string]any{
 			"login": "testuser",
+			"after": nil,
 		}
-		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockNoTeamsResponse)
+		matcher := githubv4mock.NewQueryMatcher(getTeamsOrganizationsQuery, vars, mockNoTeamsResponse)
 		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
 		return githubv4.NewClient(httpClient)
 	}
@@ -778,6 +780,68 @@ func Test_GetTeams(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_GetTeamsFollowsPagination(t *testing.T) {
+	t.Parallel()
+
+	const teamsQuery = "query($after:String$login:String!$org:String!){organization(login: $org){teams(first: 100, after: $after, userLogins: [$login]){nodes{name,slug,description},pageInfo{hasNextPage,endCursor}}}}"
+	teamPage := func(name string, next string) map[string]any {
+		return map[string]any{
+			"nodes":    []map[string]any{{"name": name, "slug": name}},
+			"pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": next},
+		}
+	}
+	organizationsPage := func(org string, teams map[string]any, next string) githubv4mock.GQLResponse {
+		return githubv4mock.DataResponse(map[string]any{
+			"user": map[string]any{"organizations": map[string]any{
+				"nodes":    []map[string]any{{"login": org, "teams": teams}},
+				"pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": next},
+			}},
+		})
+	}
+	transport := NewMockRoundTripper().OnRequest(http.MethodPost, "/graphql", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Query     string
+			Variables map[string]any
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&input))
+		assert.Equal(t, "user1", input.Variables["login"])
+
+		var response githubv4mock.GQLResponse
+		switch input.Variables["after"] {
+		case nil:
+			assert.Equal(t, getTeamsOrganizationsQuery, input.Query)
+			response = organizationsPage("org1", teamPage("team1", "next-team"), "next-org")
+		case "next-team":
+			assert.Equal(t, teamsQuery, input.Query)
+			assert.Equal(t, "org1", input.Variables["org"])
+			response = githubv4mock.DataResponse(map[string]any{
+				"organization": map[string]any{"teams": teamPage("team2", "")},
+			})
+		case "next-org":
+			assert.Equal(t, getTeamsOrganizationsQuery, input.Query)
+			response = organizationsPage("org2", teamPage("team3", ""), "")
+		default:
+			t.Fatalf("unexpected GraphQL variables: %v", input.Variables)
+		}
+		mockResponse(t, http.StatusOK, response)(w, r)
+	})
+	deps := BaseDeps{GQLClient: githubv4.NewClient(&http.Client{Transport: transport})}
+	request := createMCPRequest(map[string]any{"user": "user1"})
+	tool := GetTeams(translations.NullTranslationHelper)
+	result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	if result.IsError {
+		t.Fatal(getErrorResult(t, result).Text)
+	}
+
+	var organizations []OrganizationTeams
+	require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &organizations))
+	assert.Equal(t, []OrganizationTeams{
+		{Org: "org1", Teams: []TeamInfo{{Name: "team1", Slug: "team1"}, {Name: "team2", Slug: "team2"}}},
+		{Org: "org2", Teams: []TeamInfo{{Name: "team3", Slug: "team3"}}},
+	}, organizations)
 }
 
 func Test_GetTeamMembers(t *testing.T) {
@@ -978,8 +1042,8 @@ func TestContextToolsExactRoutingKeys(t *testing.T) {
 					gqlCalls++
 					return githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
 						githubv4mock.NewQueryMatcher(
-							"query($login:String!){user(login: $login){organizations(first: 100){nodes{login,teams(first: 100, userLogins: [$login]){nodes{name,slug,description}}}}}}",
-							map[string]any{"login": "authenticated"},
+							getTeamsOrganizationsQuery,
+							map[string]any{"login": "authenticated", "after": nil},
 							githubv4mock.DataResponse(map[string]any{
 								"user": map[string]any{"organizations": map[string]any{"nodes": []any{}}},
 							}),
