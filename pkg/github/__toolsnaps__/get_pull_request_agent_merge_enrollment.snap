@@ -1,0 +1,35 @@
+{
+  "annotations": {
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": true,
+    "title": "Get Pull Request Agent Merge Enrollment"
+  },
+  "description": "Get the enabled Agent Merge configuration and allowed actions for a pull request. Requires repository write access. A 404 can mean enrollment is disabled or absent, the pull request is missing, or access is masked; it does not conclusively establish that Agent Merge is disabled.",
+  "inputSchema": {
+    "properties": {
+      "owner": {
+        "description": "Repository owner (username or organization)",
+        "minLength": 1,
+        "type": "string"
+      },
+      "pullNumber": {
+        "description": "The pull request number",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Repository name",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "pullNumber"
+    ],
+    "type": "object"
+  },
+  "name": "get_pull_request_agent_merge_enrollment"
+}
