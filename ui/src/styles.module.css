@@ -4,7 +4,18 @@
   white-space: nowrap;
 }
 
-.truncateChildren > span {
+/* Let the branch label shrink without clipping Primer's icons or menu caret. */
+button.branchPicker {
+  width: 100%;
+  min-width: 0;
+}
+
+.branchPicker [data-component="buttonContent"] {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.branchPicker [data-component="text"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
