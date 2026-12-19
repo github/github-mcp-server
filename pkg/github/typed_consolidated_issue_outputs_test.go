@@ -415,6 +415,7 @@ func TestCompactIssueOutputSchemasAreCached(t *testing.T) {
 	assert.Same(t, issueReadOutputSchema(), issueReadOutputSchema())
 	assert.Same(t, issueWriteOutputSchema(), issueWriteOutputSchema())
 	assert.Same(t, subIssueWriteOutputSchema(), subIssueWriteOutputSchema())
+	assert.Same(t, subIssueWriteToolOutputSchema(), subIssueWriteToolOutputSchema())
 }
 
 func TestForbiddenIssueVariantPropertySchema(t *testing.T) {
@@ -581,9 +582,14 @@ func TestTypedConsolidatedIssueOutputs(t *testing.T) {
 		{"issue_write", map[string]any{"method": "update", "issue_number": 1, "state": "closed", "state_reason": "duplicate", "duplicate_of": "2"}, mutationText},
 		{"issue_write", map[string]any{"method": "create", "title": "Subject", "parent_issue_number": "7"}, mutationText},
 		{"sub_issue_write", map[string]any{"method": "ADD", "issue_number": "1", "sub_issue_id": "7", "replace_parent": true}, subText},
+		{"sub_issue_write", map[string]any{"method": "ADD", "issue_number": "1", "sub_issue_id": "7", "replace_parent": true, "minimal_output": false}, subText},
+		{"sub_issue_write", map[string]any{"method": "ADD", "issue_number": "1", "sub_issue_id": "7", "replace_parent": true, "minimal_output": true}, `{"method":"add","issue_number":1,"sub_issue_id":7}`},
 		{"sub_issue_write", map[string]any{"method": "remove", "issue_number": 1, "sub_issue_id": 7}, subText},
+		{"sub_issue_write", map[string]any{"method": "remove", "issue_number": 1, "sub_issue_id": 7, "minimal_output": true}, `{"method":"remove","issue_number":1,"sub_issue_id":7}`},
 		{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7, "after_id": "8.0"}, subText},
+		{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7, "after_id": "8.0", "minimal_output": true}, `{"method":"reprioritize","issue_number":1,"sub_issue_id":7}`},
 		{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7, "before_id": "8"}, subText},
+		{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7, "before_id": "8", "minimal_output": true}, `{"method":"reprioritize","issue_number":1,"sub_issue_id":7}`},
 	}
 	for _, protocol := range []string{inventory.ProtocolVersionMultiRoundTrip, "2025-11-25", ""} {
 		t.Run("protocol="+protocol, func(t *testing.T) {
@@ -595,6 +601,10 @@ func TestTypedConsolidatedIssueOutputs(t *testing.T) {
 					result := assertConsolidatedResult(t, session, schemas, tc.tool, args, tc.text)
 					if protocol == inventory.ProtocolVersionMultiRoundTrip {
 						want := tc.text
+						if tc.tool == "sub_issue_write" && tc.args["minimal_output"] == true {
+							assert.JSONEq(t, want, mustMarshalJSON(t, result.StructuredContent))
+							return
+						}
 						switch want {
 						case subText:
 							want = subStructured
@@ -640,6 +650,8 @@ func TestTypedConsolidatedIssueOutputs(t *testing.T) {
 				{"issue_write", map[string]any{"method": "update", "issue_number": 1, "duplicate_of": 2}, "duplicate_of can only"},
 				{"issue_write", map[string]any{"method": "create", "issue_fields": []any{map[string]any{"field_name": "Priority", "value": nil}}}, "value cannot be null"},
 				{"sub_issue_write", map[string]any{"method": "add", "issue_number": 1}, "missing required parameter: sub_issue_id"},
+				{"sub_issue_write", map[string]any{"method": "add", "issue_number": 1, "sub_issue_id": 7, "minimal_output": nil}, "parameter minimal_output is not of type bool"},
+				{"sub_issue_write", map[string]any{"method": "add", "issue_number": 1, "sub_issue_id": 7, "minimal_output": "true"}, "parameter minimal_output is not of type bool"},
 				{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7}, "either after_id or before_id"},
 				{"sub_issue_write", map[string]any{"method": "reprioritize", "issue_number": 1, "sub_issue_id": 7, "after_id": 8, "before_id": 9}, "only one"},
 			} {
@@ -704,6 +716,14 @@ func TestTypedConsolidatedIssueAPIErrors(t *testing.T) {
 					require.True(t, result.IsError)
 					assert.Nil(t, result.StructuredContent, tool+"/"+method)
 					assert.Contains(t, getErrorResult(t, result).Text, "Forbidden")
+					if tool == "sub_issue_write" {
+						args["minimal_output"] = true
+						minResult, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+						require.NoError(t, err)
+						require.True(t, minResult.IsError)
+						assert.Nil(t, minResult.StructuredContent, tool+"/"+method+"/minimal")
+						assert.Equal(t, getErrorResult(t, result).Text, getErrorResult(t, minResult).Text)
+					}
 				}
 			}
 		})
@@ -737,6 +757,13 @@ func TestTypedConsolidatedNullMutationResponses(t *testing.T) {
 							data = "null"
 						}
 						assert.JSONEq(t, `{"method":"`+method+`","issue":`+data+`}`, mustMarshalJSON(t, result.StructuredContent))
+					}
+					minWant := `{"method":"` + method + `","issue_number":1,"sub_issue_id":7}`
+					minResult := assertConsolidatedResult(t, session, schemas, "sub_issue_write", map[string]any{
+						"method": method, "owner": "owner", "repo": "repo", "issue_number": 1, "sub_issue_id": 7, "after_id": 8, "minimal_output": true,
+					}, minWant)
+					if protocol == inventory.ProtocolVersionMultiRoundTrip {
+						assert.JSONEq(t, minWant, mustMarshalJSON(t, minResult.StructuredContent))
 					}
 				}
 			})
@@ -772,6 +799,32 @@ func TestConsolidatedIssueStrictSchemasAndScalars(t *testing.T) {
 			},
 			[]string{
 				`null`, `{}`, `{"method":"add"}`, `{"method":"get","issue":null}`,
+				`{"method":"add","issue":{"assignees":[],"state":"OPEN"}}`,
+				`{"method":"add","issue":{"assignees":[],"state_reason":"unknown"}}`,
+				`{"method":"add","issue":{"assignees":[],"url":"api"}}`,
+				`{"method":"add","issue":{"assignees":[],"field_values":[{"issue_field_id":1,"data_type":"unknown","value":1}]}}`,
+				`{"method":"add","issue":{"assignees":[],"field_values":[{"issue_field_id":1,"data_type":"number","value":{}}]}}`,
+			},
+		},
+		{
+			subIssueWriteToolOutputSchema(),
+			[]string{
+				`{"method":"add","issue":null}`,
+				`{"method":"remove","issue":{"assignees":[]}}`,
+				`{"method":"reprioritize","issue":{"state":"closed","state_reason":"duplicate","assignees":[]}}`,
+				`{"method":"add","issue":{"assignees":[],"field_values":[null,{"issue_field_id":1,"data_type":"date","value":"2026-01-01"}]}}`,
+				`{"method":"add","issue_number":42,"sub_issue_id":123}`,
+				`{"method":"remove","issue_number":42,"sub_issue_id":123}`,
+				`{"method":"reprioritize","issue_number":42,"sub_issue_id":123}`,
+			},
+			[]string{
+				`null`, `{}`, `{"method":"add"}`, `{"method":"get","issue":null}`,
+				`{"method":"add","issue_number":42}`,
+				`{"method":"add","sub_issue_id":123}`,
+				`{"method":"add","issue":null,"issue_number":42,"sub_issue_id":123}`,
+				`{"method":"add","issue":null,"issue_number":42}`,
+				`{"method":"add","issue_number":"42","sub_issue_id":123}`,
+				`{"method":"add","issue_number":42,"sub_issue_id":123,"extra":true}`,
 				`{"method":"add","issue":{"assignees":[],"state":"OPEN"}}`,
 				`{"method":"add","issue":{"assignees":[],"state_reason":"unknown"}}`,
 				`{"method":"add","issue":{"assignees":[],"url":"api"}}`,

@@ -5879,6 +5879,7 @@ func Test_AddSubIssue(t *testing.T) {
 	assert.Contains(t, tool.InputSchema.(*jsonschema.Schema).Properties, "issue_number")
 	assert.Contains(t, tool.InputSchema.(*jsonschema.Schema).Properties, "sub_issue_id")
 	assert.Contains(t, tool.InputSchema.(*jsonschema.Schema).Properties, "replace_parent")
+	assert.Contains(t, tool.InputSchema.(*jsonschema.Schema).Properties, "minimal_output")
 	assert.ElementsMatch(t, tool.InputSchema.(*jsonschema.Schema).Required, []string{"method", "owner", "repo", "issue_number", "sub_issue_id"})
 
 	// Setup mock issue for success case (matches GitHub API response format)
@@ -5905,9 +5906,54 @@ func Test_AddSubIssue(t *testing.T) {
 		mockedClient   *http.Client
 		requestArgs    map[string]any
 		expectError    bool
+		expectMinimal  bool
 		expectedIssue  *github.Issue
 		expectedErrMsg string
 	}{
+		{
+			name: "successful sub-issue addition with minimal_output true",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposIssuesSubIssuesByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusCreated, mockIssue),
+			}),
+			requestArgs: map[string]any{
+				"method":         "add",
+				"owner":          "owner",
+				"repo":           "repo",
+				"issue_number":   float64(42),
+				"sub_issue_id":   float64(123),
+				"minimal_output": true,
+			},
+			expectError:   false,
+			expectMinimal: true,
+		},
+		{
+			name:         "invalid minimal_output type",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"method":         "add",
+				"owner":          "owner",
+				"repo":           "repo",
+				"issue_number":   float64(42),
+				"sub_issue_id":   float64(123),
+				"minimal_output": "true",
+			},
+			expectError:    false,
+			expectedErrMsg: "parameter minimal_output is not of type bool",
+		},
+		{
+			name:         "null minimal_output",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"method":         "add",
+				"owner":          "owner",
+				"repo":           "repo",
+				"issue_number":   float64(42),
+				"sub_issue_id":   float64(123),
+				"minimal_output": nil,
+			},
+			expectError:    false,
+			expectedErrMsg: "parameter minimal_output is not of type bool",
+		},
 		{
 			name: "successful sub-issue addition with all parameters",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
@@ -6074,6 +6120,16 @@ func Test_AddSubIssue(t *testing.T) {
 
 			// Parse the result and get the text content if no error
 			textContent := getTextResult(t, result)
+
+			if tc.expectMinimal {
+				assert.JSONEq(t, fmt.Sprintf(`{"method":"add","issue_number":%v,"sub_issue_id":%v}`, tc.requestArgs["issue_number"], tc.requestArgs["sub_issue_id"]), textContent.Text)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal([]byte(textContent.Text), &payload))
+				assert.NotContains(t, payload, "body")
+				assert.NotContains(t, payload, "labels")
+				assert.NotContains(t, payload, "sub_issues_summary")
+				return
+			}
 
 			// Unmarshal and verify the result
 			var returnedIssue github.Issue
@@ -6979,9 +7035,26 @@ func Test_RemoveSubIssue(t *testing.T) {
 		mockedClient   *http.Client
 		requestArgs    map[string]any
 		expectError    bool
+		expectMinimal  bool
 		expectedIssue  *github.Issue
 		expectedErrMsg string
 	}{
+		{
+			name: "successful sub-issue removal with minimal_output true",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				DeleteReposIssuesSubIssueByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, mockIssue),
+			}),
+			requestArgs: map[string]any{
+				"method":         "remove",
+				"owner":          "owner",
+				"repo":           "repo",
+				"issue_number":   float64(42),
+				"sub_issue_id":   float64(123),
+				"minimal_output": true,
+			},
+			expectError:   false,
+			expectMinimal: true,
+		},
 		{
 			name: "successful sub-issue removal",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
@@ -7132,6 +7205,16 @@ func Test_RemoveSubIssue(t *testing.T) {
 			// Parse the result and get the text content if no error
 			textContent := getTextResult(t, result)
 
+			if tc.expectMinimal {
+				assert.JSONEq(t, fmt.Sprintf(`{"method":"remove","issue_number":%v,"sub_issue_id":%v}`, tc.requestArgs["issue_number"], tc.requestArgs["sub_issue_id"]), textContent.Text)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal([]byte(textContent.Text), &payload))
+				assert.NotContains(t, payload, "body")
+				assert.NotContains(t, payload, "labels")
+				assert.NotContains(t, payload, "sub_issues_summary")
+				return
+			}
+
 			// Unmarshal and verify the result
 			var returnedIssue github.Issue
 			err = json.Unmarshal([]byte(textContent.Text), &returnedIssue)
@@ -7187,9 +7270,27 @@ func Test_ReprioritizeSubIssue(t *testing.T) {
 		mockedClient   *http.Client
 		requestArgs    map[string]any
 		expectError    bool
+		expectMinimal  bool
 		expectedIssue  *github.Issue
 		expectedErrMsg string
 	}{
+		{
+			name: "successful reprioritization with minimal_output true",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PatchReposIssuesSubIssuesPriorityByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, mockIssue),
+			}),
+			requestArgs: map[string]any{
+				"method":         "reprioritize",
+				"owner":          "owner",
+				"repo":           "repo",
+				"issue_number":   float64(42),
+				"sub_issue_id":   float64(123),
+				"after_id":       float64(456),
+				"minimal_output": true,
+			},
+			expectError:   false,
+			expectMinimal: true,
+		},
 		{
 			name: "successful reprioritization with after_id",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
@@ -7391,6 +7492,16 @@ func Test_ReprioritizeSubIssue(t *testing.T) {
 
 			// Parse the result and get the text content if no error
 			textContent := getTextResult(t, result)
+
+			if tc.expectMinimal {
+				assert.JSONEq(t, fmt.Sprintf(`{"method":"reprioritize","issue_number":%v,"sub_issue_id":%v}`, tc.requestArgs["issue_number"], tc.requestArgs["sub_issue_id"]), textContent.Text)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal([]byte(textContent.Text), &payload))
+				assert.NotContains(t, payload, "body")
+				assert.NotContains(t, payload, "labels")
+				assert.NotContains(t, payload, "sub_issues_summary")
+				return
+			}
 
 			// Unmarshal and verify the result
 			var returnedIssue github.Issue

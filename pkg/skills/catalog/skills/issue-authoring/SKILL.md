@@ -70,6 +70,9 @@ do it.
   its URL, rather than creating another issue.
 - `sub_issue_id` on `sub_issue_write` — the internal identifier, which is not the issue
   number. Read it from the issue rather than assuming the number will work.
+- `minimal_output` on `sub_issue_write` — defaults to `false`. Pass `true` to return
+  only `method`, `issue_number`, and `sub_issue_id` instead of the full parent issue
+  object.
 
 ## Confirm before filing
 

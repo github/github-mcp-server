@@ -33,6 +33,7 @@ type SubIssueWriteInput struct {
 	ReplaceParent bool   `json:"replace_parent,omitempty"`
 	AfterID       int    `json:"after_id,omitempty"`
 	BeforeID      int    `json:"before_id,omitempty"`
+	MinimalOutput *bool  `json:"minimal_output,omitempty"`
 }
 
 type IssueTypeOutput struct {

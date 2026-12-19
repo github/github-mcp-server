@@ -1713,11 +1713,11 @@ func issueNumberFromIssueURL(issueURL string) (int, error) {
 
 // SubIssueWrite creates a tool to add a sub-issue to a parent issue.
 func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
-	st := NewTool[SubIssueWriteInput, *SubIssueWriteOutput](
+	st := NewTool[SubIssueWriteInput, *SubIssueWriteResult](
 		ToolsetMetadataIssues,
 		mcp.Tool{
 			Name:         "sub_issue_write",
-			OutputSchema: subIssueWriteOutputSchema(),
+			OutputSchema: subIssueWriteToolOutputSchema(),
 			Description:  t("TOOL_SUB_ISSUE_WRITE_DESCRIPTION", "Add a sub-issue to a parent issue in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_SUB_ISSUE_WRITE_USER_TITLE", "Change sub-issue"),
@@ -1763,12 +1763,17 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 						Type:        "number",
 						Description: "The ID of the sub-issue to be prioritized before (either after_id OR before_id should be specified)",
 					},
+					"minimal_output": {
+						Type:        "boolean",
+						Description: "When true, return a compact confirmation payload (method, issue_number, sub_issue_id) instead of the full parent issue object. Defaults to false.",
+						Default:     json.RawMessage(`false`),
+					},
 				},
 				Required: []string{"method", "owner", "repo", "issue_number", "sub_issue_id"},
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input SubIssueWriteInput) (*mcp.CallToolResult, *SubIssueWriteOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input SubIssueWriteInput) (*mcp.CallToolResult, *SubIssueWriteResult, error) {
 			args, err := discussionNotificationArguments(input)
 			if err != nil {
 				return nil, nil, err
@@ -1806,6 +1811,10 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
+			minimalOutput, err := OptionalBoolParamWithDefault(args, "minimal_output", false)
+			if err != nil {
+				return utils.NewToolResultError(err.Error()), nil, nil
+			}
 
 			client, err := deps.GetClient(ctx)
 			if err != nil {
@@ -1814,13 +1823,13 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			switch strings.ToLower(method) {
 			case "add":
-				return subIssueWriteResult("add")(addSubIssue(ctx, client, owner, repo, issueNumber, subIssueID, replaceParent))
+				return subIssueWriteToolResult("add", issueNumber, subIssueID, minimalOutput)(addSubIssue(ctx, client, owner, repo, issueNumber, subIssueID, replaceParent))
 			case "remove":
 				// Call the remove sub-issue function
-				return subIssueWriteResult("remove")(removeSubIssue(ctx, client, owner, repo, issueNumber, subIssueID))
+				return subIssueWriteToolResult("remove", issueNumber, subIssueID, minimalOutput)(removeSubIssue(ctx, client, owner, repo, issueNumber, subIssueID))
 			case "reprioritize":
 				// Call the reprioritize sub-issue function
-				return subIssueWriteResult("reprioritize")(reprioritizeSubIssue(ctx, client, owner, repo, issueNumber, subIssueID, afterID, beforeID))
+				return subIssueWriteToolResult("reprioritize", issueNumber, subIssueID, minimalOutput)(reprioritizeSubIssue(ctx, client, owner, repo, issueNumber, subIssueID, afterID, beforeID))
 			default:
 				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
 			}
