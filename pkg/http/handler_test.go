@@ -949,6 +949,7 @@ func buildStaticInventoryFromTools(cfg *ServerConfig, tools []inventory.ServerTo
 
 	b := inventory.NewBuilder().
 		SetTools(tools).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 
@@ -967,6 +968,94 @@ func buildStaticInventoryFromTools(cfg *ServerConfig, tools []inventory.ServerTo
 
 	ctx := context.Background()
 	return inv.AvailableTools(ctx), inv.AvailableResourceTemplates(ctx), inv.AvailablePrompts(ctx), nil
+}
+
+// TestStaticInventoryResolvesDeprecatedToolAliases checks that the static HTTP inventory
+// understands deprecated tool names in --exclude-tools and --tools, the same way the stdio
+// server and the per-request inventory do.
+func TestStaticInventoryResolvesDeprecatedToolAliases(t *testing.T) {
+	toolNames := func(tools []inventory.ServerTool) []string {
+		names := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			names = append(names, tool.Tool.Name)
+		}
+		return names
+	}
+
+	t.Run("excluding a deprecated tool name removes the renamed tool", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", EnabledToolsets: []string{"actions"}}
+		withTool, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.Contains(t, toolNames(withTool), "actions_run_trigger")
+
+		cfg.ExcludeTools = []string{"run_workflow"}
+		without, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.NotContains(t, toolNames(without), "actions_run_trigger")
+		require.Contains(t, toolNames(without), "actions_list")
+	})
+
+	t.Run("enabling a deprecated tool name selects the renamed tool", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", EnabledTools: []string{"run_workflow"}}
+		tools, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		require.Contains(t, toolNames(tools), "actions_run_trigger")
+	})
+}
+
+// TestFilterRequestToolsResolvesDeprecatedAliases checks that a per-request tool name
+// that is a deprecated alias is judged by the tool it was renamed to. Otherwise the alias
+// is dropped, the request selection becomes empty, and every statically enabled tool is
+// served instead of the requested subset.
+func TestFilterRequestToolsResolvesDeprecatedAliases(t *testing.T) {
+	staticCfg := &ServerConfig{Version: "test", EnabledTools: []string{"run_workflow", "get_file_contents"}}
+	staticTools, _, _, err := buildStaticInventory(staticCfg, translations.NullTranslationHelper)
+	require.NoError(t, err)
+
+	validNames := make(map[string]bool, len(staticTools))
+	for _, tool := range staticTools {
+		validNames[tool.Tool.Name] = true
+	}
+	require.True(t, validNames["actions_run_trigger"])
+	require.True(t, validNames["get_file_contents"])
+
+	available := func(requested []string) []string {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req = req.WithContext(ghcontext.WithTools(req.Context(), requested))
+		req = filterRequestTools(req, validNames)
+
+		builder := inventory.NewBuilder().
+			SetTools(staticTools).
+			WithDeprecatedAliases(github.DeprecatedToolAliases).
+			WithToolsets([]string{"all"})
+		builder = InventoryFiltersForRequest(req, builder)
+		inv, err := builder.Build()
+		require.NoError(t, err)
+
+		var names []string
+		for _, tool := range inv.AvailableTools(req.Context()) {
+			names = append(names, tool.Tool.Name)
+		}
+		return names
+	}
+
+	t.Run("an alias of a statically enabled tool selects only that tool", func(t *testing.T) {
+		require.ElementsMatch(t, []string{"actions_run_trigger"}, available([]string{"run_workflow"}))
+	})
+
+	t.Run("an alias and a current name can be mixed", func(t *testing.T) {
+		require.ElementsMatch(t,
+			[]string{"actions_run_trigger", "get_file_contents"},
+			available([]string{"rerun_workflow_run", "get_file_contents"}))
+	})
+
+	t.Run("an alias of a tool outside the static bounds is still ignored", func(t *testing.T) {
+		// list_workflows maps to actions_list, which the static --tools did not enable,
+		// so the request selection is empty and the static bounds apply as a whole.
+		require.ElementsMatch(t,
+			[]string{"actions_run_trigger", "get_file_contents"},
+			available([]string{"list_workflows"}))
+	})
 }
 
 // TestStaticInventoryAppliesHostCapabilities guards against HTTP deployments
