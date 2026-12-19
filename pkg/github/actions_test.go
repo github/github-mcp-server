@@ -211,6 +211,61 @@ func Test_ActionsList_ListWorkflowRuns(t *testing.T) {
 		assert.Equal(t, 2, response.TotalCount)
 		assert.Len(t, response.WorkflowRuns, 2)
 	})
+
+	t.Run("filter workflow runs by conclusion", func(t *testing.T) {
+		args := map[string]any{
+			"method": "list_workflow_runs",
+			"owner":  "owner",
+			"repo":   "repo",
+			"workflow_runs_filter": map[string]any{
+				"status": "failure",
+			},
+		}
+
+		// The REST API accepts a conclusion as the status filter, so the
+		// advertised schema must allow it for clients that validate arguments.
+		resolved, err := toolDef.Tool.InputSchema.(*jsonschema.Schema).Resolve(nil)
+		require.NoError(t, err)
+		require.NoError(t, resolved.Validate(args))
+
+		mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			GetReposActionsRunsByOwnerByRepo: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "failure", r.URL.Query().Get("status"))
+				runs := &github.WorkflowRuns{
+					TotalCount: new(1),
+					WorkflowRuns: []*github.WorkflowRun{
+						{
+							ID:         new(int64(789)),
+							Name:       new("CI"),
+							Status:     new("completed"),
+							Conclusion: new("failure"),
+						},
+					},
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(runs)
+			}),
+		})
+
+		client := mustNewGHClient(t, mockedClient)
+		deps := BaseDeps{
+			Client: client,
+		}
+		handler := toolDef.Handler(deps)
+
+		request := createMCPRequest(args)
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		textContent := getTextResult(t, result)
+		var response MinimalWorkflowRunsResult
+		err = json.Unmarshal([]byte(textContent.Text), &response)
+		require.NoError(t, err)
+		require.Len(t, response.WorkflowRuns, 1)
+		assert.Equal(t, "failure", response.WorkflowRuns[0].Conclusion)
+	})
 }
 
 func Test_ActionsList_ListWorkflowJobs(t *testing.T) {
