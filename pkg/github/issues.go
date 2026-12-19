@@ -1718,7 +1718,7 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 		mcp.Tool{
 			Name:         "sub_issue_write",
 			OutputSchema: subIssueWriteOutputSchema(),
-			Description:  t("TOOL_SUB_ISSUE_WRITE_DESCRIPTION", "Add a sub-issue to a parent issue in a GitHub repository."),
+			Description:  t("TOOL_SUB_ISSUE_WRITE_DESCRIPTION", "Add, remove or reorder a sub-issue of a parent issue in a GitHub repository. Use method=add to link a sub-issue (and optionally replace its parent), method=remove to unlink it, or method=reprioritize with after_id/before_id to move it."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_SUB_ISSUE_WRITE_USER_TITLE", "Change sub-issue"),
 				ReadOnlyHint: false,
