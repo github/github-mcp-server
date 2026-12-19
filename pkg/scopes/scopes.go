@@ -98,6 +98,9 @@ var oauthScopeDefinitions = []oauthScopeDefinition{
 	{scope: Notifications, byDefault: true},
 	{scope: Workflow},
 	{scope: Codespace},
+	// User is only challenged for account-level billing reads
+	// (get_actions_billing for a user); it is never requested by default.
+	{scope: User},
 }
 
 // SupportedOAuthScopes returns every OAuth scope the server may request.

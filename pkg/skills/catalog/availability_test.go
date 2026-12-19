@@ -23,6 +23,7 @@ var toolCoverageExemptions = map[string]string{
 	"create_repository_ruleset":                   "Repository governance configuration is a distinct workflow not covered by the current catalog.",
 	"custom_properties_read":                      "Custom-property administration is a distinct governance workflow not covered by the current catalog.",
 	"custom_properties_write":                     "Custom-property administration is a distinct governance workflow not covered by the current catalog.",
+	"get_actions_billing":                         "Account billing usage reporting is a distinct workflow not covered by the current catalog.",
 	"get_gist":                                    "Gist lifecycle is separate from the repository workflows covered by the current catalog.",
 	"hide_issue_comment":                          "Comment moderation is outside the current issue authoring and backlog workflows.",
 	"hide_pull_request_review":                    "Review moderation is outside the current pull-request authoring and review workflows.",

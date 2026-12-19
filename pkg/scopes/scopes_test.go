@@ -23,6 +23,9 @@ func TestOAuthScopeCatalog(t *testing.T) {
 	assert.NotContains(t, defaults, string(ReadEnterprise))
 	assert.Contains(t, supported, string(AdminEnterprise))
 	assert.NotContains(t, defaults, string(AdminEnterprise))
+	// User is only challenged for account-level billing reads.
+	assert.Contains(t, supported, string(User))
+	assert.NotContains(t, defaults, string(User))
 }
 
 func TestScopeChecks(t *testing.T) {

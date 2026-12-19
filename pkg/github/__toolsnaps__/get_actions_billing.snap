@@ -1,0 +1,42 @@
+{
+  "annotations": {
+    "idempotentHint": false,
+    "readOnlyHint": true,
+    "title": "Get GitHub Actions billing usage"
+  },
+  "description": "Get read-only GitHub Actions billing usage (CI minutes) for a user or organization account.\nReturns total gross, discounted, and net (billable) Actions minutes with a per-SKU breakdown and amounts, using the enhanced billing usage summary API filtered to Actions.\nOnly minute-based usage is included; storage and other non-minute SKUs are excluded.\nThe billing API does not return the account's total included-minute allowance or remaining included minutes, so discounted minutes must not be presented as included or remaining minutes.\nBilling data is private: for a user, the caller must be the account holder (fine-grained token: \"Plan\" user permission, read; classic token: \"user\" scope).\nFor an organization, the caller must be an organization administrator such as an owner or billing manager (fine-grained token: \"Administration\" organization permission, read; classic token: \"admin:org\" scope).\nOnly data from the past 24 months is accessible. When year and month are omitted, the API defaults apply (current year).",
+  "inputSchema": {
+    "properties": {
+      "month": {
+        "description": "Month to report usage for, 1-12. Requires year to be set as well.",
+        "maximum": 12,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "owner": {
+        "description": "The user or organization login that owns the billing account",
+        "type": "string"
+      },
+      "owner_type": {
+        "description": "Whether owner is a 'user' or an 'org' (organization)",
+        "enum": [
+          "user",
+          "org"
+        ],
+        "type": "string"
+      },
+      "year": {
+        "description": "Four-digit year to report usage for, for example 2026. Defaults to the current year. Only data from the past 24 months is accessible.",
+        "maximum": 9999,
+        "minimum": 1000,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "owner",
+      "owner_type"
+    ],
+    "type": "object"
+  },
+  "name": "get_actions_billing"
+}
