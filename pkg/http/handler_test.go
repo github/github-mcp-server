@@ -1330,6 +1330,55 @@ func TestFeatureResolutionUsesOuterHTTPContext(t *testing.T) {
 	assert.Equal(t, 1, checkerCalls)
 }
 
+func TestHTTPToolsListResolvesDeprecatedRequestAliasWithinStaticToolset(t *testing.T) {
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	handler := NewHTTPMcpHandler(
+		context.Background(),
+		&ServerConfig{Version: "test", EnabledToolsets: []string{"actions"}},
+		github.BaseDeps{},
+		translations.NullTranslationHelper,
+		slog.Default(),
+		apiHost,
+		WithScopeFetcher(allScopesFetcher{}),
+	)
+	router := chi.NewRouter()
+	handler.RegisterMiddleware(router)
+	handler.RegisterRoutes(router)
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+	req.Header.Set(headers.AcceptHeader, strings.Join([]string{headers.ContentTypeJSON, headers.ContentTypeEventStream}, ", "))
+	req.Header.Set(headers.MCPMethodHeader, "tools/list")
+	req.Header.Set(headers.MCPProtocolVersionHeader, inventory.ProtocolVersionMultiRoundTrip)
+	req.Header.Set(headers.MCPToolsHeader, "run_workflow")
+	req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code, "response body: %s", response.Body.String())
+
+	responseBody := response.Body.String()
+	for line := range strings.SplitSeq(responseBody, "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			responseBody = data
+			break
+		}
+	}
+	var result struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(responseBody), &result))
+	require.Len(t, result.Result.Tools, 1)
+	assert.Equal(t, "actions_run_trigger", result.Result.Tools[0].Name)
+}
+
 func TestHTTPToolMinimumProtocolVersion(t *testing.T) {
 	apiHost, err := utils.NewAPIHost("https://api.github.com")
 	require.NoError(t, err)
