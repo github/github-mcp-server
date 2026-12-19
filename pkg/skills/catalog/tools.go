@@ -26,7 +26,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"issue-authoring": {
 		required: [][]string{{"search_issues"}, {"issue_write", "create_issue"}},
-		optional: []string{"issue_read", "list_issue_types", "list_issue_fields", "list_label", "sub_issue_write", "add_sub_issue", "remove_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type"},
+		optional: []string{"issue_read", "list_issue_types", "list_issue_fields", "list_label", "list_milestones", "sub_issue_write", "add_sub_issue", "remove_sub_issue", "set_issue_fields", "update_issue_assignees", "update_issue_body", "update_issue_labels", "update_issue_milestone", "update_issue_title", "update_issue_type"},
 	},
 	"issue-backlog-triage": {
 		required: [][]string{{"list_issues"}, {"issue_write", "update_issue_state"}},
