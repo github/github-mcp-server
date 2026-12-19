@@ -103,6 +103,12 @@ func Test_hasFilter(t *testing.T) {
 			filterType: "label",
 			expected:   true,
 		},
+		{
+			name:       "qualifier text inside quoted label is not a filter",
+			query:      `label:"triage repo:backend is:issue"`,
+			filterType: "repo",
+			expected:   false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -285,6 +291,13 @@ func Test_hasSpecificFilter(t *testing.T) {
 			filterValue: "issue",
 			expected:    true,
 		},
+		{
+			name:        "is qualifier inside quoted label is not a filter",
+			query:       `label:"triage repo:backend is:issue"`,
+			filterType:  "is",
+			filterValue: "issue",
+			expected:    false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -349,4 +362,15 @@ func Test_hasTypeFilter(t *testing.T) {
 			assert.Equal(t, tt.expected, result, "hasTypeFilter(%q) = %v, expected %v", tt.query, result, tt.expected)
 		})
 	}
+}
+
+func Test_prepareSearchArgs_ignoresQualifiersInsideQuotedValues(t *testing.T) {
+	query, _, err := prepareSearchArgs(SearchIssuesInput{
+		Query: `label:"triage repo:backend is:issue"`,
+		Owner: "octo",
+		Repo:  "service",
+	}, "issue", searchModeLexical)
+
+	assert.NoError(t, err)
+	assert.Equal(t, `repo:octo/service is:issue label:"triage repo:backend is:issue"`, query)
 }
