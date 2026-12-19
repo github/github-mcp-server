@@ -1820,6 +1820,77 @@ func Test_GetCommit_Detail(t *testing.T) {
 	}
 }
 
+func Test_GetCommit_MoreFiles(t *testing.T) {
+	mockCommit := &github.RepositoryCommit{
+		SHA:     new("abc123def456"),
+		HTMLURL: new("https://github.com/owner/repo/commit/abc123def456"),
+		Commit:  &github.Commit{Message: new("Large commit")},
+		Files: []*github.CommitFile{
+			{Filename: new("file1.go"), Status: new("modified")},
+		},
+	}
+
+	cases := []struct {
+		name         string
+		link         string
+		args         map[string]any
+		wantMore     bool
+		wantNextPage float64
+	}{
+		{
+			name:         "next page of files is reported",
+			link:         `<https://api.github.com/repos/owner/repo/commits/abc123def456?page=2&per_page=30>; rel="next"`,
+			args:         map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456"},
+			wantMore:     true,
+			wantNextPage: 2,
+		},
+		{
+			name: "last page has no more files",
+			args: map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456", "page": 3},
+		},
+		{
+			name: "detail=none does not report files",
+			link: `<https://api.github.com/repos/owner/repo/commits/abc123def456?page=2&per_page=30>; rel="next"`,
+			args: map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456", "detail": "none"},
+		},
+	}
+
+	serverTool := GetCommit(translations.NullTranslationHelper)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposCommitsByOwnerByRepoByRef: func(w http.ResponseWriter, _ *http.Request) {
+					if tc.link != "" {
+						w.Header().Set("Link", tc.link)
+					}
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(mockCommit)
+				},
+			})
+			client := mustNewGHClient(t, mockedClient)
+			deps := BaseDeps{Client: client}
+			handler := serverTool.Handler(deps)
+
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			var returned map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &returned))
+
+			if tc.wantMore {
+				assert.Equal(t, true, returned["has_more_files"])
+				assert.Equal(t, tc.wantNextPage, returned["next_files_page"])
+			} else {
+				assert.NotContains(t, returned, "has_more_files")
+				assert.NotContains(t, returned, "next_files_page")
+			}
+		})
+	}
+}
+
 func Test_ListCommits(t *testing.T) {
 	// Verify tool definition once
 	serverTool := ListCommits(translations.NullTranslationHelper)
