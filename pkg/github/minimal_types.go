@@ -93,6 +93,25 @@ var searchPullRequestsItemFieldEnum = []any{
 	"closed_by", "pull_request", "repository_url",
 }
 
+// searchRepositoriesItemFieldEnum lists the selectable fields for
+// search_repositories result items, matching the JSON field names of
+// MinimalRepository. The description and topics fields are typically the
+// heaviest, so omitting them shrinks large result sets.
+var searchRepositoriesItemFieldEnum = []any{
+	"id", "name", "full_name", "description", "html_url", "language",
+	"stargazers_count", "forks_count", "open_issues_count",
+	"updated_at", "created_at", "topics", "private", "fork", "archived",
+	"default_branch",
+}
+
+// searchCommitsItemFieldEnum lists the selectable fields for search_commits
+// result items, matching the JSON field names of MinimalCommitSearchItem.
+// The commit field (message plus author/committer metadata) is the heaviest,
+// so omitting it is the main lever for shrinking large result sets.
+var searchCommitsItemFieldEnum = []any{
+	"sha", "html_url", "commit", "author", "committer", "repository",
+}
+
 // filterFields marshals v to a JSON object and returns a map containing only the
 // requested fields. Fields that are unknown or absent from the JSON (for example
 // empty values dropped via omitempty) are skipped.

@@ -46,6 +46,10 @@ func SearchRepositories(t translations.TranslationHelperFunc) inventory.ServerTo
 		},
 		Required: []string{"query"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each repository search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields (e.g. 'full_name', 'html_url', 'language').",
+		searchRepositoriesItemFieldEnum,
+	)
 	WithPagination(schema)
 
 	return NewTool[SearchRepositoriesInput, *SearchRepositoriesOutput](
@@ -100,6 +104,8 @@ func SearchRepositories(t translations.TranslationHelperFunc) inventory.ServerTo
 
 			// Return either minimal or full response based on parameter
 			var r []byte
+			var fullPayload any
+			filtered := false
 			output = &SearchRepositoriesOutput{
 				TotalCount:        result.GetTotal(),
 				IncompleteResults: result.GetIncompleteResults(),
@@ -110,7 +116,7 @@ func SearchRepositories(t translations.TranslationHelperFunc) inventory.ServerTo
 				for _, repo := range result.Repositories {
 					minimalRepo := minimalSearchRepository(repo)
 					minimalRepos = append(minimalRepos, minimalRepo)
-					output.Items = append(output.Items, SearchRepository{MinimalRepository: minimalRepo})
+					output.Items = append(output.Items, projectSearchRepository(searchRepositoryFromMinimal(minimalRepo), input.Fields))
 				}
 
 				minimalResult := &MinimalSearchRepositoriesResult{
@@ -118,20 +124,52 @@ func SearchRepositories(t translations.TranslationHelperFunc) inventory.ServerTo
 					IncompleteResults: result.GetIncompleteResults(),
 					Items:             minimalRepos,
 				}
+				fullPayload = minimalResult
 
-				r, err = json.Marshal(minimalResult)
+				var payload any = minimalResult
+				if len(input.Fields) > 0 {
+					filteredItems, err := filterEachField(minimalRepos, input.Fields)
+					if err != nil {
+						return utils.NewToolResultErrorFromErr("failed to filter repository search results", err), nil, nil
+					}
+					payload = map[string]any{
+						"total_count":        minimalResult.TotalCount,
+						"incomplete_results": minimalResult.IncompleteResults,
+						"items":              filteredItems,
+					}
+					filtered = true
+				}
+
+				r, err = json.Marshal(payload)
 				if err != nil {
 					return utils.NewToolResultErrorFromErr("failed to marshal minimal response", err), nil, nil
 				}
 			} else {
-				r, err = json.Marshal(result)
+				fullPayload = result
+				var payload any = result
+				if len(input.Fields) > 0 {
+					filteredItems, err := filterEachField(result.Repositories, input.Fields)
+					if err != nil {
+						return utils.NewToolResultErrorFromErr("failed to filter repository search results", err), nil, nil
+					}
+					payload = map[string]any{
+						"total_count":        result.GetTotal(),
+						"incomplete_results": result.GetIncompleteResults(),
+						"items":              filteredItems,
+					}
+					filtered = true
+				}
+
+				r, err = json.Marshal(payload)
 				if err != nil {
 					return utils.NewToolResultErrorFromErr("failed to marshal full response", err), nil, nil
 				}
 				for _, repo := range result.Repositories {
-					output.Items = append(output.Items, fullSearchRepository(repo))
+					output.Items = append(output.Items, projectSearchRepository(fullSearchRepository(repo), input.Fields))
 				}
 			}
+
+			recordFieldsUsageFor(ctx, deps, "search_repositories", fullPayload, filtered, len(r))
 
 			callResult := utils.NewToolResultText(string(r))
 			attachSearchRepositoriesIFCLabel(ctx, deps, result.Repositories, callResult)
@@ -591,9 +629,13 @@ func SearchCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		Required: []string{"query"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each commit search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'commit' in particular drops the largest per-result data.",
+		searchCommitsItemFieldEnum,
+	)
 	WithPagination(schema)
 
-	return NewTool[SearchCommitsInput, *MinimalSearchCommitsResult](
+	return NewTool[SearchCommitsInput, *SearchCommitsOutput](
 		ToolsetMetadataRepos,
 		mcp.Tool{
 			Name:        "search_commits",
@@ -605,7 +647,7 @@ func SearchCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 			InputSchema: schema,
 		},
 		scopes.PublicRead(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input SearchCommitsInput) (*mcp.CallToolResult, *MinimalSearchCommitsResult, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input SearchCommitsInput) (*mcp.CallToolResult, *SearchCommitsOutput, error) {
 			if input.Query == "" {
 				return utils.NewToolResultError("missing required parameter: query"), nil, nil
 			}
@@ -652,10 +694,27 @@ func SearchCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 				Items:             minimalCommits,
 			}
 
-			r, err := json.Marshal(minimalResult)
+			filtered := false
+			var payload any = minimalResult
+			if len(input.Fields) > 0 {
+				filteredItems, err := filterEachField(minimalCommits, input.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter commit search results", err), nil, nil
+				}
+				payload = map[string]any{
+					"total_count":        minimalResult.TotalCount,
+					"incomplete_results": minimalResult.IncompleteResults,
+					"items":              filteredItems,
+				}
+				filtered = true
+			}
+
+			r, err := json.Marshal(payload)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to marshal response", err), nil, nil
 			}
+
+			recordFieldsUsageFor(ctx, deps, "search_commits", minimalResult, filtered, len(r))
 
 			callResult := utils.NewToolResultText(string(r))
 			// Commit search spans repositories; the IFC label is the conservative
@@ -668,7 +727,7 @@ func SearchCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 				}
 			}
 			callResult = attachJoinedIFCLabel(ctx, deps, callResult, visibilities, ifc.LabelSearchIssues)
-			return callResult, minimalResult, nil
+			return callResult, structuredSearchCommitsOutput(minimalResult, input.Fields), nil
 		},
 		normalizeSearchArguments(false),
 	)
