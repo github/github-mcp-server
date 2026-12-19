@@ -292,7 +292,7 @@ func TestNewMCPServerToolCallLoggingIncludesConfiguredShortCircuits(t *testing.T
 			assert.False(t, handlerCalled, "configured middleware should short-circuit the registered handler")
 
 			var completion map[string]json.RawMessage
-			for _, line := range strings.Split(output.String(), "\n") {
+			for line := range strings.SplitSeq(output.String(), "\n") {
 				if strings.Contains(line, `"msg":"tool call completed"`) {
 					require.NoError(t, json.Unmarshal([]byte(line), &completion))
 					break
