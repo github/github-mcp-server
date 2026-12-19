@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,7 +30,11 @@ const (
 	deletePullRequestArtifactConfirmationID    = "delete_pull_request_artifact_confirmation"
 	deletePullRequestArtifactConfirmationField = "artifact_target"
 	deletePullRequestArtifactConfirmationTTL   = 10 * time.Minute
+	pullRequestArtifactNameMaxLength           = 231
+	pullRequestArtifactNamePattern             = `^[\p{L}\p{N}]\p{M}*([ ._-]*[\p{L}\p{N}]\p{M}*)*$`
 )
+
+var pullRequestArtifactNameRegexp = regexp.MustCompile(pullRequestArtifactNamePattern)
 
 type deletePullRequestArtifactState struct {
 	PullRequestArtifactCoordinates
@@ -54,6 +59,11 @@ func newPullRequestArtifactTool[In, Out any](t translations.TranslationHelperFun
 		if property := schema.Properties[field]; property != nil {
 			property.MinLength = new(1)
 		}
+	}
+	if property := schema.Properties["name"]; property != nil {
+		property.MaxLength = new(pullRequestArtifactNameMaxLength)
+		property.Pattern = pullRequestArtifactNamePattern
+		property.Not = &jsonschema.Schema{Pattern: `^[0-9]+$`}
 	}
 	for _, field := range []string{"body", "commit_oid"} {
 		if property := schema.Properties[field]; property != nil {
@@ -189,8 +199,9 @@ func PullRequestArtifactWrite(t translations.TranslationHelperFunc) inventory.Se
 					}
 					input.Name = string(name)
 				}
-				if strings.TrimSpace(input.Name) == "" || input.Name == "." || input.Name == ".." || strings.ContainsAny(input.Name, "/\\") {
-					return utils.NewToolResultError("name must be nonempty, cannot be . or .., and cannot contain slashes"), nil, nil
+				if utf8.RuneCountInString(input.Name) > pullRequestArtifactNameMaxLength ||
+					!pullRequestArtifactNameRegexp.MatchString(input.Name) || strings.Trim(input.Name, "0123456789") == "" {
+					return utils.NewToolResultError("name must be at most 231 characters, start with a Unicode letter or number, and contain only Unicode letters and numbers with optional combining marks separated by spaces, periods, hyphens, or underscores; it must not end with a separator or consist only of ASCII digits"), nil, nil
 				}
 				if input.Body == nil || *input.Body == "" {
 					return utils.NewToolResultError("a nonempty body is required for publish"), nil, nil

@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -232,28 +233,85 @@ func TestPullRequestArtifactRequests(t *testing.T) {
 	}
 }
 
+func TestPullRequestArtifactNameSchema(t *testing.T) {
+	tool := PullRequestArtifactWrite(translations.NullTranslationHelper)
+	schema, err := tool.Tool.InputSchema.(*jsonschema.Schema).Resolve(nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"A", true},
+		{"Plan v1.2_final-draft 3", true},
+		{"\u00e9\u6570\u5b57\u0661", true},
+		{"e\u0301", true},
+		{"\u0661\u0662", true},
+		{strings.Repeat("\u00e9", 231), true},
+		{strings.Repeat("a", 232), false},
+		{strings.Repeat("\u00e9", 232), false},
+		{"123", false},
+		{" Plan", false},
+		{"Plan ", false},
+		{"-Plan", false},
+		{"Plan.", false},
+		{"\u0301Plan", false},
+		{"Plan \u0301draft", false},
+		{"Plan/report", false},
+		{"Plan: draft", false},
+		{"Plan\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "publish", "name": tc.name, "body": "content"}
+			err := schema.Validate(args)
+			if tc.valid {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Error(t, err)
+			for _, field := range []string{"name", "name_key"} {
+				args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "publish", "body": "content"}
+				args[field] = tc.name
+				if field == "name_key" {
+					args[field] = base64.RawURLEncoding.EncodeToString([]byte(tc.name))
+				}
+				result := callArtifactTool(t, tool, BaseDeps{}, args)
+				assert.True(t, result.IsError, "%s", field)
+				assert.Contains(t, getTextResult(t, result).Text, "name", "%s", field)
+			}
+		})
+	}
+}
+
 func TestPullRequestArtifactPublishNameEscaping(t *testing.T) {
-	name := "report #1?%draft"
-	calls := 0
-	client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repos/") {
-			_, _ = w.Write([]byte(`{"id":42}`))
-			return
-		}
-		assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/report%20%231%3F%25draft", r.URL.EscapedPath())
-		assert.Empty(t, r.URL.RawQuery)
-		var body map[string]any
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.NotContains(t, body, "name")
-		_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":"x"}`, name)
-	})
-	args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "publish", "name": name, "body": "x"}
-	deps := BaseDeps{Client: client}
-	result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
-	require.False(t, result.IsError, mustMarshalJSON(t, result))
-	assert.Equal(t, 2, calls)
-	assert.Contains(t, getTextResult(t, result).Text, `"id":9007199254740993`)
+	name := "report \u00e9.1_draft-2"
+	for _, field := range []string{"name", "name_key"} {
+		t.Run(field, func(t *testing.T) {
+			calls := 0
+			client := pullRequestArtifactTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/repos/") {
+					_, _ = w.Write([]byte(`{"id":42}`))
+					return
+				}
+				assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/report%20%C3%A9.1_draft-2", r.URL.EscapedPath())
+				assert.Empty(t, r.URL.RawQuery)
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				assert.NotContains(t, body, "name")
+				_, _ = fmt.Fprintf(w, `{"id":9007199254740993,"number":3,"name":%q,"body":"x"}`, name)
+			})
+			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "publish", "body": "x"}
+			args[field] = name
+			if field == "name_key" {
+				args[field] = base64.RawURLEncoding.EncodeToString([]byte(name))
+			}
+			deps := BaseDeps{Client: client}
+			result := invokePullRequestArtifactWithApproval(context.Background(), t, deps, args)
+			require.False(t, result.IsError, mustMarshalJSON(t, result))
+			assert.Equal(t, 2, calls)
+			assert.Contains(t, getTextResult(t, result).Text, `"id":9007199254740993`)
+		})
+	}
 }
 
 func TestPullRequestArtifactRejectsInvalidRepositoryIdentifiers(t *testing.T) {
@@ -290,6 +348,11 @@ func TestPullRequestArtifactInvalidInputs(t *testing.T) {
 		{"traversal name", "publish", map[string]any{"name": "..", "body": "x"}},
 		{"slash name", "publish", map[string]any{"name": "../x", "body": "x"}},
 		{"backslash name", "publish", map[string]any{"name": `a\b`, "body": "x"}},
+		{"numeric name", "publish", map[string]any{"name": "123", "body": "x"}},
+		{"long name", "publish", map[string]any{"name": strings.Repeat("\u00e9", 232), "body": "x"}},
+		{"invalid name punctuation", "publish", map[string]any{"name": "report: draft", "body": "x"}},
+		{"numeric key", "publish", map[string]any{"name": "", "name_key": base64.RawURLEncoding.EncodeToString([]byte("123")), "body": "x"}},
+		{"long key", "publish", map[string]any{"name": "", "name_key": base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("\u00e9", 232))), "body": "x"}},
 		{"delete body", "delete", map[string]any{"body": ""}},
 		{"delete commit", "delete", map[string]any{"commit_oid": "abc"}},
 		{"both name and key", "publish", map[string]any{"name_key": "cmVwb3J0", "body": ""}},
