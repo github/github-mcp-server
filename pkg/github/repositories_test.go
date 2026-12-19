@@ -4942,7 +4942,7 @@ func Test_GetLatestRelease(t *testing.T) {
 			expectedResult: mockRelease,
 		},
 		{
-			name: "latest release fetch fails",
+			name: "latest release fetch fails (no releases)",
 			mockedClient: NewMockedHTTPClient(
 				WithRequestMatchHandler(
 					GetReposReleasesLatestByOwnerByRepo,
@@ -4956,8 +4956,8 @@ func Test_GetLatestRelease(t *testing.T) {
 				"owner": "owner",
 				"repo":  "repo",
 			},
-			expectError:    true,
-			expectedErrMsg: "failed to get latest release",
+			expectError:    false,
+			expectedErrMsg: "No releases found",
 		},
 	}
 
@@ -4979,6 +4979,10 @@ func Test_GetLatestRelease(t *testing.T) {
 
 			require.NoError(t, err)
 			textContent := getTextResult(t, result)
+			if tc.expectedErrMsg != "" {
+				assert.Contains(t, textContent.Text, tc.expectedErrMsg)
+				return
+			}
 			var returnedRelease github.RepositoryRelease
 			err = json.Unmarshal([]byte(textContent.Text), &returnedRelease)
 			require.NoError(t, err)

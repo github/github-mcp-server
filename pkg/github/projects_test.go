@@ -81,6 +81,32 @@ func Test_ProjectsList_ListProjects(t *testing.T) {
 			expectedLength: 1,
 		},
 		{
+			name: "not found organization treated as empty",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetOrgsProjectsV2: mockResponse(t, http.StatusNotFound, map[string]any{"message": "Not Found"}),
+			}),
+			requestArgs: map[string]any{
+				"method":     "list_projects",
+				"owner":      "octo-org",
+				"owner_type": "org",
+			},
+			expectError:    false,
+			expectedLength: 0,
+		},
+		{
+			name: "not found user treated as empty",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetUsersProjectsV2ByUsername: mockResponse(t, http.StatusNotFound, map[string]any{"message": "Not Found"}),
+			}),
+			requestArgs: map[string]any{
+				"method":     "list_projects",
+				"owner":      "octocat",
+				"owner_type": "user",
+			},
+			expectError:    false,
+			expectedLength: 0,
+		},
+		{
 			name:         "missing required parameter method",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
 			requestArgs: map[string]any{
