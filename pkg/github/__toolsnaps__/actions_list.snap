@@ -104,13 +104,22 @@
             "type": "string"
           },
           "status": {
-            "description": "Filter workflow runs to only runs with a specific status",
+            "description": "Filter workflow runs to only runs with a specific status or conclusion",
             "enum": [
               "queued",
               "in_progress",
               "completed",
               "requested",
-              "waiting"
+              "waiting",
+              "pending",
+              "success",
+              "failure",
+              "neutral",
+              "cancelled",
+              "skipped",
+              "timed_out",
+              "action_required",
+              "stale"
             ],
             "type": "string"
           }
