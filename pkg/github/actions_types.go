@@ -1,8 +1,11 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,7 +27,7 @@ var actionsEnumSchemas = sync.OnceValue(func() map[reflect.Type]*jsonschema.Sche
 	return map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[ActionsListMethod](): {Type: "string", Enum: []any{
 			actionsMethodListWorkflows, actionsMethodListWorkflowRuns,
-			actionsMethodListWorkflowJobs, actionsMethodListWorkflowArtifacts,
+			actionsMethodListWorkflowJobs, actionsMethodListWorkflowArtifacts, actionsMethodListPendingDeployments,
 		}},
 		reflect.TypeFor[ActionsGetMethod](): {Type: "string", Enum: []any{
 			actionsMethodGetWorkflow, actionsMethodGetWorkflowRun, actionsMethodGetWorkflowJob,
@@ -32,7 +35,7 @@ var actionsEnumSchemas = sync.OnceValue(func() map[reflect.Type]*jsonschema.Sche
 		}},
 		reflect.TypeFor[ActionsRunTriggerMethod](): {Type: "string", Enum: []any{
 			actionsMethodRunWorkflow, actionsMethodRerunWorkflowRun, actionsMethodRerunFailedJobs,
-			actionsMethodCancelWorkflowRun, actionsMethodDeleteWorkflowRunLogs,
+			actionsMethodCancelWorkflowRun, actionsMethodDeleteWorkflowRunLogs, actionsMethodReviewPendingDeployments,
 		}},
 		reflect.TypeFor[ActionsWorkflowState](): {Type: "string", Enum: []any{
 			"active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually",
@@ -165,6 +168,10 @@ type ActionsRunTriggerInput struct {
 	Ref        string         `json:"ref,omitempty"`
 	RunID      int            `json:"run_id,omitempty"`
 	Inputs     map[string]any `json:"inputs,omitempty"`
+
+	EnvironmentIDs []int64 `json:"environment_ids,omitempty"`
+	State          string  `json:"state,omitempty"`
+	Comment        *string `json:"comment,omitempty"`
 }
 
 type ActionsGetJobLogsInput struct {
@@ -180,11 +187,12 @@ type ActionsGetJobLogsInput struct {
 // Method is omitted only on SDK-validated error zero values, which the shared
 // output middleware removes. Every successful handler sets its discriminant.
 type ActionsListOutput struct {
-	Method    ActionsListMethod          `json:"method,omitempty"`
-	Workflows *ActionsWorkflowsOutput    `json:"workflows,omitempty"`
-	Runs      *MinimalWorkflowRunsResult `json:"workflow_runs,omitempty"`
-	Jobs      *MinimalWorkflowJobsResult `json:"workflow_jobs,omitempty"`
-	Artifacts *ActionsArtifactsOutput    `json:"artifacts,omitempty"`
+	Method             ActionsListMethod          `json:"method,omitempty"`
+	Workflows          *ActionsWorkflowsOutput    `json:"workflows,omitempty"`
+	Runs               *MinimalWorkflowRunsResult `json:"workflow_runs,omitempty"`
+	Jobs               *MinimalWorkflowJobsResult `json:"workflow_jobs,omitempty"`
+	Artifacts          *ActionsArtifactsOutput    `json:"artifacts,omitempty"`
+	PendingDeployments json.RawMessage            `json:"pending_deployments,omitempty"`
 }
 
 type ActionsWorkflow struct {
@@ -231,9 +239,23 @@ type ActionsJobsOutput struct {
 
 var actionsListOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema := actionsOutputSchema[ActionsListOutput]()
+	schema.Properties["pending_deployments"] = &jsonschema.Schema{
+		Type: "array", Items: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+			"environment": {Type: "object", Properties: map[string]*jsonschema.Schema{
+				"id": {Type: "integer"}, "name": {Type: "string"}, "html_url": {Type: "string"},
+			}},
+			"wait_timer":               {Type: "integer"},
+			"wait_timer_started_at":    {Types: []string{"string", "null"}, Format: "date-time"},
+			"current_user_can_approve": {Type: "boolean"},
+			"reviewers": {Type: "array", Items: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+				"type": {Type: "string"}, "reviewer": {Type: "object"},
+			}}},
+		}},
+	}
 	constrainMethodOutput(schema, map[string]string{
 		actionsMethodListWorkflows: "workflows", actionsMethodListWorkflowRuns: "workflow_runs",
 		actionsMethodListWorkflowJobs: "workflow_jobs", actionsMethodListWorkflowArtifacts: "artifacts",
+		actionsMethodListPendingDeployments: "pending_deployments",
 	}, "workflows", "artifacts")
 	return schema
 })
@@ -378,10 +400,11 @@ type ActionsRunTriggerOutput struct {
 	RerunFailed *ActionsRunOperationOutput `json:"rerun_failed,omitempty"`
 	Cancel      *ActionsRunOperationOutput `json:"cancel,omitempty"`
 	DeleteLogs  *ActionsRunOperationOutput `json:"delete_logs,omitempty"`
+	Deployments json.RawMessage            `json:"deployments,omitempty"`
 }
 
 // Workflow dispatch inputs are arbitrary user JSON, echoed verbatim by the
-// legacy response. This is the only open-ended output field.
+// legacy response.
 type ActionsDispatchOutput struct {
 	Inputs       json.RawMessage     `json:"inputs"`
 	Message      string              `json:"message"`
@@ -401,6 +424,11 @@ type ActionsRunOperationOutput struct {
 
 var actionsRunTriggerOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schema := actionsOutputSchema[ActionsRunTriggerOutput]()
+	schema.Properties["deployments"] = &jsonschema.Schema{
+		Type: "array", Items: &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+			"id": {Type: "integer"}, "environment": {Type: "string"}, "ref": {Type: "string"}, "sha": {Type: "string"},
+		}},
+	}
 	dispatch := schema.Properties["dispatch"]
 	dispatch.Properties["inputs"] = &jsonschema.Schema{
 		Types:                []string{"object", "null"},
@@ -413,7 +441,8 @@ var actionsRunTriggerOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	constrainMethodOutput(schema, map[string]string{
 		actionsMethodRunWorkflow: "dispatch", actionsMethodRerunWorkflowRun: "rerun",
 		actionsMethodRerunFailedJobs: "rerun_failed", actionsMethodCancelWorkflowRun: "cancel",
-		actionsMethodDeleteWorkflowRunLogs: "delete_logs",
+		actionsMethodDeleteWorkflowRunLogs:    "delete_logs",
+		actionsMethodReviewPendingDeployments: "deployments",
 	})
 	return schema
 })
@@ -558,6 +587,42 @@ func describeActionsOutput(schema *jsonschema.Schema) {
 	}
 }
 
+// Normalize integer-valued decimals and exponents without rounding a write
+// target through float64. Only run_id also accepts numeric strings.
+func normalizeDeploymentReviewIDs(args map[string]any) error {
+	if run, ok := args["run_id"].(string); ok {
+		args["run_id"] = json.Number(run)
+	}
+	id, err := deploymentID(args["run_id"])
+	if err != nil {
+		return fmt.Errorf("invalid run_id: %w", err)
+	}
+	args["run_id"] = id
+	ids, _ := args["environment_ids"].([]any)
+	for i, value := range ids {
+		id, err := deploymentID(value)
+		if err != nil {
+			return fmt.Errorf("invalid environment_ids[%d]: %w", i, err)
+		}
+		ids[i] = id
+	}
+	return nil
+}
+
+func deploymentID(value any) (int64, error) {
+	n, _ := value.(json.Number)
+	if id, err := n.Int64(); err == nil && id > 0 {
+		return id, nil
+	}
+	// Restrict the rational parser to JSON numbers (no fractions like "2/1").
+	if json.Valid([]byte(n)) {
+		if r, ok := new(big.Rat).SetString(n.String()); ok && r.IsInt() && r.Sign() > 0 && r.Num().IsInt64() {
+			return r.Num().Int64(), nil
+		}
+	}
+	return 0, fmt.Errorf("expected a positive 64-bit integer")
+}
+
 // Normalize only fields inspected by each legacy method. Ignored optional
 // trigger values and non-string filter values retain their legacy defaults.
 func normalizeActionsArguments(kind string) inventory.InputNormalizer {
@@ -568,6 +633,14 @@ func normalizeActionsArguments(kind string) inventory.InputNormalizer {
 		}
 		if args == nil {
 			return nil, &inventory.ToolInputError{Message: "invalid arguments: arguments must be a JSON object"}
+		}
+		if kind == "trigger" && args["method"] == actionsMethodReviewPendingDeployments {
+			// Retain the original decimal digits for review targets.
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&args); err != nil {
+				return nil, &inventory.ToolInputError{Message: err.Error()}
+			}
 		}
 		if err := normalizeActionsFields(args, kind); err != nil {
 			return nil, &inventory.ToolInputError{Message: err.Error()}
@@ -624,6 +697,12 @@ func normalizeActionsFields(args map[string]any, kind string) error {
 			}
 		}
 	case "trigger":
+		if args["method"] == actionsMethodReviewPendingDeployments {
+			return normalizeDeploymentReviewIDs(args)
+		}
+		delete(args, "environment_ids")
+		delete(args, "state")
+		delete(args, "comment")
 		for _, field := range []string{"workflow_id", "ref"} {
 			if _, ok := args[field].(string); !ok {
 				delete(args, field)

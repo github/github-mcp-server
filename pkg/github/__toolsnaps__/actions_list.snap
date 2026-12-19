@@ -4,7 +4,7 @@
     "readOnlyHint": true,
     "title": "List GitHub Actions workflows in a repository"
   },
-  "description": "Tools for listing GitHub Actions resources.\nUse this tool to list workflows in a repository, or list workflow runs, jobs, and artifacts for a specific workflow or workflow run.\n",
+  "description": "Tools for listing GitHub Actions resources.\nUse this tool to list workflows in a repository, or list workflow runs, jobs, artifacts, and pending deployment reviews for a specific workflow or workflow run.\n",
   "inputSchema": {
     "properties": {
       "method": {
@@ -13,7 +13,8 @@
           "list_workflows",
           "list_workflow_runs",
           "list_workflow_jobs",
-          "list_workflow_run_artifacts"
+          "list_workflow_run_artifacts",
+          "list_pending_deployments"
         ],
         "type": "string"
       },
@@ -37,7 +38,7 @@
         "type": "string"
       },
       "resource_id": {
-        "description": "The unique identifier of the resource. This will vary based on the \"method\" provided, so ensure you provide the correct ID:\n- Do not provide any resource ID for 'list_workflows' method.\n- Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'list_workflow_runs' method, or omit to list all workflow runs in the repository.\n- Provide a workflow run ID for 'list_workflow_jobs' and 'list_workflow_run_artifacts' methods.\n",
+        "description": "The unique identifier of the resource. This will vary based on the \"method\" provided, so ensure you provide the correct ID:\n- Do not provide any resource ID for 'list_workflows' method.\n- Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'list_workflow_runs' method, or omit to list all workflow runs in the repository.\n- Provide a workflow run ID for 'list_workflow_jobs', 'list_workflow_run_artifacts', and 'list_pending_deployments' methods.\n",
         "type": "string"
       },
       "workflow_jobs_filter": {
@@ -141,6 +142,11 @@
               "list_workflows"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "workflow_jobs": {
             "not": {
               "description": "Any value."
@@ -164,6 +170,11 @@
             "enum": [
               "list_workflow_runs"
             ]
+          },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
           },
           "workflow_jobs": {
             "not": {
@@ -192,6 +203,11 @@
               "list_workflow_jobs"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "workflow_runs": {
             "not": {
               "description": "Any value."
@@ -214,6 +230,11 @@
               "list_workflow_run_artifacts"
             ]
           },
+          "pending_deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "workflow_jobs": {
             "not": {
               "description": "Any value."
@@ -230,6 +251,38 @@
             }
           }
         }
+      },
+      {
+        "properties": {
+          "artifacts": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "method": {
+            "enum": [
+              "list_pending_deployments"
+            ]
+          },
+          "workflow_jobs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "workflow_runs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "workflows": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "pending_deployments"
+        ]
       }
     ],
     "properties": {
@@ -342,9 +395,59 @@
           "list_workflows",
           "list_workflow_runs",
           "list_workflow_jobs",
-          "list_workflow_run_artifacts"
+          "list_workflow_run_artifacts",
+          "list_pending_deployments"
         ],
         "type": "string"
+      },
+      "pending_deployments": {
+        "items": {
+          "properties": {
+            "current_user_can_approve": {
+              "type": "boolean"
+            },
+            "environment": {
+              "properties": {
+                "html_url": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "reviewers": {
+              "items": {
+                "properties": {
+                  "reviewer": {
+                    "type": "object"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "wait_timer": {
+              "type": "integer"
+            },
+            "wait_timer_started_at": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
       },
       "workflow_jobs": {
         "additionalProperties": false,
