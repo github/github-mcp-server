@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Add reply to pull request comment"
   },
-  "description": "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required.",
+  "description": "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required. While the user has a pending review on the pull request, reply instead with add_comment_to_pending_review (or add_pull_request_review_comment) and the thread's node ID, so the reply is submitted with the review.",
   "inputSchema": {
     "properties": {
       "body": {

@@ -18,7 +18,7 @@ Check 'list_issue_types' first for organizations to use proper issue types. Use 
 func generatePullRequestsToolsetInstructions(inv *inventory.Inventory) string {
 	instructions := `## Pull Requests
 
-PR review workflow: Always use 'pull_request_review_write' with method 'create' to create a pending review, then 'add_comment_to_pending_review' to add comments, and finally 'pull_request_review_write' with method 'submit_pending' to submit the review for complex reviews with line-specific comments.`
+PR review workflow: Always use 'pull_request_review_write' with method 'create' to create a pending review, then 'add_comment_to_pending_review' to add comments, and finally 'pull_request_review_write' with method 'submit_pending' to submit the review for complex reviews with line-specific comments. While a review is pending, reply to an existing review thread by passing its node ID (the thread's 'id' from 'pull_request_read' method 'get_review_comments', PRRT_...) as 'threadId' to 'add_comment_to_pending_review', so the reply is submitted with the review.`
 
 	if inv.HasToolset("repos") {
 		instructions += `
