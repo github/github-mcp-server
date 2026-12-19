@@ -144,7 +144,7 @@ type ETagTransport struct {
 
 	mu       sync.Mutex
 	ll       *list.List
-	items    map[string]*list.Element
+	items    map[uint64]*list.Element
 	curBytes int
 	nextGen  uint64
 }
@@ -162,10 +162,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	key := cacheKey(req)
-	cached, ok := t.get(key)
-	if ok && !cached.matchesVary(req) {
-		ok = false
-	}
+	cached, ok := t.get(key, req)
 
 	cloned := req.Clone(req.Context())
 	if ok {
@@ -183,15 +180,15 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 		}
+		hasVary := len(resp.Header.Values(headers.VaryHeader)) > 0
+		var vary http.Header
+		if hasVary {
+			vary = captureVary(req, resp.Header)
+		}
 		if !storable(resp) {
 			t.removeIfGen(key, cached.gen)
 		} else {
-			hasVary := len(resp.Header.Values(headers.VaryHeader)) > 0
-			var vary http.Header
-			if hasVary {
-				vary = captureVary(req, resp.Header)
-			}
-			t.refreshOn304(key, cached.gen, resp.Header, vary, hasVary)
+			t.refreshOn304(key, cached.gen, resp.Header, vary, hasVary, req)
 		}
 		return cached.response(resp), nil
 	}
@@ -202,7 +199,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// Drop any prior entry and skip caching when the response is missing an
 		// ETag or is marked non-storable by HTTP cache directives.
 		if etag == "" || !storable(resp) {
-			t.remove(key)
+			t.removeMatching(key, req)
 			return resp, nil
 		}
 
@@ -215,7 +212,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		if len(body) > maxEntry {
-			t.remove(key)
+			t.removeMatching(key, req)
 			resp.Body = struct {
 				io.Reader
 				io.Closer
@@ -227,7 +224,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		resp.ContentLength = int64(len(body))
 
-		t.add(key, etagEntry{
+		t.add(key, req, etagEntry{
 			etag:   etag,
 			status: resp.StatusCode,
 			header: resp.Header.Clone(),
@@ -255,17 +252,18 @@ func hasNoStore(h http.Header) bool {
 // storable reports whether a response may be retained. Responses that request
 // no-store or that vary on every request (Vary: *) must not be cached.
 func storable(resp *http.Response) bool {
-	if hasNoStore(resp.Header) {
-		return false
-	}
-	for _, vary := range resp.Header.Values(headers.VaryHeader) {
+	return !hasNoStore(resp.Header) && !hasVaryStar(resp.Header)
+}
+
+func hasVaryStar(header http.Header) bool {
+	for _, vary := range header.Values(headers.VaryHeader) {
 		for field := range strings.SplitSeq(vary, ",") {
 			if strings.TrimSpace(field) == "*" {
-				return false
+				return true
 			}
 		}
 	}
-	return true
+	return false
 }
 
 // captureVary records the request header values nominated by respHeader's Vary
@@ -319,18 +317,21 @@ func cacheKey(req *http.Request) string {
 	return req.Method + " " + req.URL.String() + " " + hex.EncodeToString(sum[:8])
 }
 
-func (t *ETagTransport) get(key string) (etagEntry, bool) {
+func (t *ETagTransport) get(key string, req *http.Request) (etagEntry, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.items == nil {
 		return etagEntry{}, false
 	}
-	el, ok := t.items[key]
-	if !ok {
-		return etagEntry{}, false
+	for el := t.ll.Front(); el != nil; el = el.Next() {
+		item := el.Value.(*lruItem)
+		if item.key != key || !item.entry.matchesVary(req) {
+			continue
+		}
+		t.ll.MoveToFront(el)
+		return item.entry, true
 	}
-	t.ll.MoveToFront(el)
-	return el.Value.(*lruItem).entry, true
+	return etagEntry{}, false
 }
 
 func (t *ETagTransport) maxEntryBytes() int {
@@ -349,76 +350,105 @@ func (t *ETagTransport) maxTotalBytes() int {
 
 // refreshOn304 updates the stored headers and (when supplied) Vary metadata for
 // the entry identified by gen, avoiding overwriting a concurrent replacement.
-func (t *ETagTransport) refreshOn304(key string, gen uint64, liveHeader, vary http.Header, hasVary bool) {
+func (t *ETagTransport) refreshOn304(key string, gen uint64, liveHeader, vary http.Header, hasVary bool, req *http.Request) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.items == nil {
 		return
 	}
-	el, ok := t.items[key]
+	el, ok := t.items[gen]
 	if !ok {
 		return
 	}
 	item := el.Value.(*lruItem)
-	if item.entry.gen != gen {
+	if item.key != key {
 		return
 	}
 	item.entry.header = mergeRevalidatedHeaders(item.entry.header, liveHeader)
 	if hasVary {
+		t.removeMatchingLocked(key, req, gen)
 		item.entry.vary = vary
 	}
 }
 
 // removeIfGen drops the cached entry only if its generation matches gen.
 func (t *ETagTransport) removeIfGen(key string, gen uint64) {
-	t.removeWhere(key, func(entry etagEntry) bool {
-		return entry.gen == gen
-	})
-}
-
-// remove drops a cached entry if present, keeping the byte accounting in sync.
-func (t *ETagTransport) remove(key string) {
-	t.removeWhere(key, nil)
-}
-
-func (t *ETagTransport) removeWhere(key string, match func(etagEntry) bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.removeIfGenLocked(key, gen)
+}
+
+func (t *ETagTransport) removeIfGenLocked(key string, gen uint64) {
+	el, ok := t.items[gen]
+	if !ok || el.Value.(*lruItem).key != key {
+		return
+	}
+	t.removeElementLocked(el)
+}
+
+func (t *ETagTransport) removeMatching(key string, req *http.Request) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.removeMatchingLocked(key, req, 0)
+}
+
+func (t *ETagTransport) removeForResponseLocked(key string, req *http.Request, vary http.Header) {
+	for el := t.ll.Front(); el != nil; {
+		next := el.Next()
+		item := el.Value.(*lruItem)
+		if item.key == key && (!sameVaryNames(item.entry.vary, vary) || item.entry.matchesVary(req)) {
+			t.removeElementLocked(el)
+		}
+		el = next
+	}
+}
+
+func sameVaryNames(a, b http.Header) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name := range a {
+		if _, ok := b[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *ETagTransport) removeMatchingLocked(key string, req *http.Request, keepGen uint64) {
 	if t.items == nil {
 		return
 	}
-	el, ok := t.items[key]
-	if !ok {
-		return
+	for el := t.ll.Front(); el != nil; {
+		next := el.Next()
+		item := el.Value.(*lruItem)
+		if item.key == key && item.entry.gen != keepGen && item.entry.matchesVary(req) {
+			t.removeElementLocked(el)
+		}
+		el = next
 	}
+}
+
+func (t *ETagTransport) removeElementLocked(el *list.Element) {
 	item := el.Value.(*lruItem)
-	if match != nil && !match(item.entry) {
-		return
-	}
 	t.curBytes -= len(item.entry.body)
 	t.ll.Remove(el)
-	delete(t.items, key)
+	delete(t.items, item.entry.gen)
 }
 
-func (t *ETagTransport) add(key string, entry etagEntry) {
+func (t *ETagTransport) add(key string, req *http.Request, entry etagEntry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.items == nil {
-		t.items = make(map[string]*list.Element)
+		t.items = make(map[uint64]*list.Element)
 		t.ll = list.New()
 	}
+	t.removeForResponseLocked(key, req, entry.vary)
 	t.nextGen++
 	entry.gen = t.nextGen
-	if el, ok := t.items[key]; ok {
-		item := el.Value.(*lruItem)
-		t.curBytes += len(entry.body) - len(item.entry.body)
-		item.entry = entry
-		t.ll.MoveToFront(el)
-	} else {
-		el := t.ll.PushFront(&lruItem{key: key, entry: entry})
-		t.items[key] = el
-		t.curBytes += len(entry.body)
-	}
+	el := t.ll.PushFront(&lruItem{key: key, entry: entry})
+	t.items[entry.gen] = el
+	t.curBytes += len(entry.body)
 
 	limit := t.MaxEntries
 	if limit <= 0 {
@@ -433,8 +463,6 @@ func (t *ETagTransport) add(key string, entry etagEntry) {
 			break
 		}
 		item := oldest.Value.(*lruItem)
-		t.curBytes -= len(item.entry.body)
-		t.ll.Remove(oldest)
-		delete(t.items, item.key)
+		t.removeElementLocked(t.items[item.entry.gen])
 	}
 }

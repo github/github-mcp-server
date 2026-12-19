@@ -337,6 +337,41 @@ func TestETagTransport_EvictsByTotalByteBudget(t *testing.T) {
 	assert.Empty(t, ifNoneMatch["/a"], "A must be re-fetched in full after eviction")
 }
 
+func TestETagTransport_BoundsVaryVariantsByEntryCount(t *testing.T) {
+	t.Parallel()
+
+	var ifNoneMatches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ifNoneMatches = append(ifNoneMatches, r.Header.Get(headers.IfNoneMatchHeader))
+		w.Header().Set(headers.ETagHeader, `"`+r.Header.Get(headers.AcceptHeader)+`"`)
+		w.Header().Set(headers.VaryHeader, headers.AcceptHeader)
+		if r.Header.Get(headers.IfNoneMatchHeader) != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, r.Header.Get(headers.AcceptHeader))
+	}))
+	defer server.Close()
+
+	rt := &ETagTransport{Transport: newIsolatedTransport(t), MaxEntries: 1}
+	do := func(accept string) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req.Header.Set(headers.AcceptHeader, accept)
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		require.NoError(t, resp.Body.Close())
+	}
+
+	do("text/plain")
+	do("application/json")
+	do("text/plain")
+
+	assert.Equal(t, []string{"", "", ""}, ifNoneMatches, "the least-recently-used variant must be evicted at the entry limit")
+}
+
 // TestETagTransport_DoesNotCacheNoStoreResponse verifies a response marked
 // Cache-Control: no-store is never retained.
 func TestETagTransport_DoesNotCacheNoStoreResponse(t *testing.T) {
@@ -536,8 +571,9 @@ func TestETagTransport_VaryHeaderMismatch(t *testing.T) {
 
 		assert.Equal(t, jsonBody, do("application/vnd.github+json"))
 		assert.Equal(t, rawBody, do("application/vnd.github.raw+json"))
+		assert.Equal(t, jsonBody, do("application/vnd.github+json"))
 		assert.Equal(t, rawBody, do("application/vnd.github.raw+json"))
-		assert.Equal(t, []string{"", "", `"v2"`}, ifNoneMatches)
+		assert.Equal(t, []string{"", "", `"v1"`, `"v2"`}, ifNoneMatches)
 	})
 }
 
@@ -590,8 +626,8 @@ func TestETagTransport_VaryMultipleAndAbsentHeaders(t *testing.T) {
 	assert.Equal(t, "default-version", do(""))
 	assert.Equal(t, "default-version", do(""), "matching absent Vary header must revalidate")
 	assert.Equal(t, "pinned-version", do("2022-11-28"), "adding a previously absent Vary header must miss")
-	assert.Equal(t, "default-version", do(""), "omitting a previously present Vary header must miss")
-	assert.Equal(t, []string{"", `"no-ver"`, "", ""}, ifNoneMatches)
+	assert.Equal(t, "default-version", do(""), "the retained default variant must revalidate after switching back")
+	assert.Equal(t, []string{"", `"no-ver"`, "", `"no-ver"`}, ifNoneMatches)
 }
 
 // TestETagTransport_304RefreshesOrEvictsVary verifies that a 304 response
@@ -734,9 +770,8 @@ func TestETagTransport_304RefreshesOrEvictsVary(t *testing.T) {
 	}
 }
 
-// TestETagTransport_304DoesNotOverwriteConcurrentReplacement verifies that an
-// in-flight 304 revalidation for a replaced entry (sharing a weak ETag) cannot
-// overwrite the replacement entry's Vary metadata or headers.
+// TestETagTransport_304DoesNotOverwriteConcurrentVariant verifies that an
+// in-flight 304 revalidation cannot overwrite a different Vary variant.
 func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 	t.Parallel()
 
@@ -828,7 +863,7 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 	// Prime cache with A.
 	assert.Equal(t, "json-A", do("application/json"))
 
-	// Start A2 revalidation and pause it while B replaces the entry.
+	// Start A2 revalidation and pause it while B adds another variant.
 	type result struct {
 		status int
 		body   string
@@ -841,17 +876,17 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 	}()
 	<-a2Started
 
-	// B misses Vary and replaces A with the same weak ETag.
+	// B misses Vary and adds another variant with the same weak ETag.
 	assert.Equal(t, "text-B", do("text/plain"))
 
-	// Release A2's 304; it must not overwrite B's Vary metadata.
+	// Release A2's 304; it must not overwrite or evict B's Vary metadata.
 	close(a2Release)
 	a2Res := <-a2Done
 	require.NoError(t, a2Res.err)
 	assert.Equal(t, http.StatusOK, a2Res.status)
 	assert.Equal(t, "json-A", a2Res.body)
 
-	// B still revalidates against B, while A misses and does not receive B's body.
+	// Both variants remain isolated and revalidate against their own ETag.
 	assert.Equal(t, "text-B", do("text/plain"))
 	assert.Equal(t, "json-A-fresh", do("application/json"))
 
@@ -860,7 +895,7 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 		"application/json:" + sharedETag,
 		"text/plain:",
 		"text/plain:" + sharedETag,
-		"application/json:",
+		"application/json:" + sharedETag,
 	}, ifNoneMatches)
 }
 
