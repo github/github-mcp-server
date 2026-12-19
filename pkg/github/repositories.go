@@ -1083,7 +1083,14 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 			// The path does not point to a file or directory.
 			// Instead let's try to find it in the Git Tree by matching the end of the path.
 			if err != nil || (fileContent == nil && dirContent == nil) {
-				res, _, err := matchFiles(ctx, client, owner, repo, ref, path, rawOpts, 0)
+				// Carry a contents call that failed for a reason other than a missing
+				// path into the tree result, so a rate limit or server error is not
+				// reported as a resolved path.
+				unexpectedStatus := 0
+				if respContents != nil && respContents.StatusCode != http.StatusOK && respContents.StatusCode != http.StatusNotFound {
+					unexpectedStatus = respContents.StatusCode
+				}
+				res, _, err := matchFiles(ctx, client, owner, repo, ref, path, rawOpts, unexpectedStatus)
 				if err != nil {
 					return nil, nil, err
 				}
