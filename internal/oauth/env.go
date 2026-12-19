@@ -16,6 +16,13 @@ import (
 // from a browser on another machine (e.g. a remote SSH session).
 var errNoDisplay = errors.New("no display server detected")
 
+// Container marker paths are variables so tests can point them at fixtures.
+var (
+	dockerEnvPath = "/.dockerenv"
+	podmanEnvPath = "/run/.containerenv"
+	cgroupPath    = "/proc/1/cgroup"
+)
+
 // openBrowser tries to open url in the user's default browser. It returns an
 // error when no browser can plausibly be launched so the caller can fall back
 // to elicitation. On Linux it treats a headless session (no display server) as
@@ -48,23 +55,39 @@ func openBrowser(url string) error {
 	return nil
 }
 
-// isRunningInDocker reports whether the process is running inside a Docker (or
-// containerd) container. Detection relies on Linux-specific paths and is always
-// false elsewhere. It is used only to skip a PKCE flow that cannot work: a
-// random callback port inside a container cannot be reached from the host
-// browser, so we go straight to device flow in that case.
+// isRunningInDocker reports whether the process is running inside a Docker,
+// containerd, or Podman container. Detection relies on Linux-specific paths and
+// is always false elsewhere. It is used only to skip a PKCE flow that cannot
+// work: a random callback port inside a container cannot be reached from the
+// host browser, so we go straight to device flow in that case.
 func isRunningInDocker() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	if _, err := os.Stat("/.dockerenv"); err == nil {
+	if isPodmanContainer() {
 		return true
 	}
-	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+	if _, err := os.Stat(dockerEnvPath); err == nil {
+		return true
+	}
+	if data, err := os.ReadFile(cgroupPath); err == nil {
 		s := string(data)
 		if strings.Contains(s, "docker") || strings.Contains(s, "containerd") {
 			return true
 		}
+	}
+	return false
+}
+
+// isPodmanContainer reports whether the process is running inside a Podman
+// container. Podman does not create /.dockerenv; it sets container=podman and
+// creates /run/.containerenv instead.
+func isPodmanContainer() bool {
+	if os.Getenv("container") == "podman" {
+		return true
+	}
+	if _, err := os.Stat(podmanEnvPath); err == nil {
+		return true
 	}
 	return false
 }
