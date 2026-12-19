@@ -351,6 +351,48 @@ func TestLabelProjectContent(t *testing.T) {
 	})
 }
 
+func TestLabelPackage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("public package is untrusted and public", func(t *testing.T) {
+		t.Parallel()
+		label := LabelPackage(false)
+		assert.Equal(t, IntegrityUntrusted, label.Integrity)
+		assert.Equal(t, ConfidentialityPublic, label.Confidentiality)
+	})
+
+	t.Run("private package is untrusted and private", func(t *testing.T) {
+		t.Parallel()
+		label := LabelPackage(true)
+		assert.Equal(t, IntegrityUntrusted, label.Integrity)
+		assert.Equal(t, ConfidentialityPrivate, label.Confidentiality)
+	})
+}
+
+func TestLabelPackageList(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		visibilities     []bool // true == private
+		wantConfidential Confidentiality
+	}{
+		{name: "empty result is treated as public", wantConfidential: ConfidentialityPublic},
+		{name: "all public packages stay public", visibilities: []bool{false, false}, wantConfidential: ConfidentialityPublic},
+		{name: "mixed public and private packages become private", visibilities: []bool{false, true}, wantConfidential: ConfidentialityPrivate},
+		{name: "all private packages stay private", visibilities: []bool{true, true}, wantConfidential: ConfidentialityPrivate},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			label := LabelPackageList(tc.visibilities)
+			assert.Equal(t, IntegrityUntrusted, label.Integrity)
+			assert.Equal(t, tc.wantConfidential, label.Confidentiality)
+		})
+	}
+}
+
 func TestLabelTeam(t *testing.T) {
 	t.Parallel()
 	label := LabelTeam()
