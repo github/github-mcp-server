@@ -33,6 +33,10 @@ changed between these two releases".
   expensive on anything large. Ask for it once you have chosen the commit, never while
   still searching for it.
 
+Changed files come back one page at a time. If `has_more_files` is true, the list is
+partial: call again with `page` set to `next_files_page` before drawing conclusions
+from it.
+
 Read the message before the diff. A good message says why; the diff only says what.
 
 ## Bisecting by hand
