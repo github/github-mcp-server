@@ -1568,3 +1568,182 @@ func TestAssignCopilotToIssueWithIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestFindLinkedCopilotPR(t *testing.T) {
+	t.Parallel()
+
+	type timelineQuery struct {
+		Repository struct {
+			Issue struct {
+				TimelineItems struct {
+					Nodes []struct {
+						TypeName             string `graphql:"__typename"`
+						CrossReferencedEvent struct {
+							Source struct {
+								PullRequest struct {
+									Number    int
+									URL       string
+									Title     string
+									State     string
+									CreatedAt githubv4.DateTime
+									Author    struct {
+										Login string
+									}
+								} `graphql:"... on PullRequest"`
+							}
+						} `graphql:"... on CrossReferencedEvent"`
+					}
+				} `graphql:"timelineItems(last: 20, itemTypes: [CROSS_REFERENCED_EVENT])"`
+			} `graphql:"issue(number: $number)"`
+		} `graphql:"repository(owner: $owner, name: $name)"`
+	}
+
+	assignmentTime := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+	olderCreatedAt := assignmentTime.Add(-10 * time.Minute)
+	earlierCreatedAt := assignmentTime.Add(2 * time.Minute)
+	latestCreatedAt := assignmentTime.Add(5 * time.Minute)
+
+	expectedVars := map[string]any{
+		"owner":  githubv4.String("owner"),
+		"name":   githubv4.String("repo"),
+		"number": githubv4.Int(123),
+	}
+
+	t.Run("queries last 20 cross-references and returns newest copilot PR after assignment", func(t *testing.T) {
+		t.Parallel()
+
+		mockedClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				timelineQuery{},
+				expectedVars,
+				githubv4mock.DataResponse(map[string]any{
+					"repository": map[string]any{
+						"issue": map[string]any{
+							"timelineItems": map[string]any{
+								"nodes": []any{
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    10,
+											"url":       "https://github.com/owner/repo/pull/10",
+											"title":     "Older Copilot PR",
+											"state":     "CLOSED",
+											"createdAt": olderCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "copilot-swe-agent",
+											},
+										},
+									},
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    20,
+											"url":       "https://github.com/owner/repo/pull/20",
+											"title":     "Human PR",
+											"state":     "OPEN",
+											"createdAt": earlierCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "octocat",
+											},
+										},
+									},
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    30,
+											"url":       "https://github.com/owner/repo/pull/30",
+											"title":     "Earlier Copilot PR",
+											"state":     "CLOSED",
+											"createdAt": earlierCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "copilot-swe-agent",
+											},
+										},
+									},
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    40,
+											"url":       "https://github.com/owner/repo/pull/40",
+											"title":     "Latest Copilot PR",
+											"state":     "OPEN",
+											"createdAt": latestCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "copilot-swe-agent",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}),
+			),
+		)
+
+		client := githubv4.NewClient(mockedClient)
+		pr, err := findLinkedCopilotPR(t.Context(), client, "owner", "repo", 123, assignmentTime)
+		require.NoError(t, err)
+		require.NotNil(t, pr)
+		assert.Equal(t, 40, pr.Number)
+		assert.Equal(t, "https://github.com/owner/repo/pull/40", pr.URL)
+		assert.Equal(t, "Latest Copilot PR", pr.Title)
+		assert.Equal(t, "OPEN", pr.State)
+		assert.True(t, pr.CreatedAt.Equal(latestCreatedAt))
+	})
+
+	t.Run("returns nil when no copilot PR was created after assignment", func(t *testing.T) {
+		t.Parallel()
+
+		mockedClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				timelineQuery{},
+				expectedVars,
+				githubv4mock.DataResponse(map[string]any{
+					"repository": map[string]any{
+						"issue": map[string]any{
+							"timelineItems": map[string]any{
+								"nodes": []any{
+									map[string]any{
+										"__typename": "LabeledEvent",
+									},
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    10,
+											"url":       "https://github.com/owner/repo/pull/10",
+											"title":     "Older Copilot PR",
+											"state":     "CLOSED",
+											"createdAt": olderCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "copilot-swe-agent",
+											},
+										},
+									},
+									map[string]any{
+										"__typename": "CrossReferencedEvent",
+										"source": map[string]any{
+											"number":    20,
+											"url":       "https://github.com/owner/repo/pull/20",
+											"title":     "Human PR",
+											"state":     "OPEN",
+											"createdAt": latestCreatedAt.Format(time.RFC3339),
+											"author": map[string]any{
+												"login": "octocat",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				}),
+			),
+		)
+
+		client := githubv4.NewClient(mockedClient)
+		pr, err := findLinkedCopilotPR(t.Context(), client, "owner", "repo", 123, assignmentTime)
+		require.NoError(t, err)
+		assert.Nil(t, pr)
+	})
+}
