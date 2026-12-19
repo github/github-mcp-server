@@ -3,7 +3,7 @@
 ## Prerequisites
 
 1. Google Gemini CLI installed (see [official Gemini CLI documentation](https://github.com/google-gemini/gemini-cli))
-2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes
+2. [GitHub Personal Access Token](https://github.com/settings/personal-access-tokens/new) with appropriate scopes if using PAT authentication
 3. For local installation: [Docker](https://www.docker.com/) installed and running
 
 <details>
@@ -26,7 +26,7 @@ MCP servers for Gemini CLI are configured in its settings JSON under an `mcpServ
 - **Global configuration**: `~/.gemini/settings.json` where `~` is your home directory
 - **Project-specific**: `.gemini/settings.json` in your project directory
 
-After securely storing your PAT, you can add the GitHub MCP server configuration to your settings file using one of the methods below. You may need to restart the Gemini CLI for changes to take effect.
+You can add the GitHub MCP server configuration to your settings file using one of the methods below. If using PAT authentication, securely store your PAT first. You may need to restart the Gemini CLI for changes to take effect.
 
 > **Note:** For the most up-to-date configuration options, see the [main README.md](../../README.md).
 

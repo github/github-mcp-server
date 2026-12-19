@@ -16,8 +16,7 @@ The GitHub MCP Server provides access to GitHub resources and capabilities throu
 
 ### 1. Local GitHub MCP Server
 * **Runs:** Locally alongside your IDE or application
-* **Authentication & Controls:** Requires Personal Access Tokens (PATs). Users must generate and configure a PAT to connect. Managed via [PAT policies](https://docs.github.com/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization#restricting-access-by-personal-access-tokens).
-  * Can optionally use GitHub App installation tokens when embedded in a GitHub App-based tool (rare).
+* **Authentication & Controls:** Supports [OAuth login](oauth-login.md), Personal Access Tokens (PATs), or [GitHub App authentication](github-app-auth.md). PATs are managed via [PAT policies](https://docs.github.com/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization#restricting-access-by-personal-access-tokens).
  
 **Supported SKUs:** Can be used with GitHub Enterprise Server (GHES) and GitHub Enterprise Cloud (GHEC).
 
@@ -31,7 +30,7 @@ The GitHub MCP Server provides access to GitHub resources and capabilities throu
 
 **Supported Platforms:** Currently available only on GitHub Enterprise Cloud (GHEC). Remote hosting for GHES is not supported at this time.
 
-> **Note:** This does not apply to the Local GitHub MCP Server, which uses PATs and does not rely on GitHub App installations.
+> **Note:** For the local server, controls depend on whether you use a PAT, OAuth login, or GitHub App authentication.
 
 #### Enterprise Install Considerations
 
@@ -97,7 +96,7 @@ Access is always constrained by GitHub's public API permission model and the aut
 * **Location:** Org → Settings → Third-party Access → OAuth app policy
 * **How it works:**
   * Organization admins must approve OAuth App requests before host apps can access organization data
-  * Only applies when the host registers an OAuth App AND the user connects via OAuth 2.0 flow
+  * Applies when authentication uses an OAuth App, including local OAuth login.
 
 #### b. GitHub App Installation
 * **Control Mechanism:** GitHub App installation and permissions
@@ -105,9 +104,9 @@ Access is always constrained by GitHub's public API permission model and the aut
 * **What it controls:** Organization admins must install the app, select repositories, and grant permissions before the app can access organization-owned data or resources through the Remote GitHub Server.
 * **How it works:**
   * Organization admins must install the app, specify repositories, and approve permissions
-  * Only applies when the host registers a GitHub App AND the user authenticates through that flow
+  * Applies when authentication uses a GitHub App, including local GitHub App authentication.
 
-> **Note:** The authentication methods available depend on what your host application supports. While PATs work with any remote MCP-compatible host, OAuth and GitHub App authentication are only available if the host has registered an app with GitHub. Check your host application's documentation or support for more info.
+> **Note:** For remote connections, authentication options depend on the host application's support and app registration. Local stdio authentication is configured on the server; see [OAuth login](oauth-login.md) and [GitHub App authentication](github-app-auth.md).
 
 ### 3. PAT Access from Any Host → PAT Restrictions
 

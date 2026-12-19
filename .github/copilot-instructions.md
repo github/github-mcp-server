@@ -55,7 +55,7 @@ go build -v ./cmd/github-mcp-server
 go test ./pkg/github -v
 
 # Run specific test
-go test ./pkg/github -run TestGetMe
+go test ./pkg/github -run '^Test_GetMe$'
 ```
 
 ## Project Structure
@@ -100,9 +100,9 @@ go test ./pkg/github -run TestGetMe
 
 ### Important Scripts (script/ directory)
 
-- **script/lint** - Runs `gofmt` + `golangci-lint`. **MUST RUN** before committing
+- **script/lint** - Runs `gofmt` + `golangci-lint`.
 - **script/test** - Runs `go test -race ./...` (full test suite)
-- **script/generate-docs** - Updates README.md tool documentation. Run after tool changes
+- **script/generate-docs** - Updates README.md tool documentation.
 - **script/licenses** - Updates third-party license files when dependencies change
 - **script/licenses-check** - Validates license compliance (runs in CI)
 - **script/get-me** - Quick test script for get_me tool
@@ -122,7 +122,7 @@ Located in `.github/workflows/`:
 7. **goreleaser.yml** - Creates releases (version tags only)
 8. **registry-releaser.yml** - Updates MCP registry
 
-**All of these must pass for PR merge.** If docs-check fails, run `script/generate-docs` and commit changes.
+**All of these must pass for PR merge.**
 
 ## Testing Guidelines
 
@@ -130,7 +130,7 @@ Located in `.github/workflows/`:
 
 - Use `testify` for assertions (`require` for critical checks, `assert` for non-blocking)
 - Tests are in `*_test.go` files alongside implementation (internal and external test packages)
-- Mock GitHub API with `go-github-mock` (REST) or `githubv4mock` (GraphQL)
+- Mock GitHub REST API with `MockHTTPClientWithHandlers` from `pkg/github/helper_test.go`, and GraphQL with `githubv4mock`.
 - Test structure for tools:
   1. Test tool snapshot
   2. Verify critical schema properties (e.g., ReadOnly annotation)
@@ -141,7 +141,6 @@ Located in `.github/workflows/`:
 - Every MCP tool has a JSON schema snapshot in `pkg/github/__toolsnaps__/*.snap`
 - Tests fail if current schema differs from snapshot (shows diff)
 - To update after intentional changes: `UPDATE_TOOLSNAPS=true go test ./...`
-- **MUST commit updated .snap files** - they document API changes
 - Missing snapshots cause CI failure
 
 ### End-to-End Tests
@@ -158,7 +157,6 @@ Located in `.github/workflows/`:
 
 ### Go Code Requirements
 
-- **gofmt with simplify flag (-s)** - Automatically run by `script/lint`
 - **golangci-lint** with these linters enabled:
   - bodyclose, gocritic, gosec, makezero, misspell, nakedret, revive
   - errcheck, staticcheck, govet, ineffassign, unused
@@ -173,7 +171,6 @@ Located in `.github/workflows/`:
 ### Code Patterns
 
 - **Keep changes minimal and focused** on the specific issue being addressed
-- **Atomic commits** - each commit should be a complete, logical change
 - Use table-driven tests for behavioral testing
 - Follow standard Go conventions (Effective Go, Go proverbs)
 - **Test changes thoroughly** before committing
@@ -241,7 +238,7 @@ after updating them, refresh its digest with
 
 ## Environment Variables
 
-- **GITHUB_PERSONAL_ACCESS_TOKEN** - Required for server operation and e2e tests
+- **GITHUB_PERSONAL_ACCESS_TOKEN** - Supplies a static token for stdio authentication; OAuth or GitHub App authentication can be used instead.
 - **GITHUB_HOST** - For GitHub Enterprise Server (prefix with `https://`)
 - **GITHUB_TOOLSETS** - Comma-separated toolset list (overrides --toolsets flag)
 - **GITHUB_READ_ONLY** - Set to "1" for read-only mode
@@ -278,10 +275,9 @@ server.json         - MCP server registry metadata
 
 ## Important Reminders
 
-1. **REMOTE SERVER:** Ignore remote server instructions when making code changes (unless specifically asked). This repo is used as a library by the remote server, so keep functions exported (capitalized) if they could be called by other repos, even if not needed internally.
+1. **REMOTE SERVER:** Ignore remote server instructions when making code changes (unless specifically asked).
 2. **ALWAYS** trust these instructions first - only search if information is incomplete or incorrect
 3. **NEVER** use `script/tag-release` or push tags
 4. For specific test files, use `go test ./path -run TestName` not full suite
 5. Toolsnaps are API documentation - treat changes seriously
 6. Build/test/lint are very fast (~1s each) - run frequently
-7. CI failures for docs-check or license-check have simple fixes (run the script)
