@@ -756,6 +756,25 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 			ifNoneMatches = append(ifNoneMatches, accept+":"+inm)
 			mu.Unlock()
 
+			newResp := func(status int, statusText, vary, body string) *http.Response {
+				h := make(http.Header)
+				h.Set("ETag", sharedETag)
+				if vary != "" {
+					h.Set(headers.VaryHeader, vary)
+				}
+				rc := http.NoBody
+				if body != "" {
+					rc = io.NopCloser(strings.NewReader(body))
+				}
+				return &http.Response{
+					StatusCode: status,
+					Status:     statusText,
+					Header:     h,
+					Body:       rc,
+					Request:    req,
+				}
+			}
+
 			if accept == "application/json" {
 				mu.Lock()
 				aRequests++
@@ -764,62 +783,20 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 
 				switch n {
 				case 1:
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Status:     "200 OK",
-						Header: http.Header{
-							headers.ETagHeader: []string{sharedETag},
-							headers.VaryHeader: []string{headers.AcceptHeader},
-						},
-						Body:    io.NopCloser(strings.NewReader("json-A")),
-						Request: req,
-					}, nil
+					return newResp(http.StatusOK, "200 OK", headers.AcceptHeader, "json-A"), nil
 				case 2:
 					close(a2Started)
 					<-a2Release
-					return &http.Response{
-						StatusCode: http.StatusNotModified,
-						Status:     "304 Not Modified",
-						Header: http.Header{
-							headers.ETagHeader: []string{sharedETag},
-							headers.VaryHeader: []string{headers.AcceptHeader + ", " + headers.GitHubAPIVersionHeader},
-						},
-						Body:    http.NoBody,
-						Request: req,
-					}, nil
+					return newResp(http.StatusNotModified, "304 Not Modified", headers.AcceptHeader+", "+headers.GitHubAPIVersionHeader, ""), nil
 				default:
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Status:     "200 OK",
-						Header: http.Header{
-							headers.ETagHeader: []string{sharedETag},
-							headers.VaryHeader: []string{headers.AcceptHeader},
-						},
-						Body:    io.NopCloser(strings.NewReader("json-A-fresh")),
-						Request: req,
-					}, nil
+					return newResp(http.StatusOK, "200 OK", headers.AcceptHeader, "json-A-fresh"), nil
 				}
 			}
 
 			if inm == sharedETag {
-				return &http.Response{
-					StatusCode: http.StatusNotModified,
-					Status:     "304 Not Modified",
-					Header:     http.Header{headers.ETagHeader: []string{sharedETag}},
-					Body:       http.NoBody,
-					Request:    req,
-				}, nil
+				return newResp(http.StatusNotModified, "304 Not Modified", "", ""), nil
 			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Status:     "200 OK",
-				Header: http.Header{
-					headers.ETagHeader: []string{sharedETag},
-					headers.VaryHeader: []string{headers.AcceptHeader},
-				},
-				Body:    io.NopCloser(strings.NewReader("text-B")),
-				Request: req,
-			}, nil
+			return newResp(http.StatusOK, "200 OK", headers.AcceptHeader, "text-B"), nil
 		}),
 	}
 
