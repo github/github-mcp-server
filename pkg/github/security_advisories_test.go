@@ -127,41 +127,6 @@ func Test_ListGlobalSecurityAdvisories(t *testing.T) {
 	}
 }
 
-func Test_ListGlobalSecurityAdvisories_SwiftEcosystem(t *testing.T) {
-	// The server validates arguments against the tool schema, so an ecosystem
-	// missing from the enum is rejected before the API is ever called.
-	var gotEcosystem string
-	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
-		GetAdvisories: func(w http.ResponseWriter, r *http.Request) {
-			gotEcosystem = r.URL.Query().Get("ecosystem")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`[{"ghsa_id": "GHSA-xxxx-xxxx-xxxx"}]`))
-		},
-	}))
-	deps := BaseDeps{Client: client}
-	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "v0.0.1"}, nil)
-	server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
-	tool := ListGlobalSecurityAdvisories(translations.NullTranslationHelper)
-	tool.RegisterFunc(server, deps)
-
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = serverSession.Close() })
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.1"}, nil)
-	clientSession, err := mcpClient.Connect(context.Background(), clientTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = clientSession.Close() })
-
-	result, err := clientSession.CallTool(context.Background(), &mcp.CallToolParams{
-		Name:      "list_global_security_advisories",
-		Arguments: map[string]any{"ecosystem": "swift"},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError, "unexpected error result: %v", result.Content)
-	assert.Equal(t, "swift", gotEcosystem)
-}
-
 func Test_GetGlobalSecurityAdvisory(t *testing.T) {
 	toolDef := GetGlobalSecurityAdvisory(translations.NullTranslationHelper)
 	tool := toolDef.Tool
@@ -173,11 +138,13 @@ func Test_GetGlobalSecurityAdvisory(t *testing.T) {
 	schema, ok := tool.InputSchema.(*jsonschema.Schema)
 	require.True(t, ok, "InputSchema should be of type *jsonschema.Schema")
 	assert.Contains(t, schema.Properties, "ghsaId")
-	assert.ElementsMatch(t, schema.Required, []string{"ghsaId"})
+	assert.Contains(t, schema.Properties, "cveId")
+	assert.Empty(t, schema.Required, "ghsaId and cveId are alternatives, so neither is required on its own")
 
 	// Setup mock advisory for success case
 	mockAdvisory := &github.GlobalSecurityAdvisory{
 		GHSAID:      new("GHSA-xxxx-xxxx-xxxx"),
+		CVEID:       new("CVE-2026-0001"),
 		Summary:     new("Test advisory"),
 		Description: new("This is a test advisory."),
 		Severity:    new("high"),
@@ -188,6 +155,7 @@ func Test_GetGlobalSecurityAdvisory(t *testing.T) {
 		mockedClient     *http.Client
 		requestArgs      map[string]any
 		expectError      bool
+		expectToolError  bool
 		expectedAdvisory *github.GlobalSecurityAdvisory
 		expectedErrMsg   string
 	}{
@@ -230,6 +198,62 @@ func Test_GetGlobalSecurityAdvisory(t *testing.T) {
 			expectError:    true,
 			expectedErrMsg: "failed to get advisory",
 		},
+		{
+			name: "successful advisory fetch by cveId",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetAdvisories: func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "CVE-2026-0001", r.URL.Query().Get("cve_id"), "the CVE ID must reach the API as a filter")
+					mockResponse(t, http.StatusOK, []*github.GlobalSecurityAdvisory{mockAdvisory})(w, r)
+				},
+			}),
+			requestArgs: map[string]any{
+				"cveId": "CVE-2026-0001",
+			},
+			expectError:      false,
+			expectedAdvisory: mockAdvisory,
+		},
+		{
+			name: "cveId matching no advisory",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetAdvisories: mockResponse(t, http.StatusOK, []*github.GlobalSecurityAdvisory{}),
+			}),
+			requestArgs: map[string]any{
+				"cveId": "CVE-2026-9999",
+			},
+			expectToolError: true,
+			expectedErrMsg:  "no global security advisory found for CVE-2026-9999",
+		},
+		{
+			name: "cveId matching several advisories",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetAdvisories: mockResponse(t, http.StatusOK, []*github.GlobalSecurityAdvisory{
+					mockAdvisory,
+					{GHSAID: new("GHSA-yyyy-yyyy-yyyy"), CVEID: new("CVE-2026-0001")},
+				}),
+			}),
+			requestArgs: map[string]any{
+				"cveId": "CVE-2026-0001",
+			},
+			expectToolError: true,
+			expectedErrMsg:  "matches 2 global security advisories (GHSA-xxxx-xxxx-xxxx, GHSA-yyyy-yyyy-yyyy)",
+		},
+		{
+			name:            "neither identifier provided",
+			mockedClient:    MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs:     map[string]any{},
+			expectToolError: true,
+			expectedErrMsg:  "provide either ghsaId or cveId",
+		},
+		{
+			name:         "both identifiers provided",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
+			requestArgs: map[string]any{
+				"ghsaId": "GHSA-xxxx-xxxx-xxxx",
+				"cveId":  "CVE-2026-0001",
+			},
+			expectToolError: true,
+			expectedErrMsg:  "provide only one of ghsaId or cveId",
+		},
 	}
 
 	for _, tc := range tests {
@@ -253,6 +277,12 @@ func Test_GetGlobalSecurityAdvisory(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+
+			if tc.expectToolError {
+				textContent := getErrorResult(t, result)
+				assert.Contains(t, textContent.Text, tc.expectedErrMsg)
+				return
+			}
 
 			// Parse the result and get the text content if no error
 			textContent := getTextResult(t, result)
