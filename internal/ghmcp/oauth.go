@@ -219,6 +219,13 @@ func startMultiRoundTripAuthorization(ctx context.Context, mgr oauthAuthenticato
 func resumeMultiRoundTripAuthorization(ctx context.Context, mgr oauthAuthenticator, next mcp.ToolHandler, req *mcp.CallToolRequest, flowID string, response *mcp.ElicitResult, logger *slog.Logger) (*mcp.CallToolResult, error) {
 	if response == nil || response.Action != "accept" {
 		if !mgr.Cancel(flowID) {
+			hasToken, err := mgr.HasTokenContext(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if hasToken {
+				return next(ctx, req)
+			}
 			return expiredAuthorizationResult(), nil
 		}
 		return &mcp.CallToolResult{

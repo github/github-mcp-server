@@ -74,8 +74,9 @@ type Manager struct {
 	logger        *slog.Logger
 
 	// Test seams, set by NewManager to real implementations.
-	openURL  func(string) error
-	inDocker func() bool
+	openURL       func(string) error
+	inDocker      func() bool
+	onRefreshJoin func() // optional hook invoked when a caller joins an in-flight refresh
 
 	mu               sync.Mutex
 	source           oauth2.TokenSource // refreshing source, set once authorized
@@ -84,11 +85,12 @@ type Manager struct {
 	tokenGeneration  uint64 // increments whenever source is replaced
 	status           flowStatus
 	flowID           string
+	flowInvalidated  chan struct{} // closed when flowID changes
 	pending          *UserAction
 	done             chan struct{}
 	cancelFlow       context.CancelFunc // cancels the in-flight flow, if any
 	lastErr          error
-	refreshErrLogged bool // true once a refresh failure has been logged, reset on re-auth
+	refreshErrLogged bool // reset when a refresh or authorization succeeds
 }
 
 // NewManager builds a Manager for the given configuration. A nil logger logs to
@@ -118,7 +120,7 @@ func (m *Manager) AccessToken() string {
 
 // AccessTokenContext allows callers to stop waiting for a shared token refresh.
 func (m *Manager) AccessTokenContext(ctx context.Context) (string, error) {
-	token, _, err := m.accessToken(ctx)
+	token, _, err := m.accessToken(ctx, "")
 	return token, err
 }
 
@@ -126,7 +128,8 @@ func (m *Manager) AccessTokenContext(ctx context.Context) (string, error) {
 // checked. Authenticate uses the generation to detect a source installed while
 // token validation was in progress, without repeating a potentially blocking
 // refresh request.
-func (m *Manager) accessToken(ctx context.Context) (string, uint64, error) {
+// A nonempty flowID restricts the lookup to that authorization flow.
+func (m *Manager) accessToken(ctx context.Context, flowID string) (string, uint64, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
@@ -135,6 +138,10 @@ func (m *Manager) accessToken(ctx context.Context) (string, uint64, error) {
 		if err := ctx.Err(); err != nil {
 			m.mu.Unlock()
 			return "", 0, err
+		}
+		if flowID != "" && flowID != m.flowID {
+			m.mu.Unlock()
+			return "", 0, ErrStaleAuthorizationFlow
 		}
 		generation := m.tokenGeneration
 		if m.source == nil {
@@ -146,23 +153,40 @@ func (m *Manager) accessToken(ctx context.Context) (string, uint64, error) {
 			m.mu.Unlock()
 			return token, generation, nil
 		}
+		joinHook := m.onRefreshJoin
 		if m.refresh == nil {
+			joinHook = nil
 			m.refresh = &tokenRefresh{done: make(chan struct{})}
 			go m.refreshToken(m.source, generation, m.refresh)
 		}
 		refresh := m.refresh
+		var invalidated <-chan struct{}
+		if flowID != "" {
+			if m.flowInvalidated == nil {
+				m.flowInvalidated = make(chan struct{})
+			}
+			invalidated = m.flowInvalidated
+		}
 		m.mu.Unlock()
+		if joinHook != nil {
+			joinHook()
+		}
 
 		select {
 		case <-ctx.Done():
 			return "", 0, ctx.Err()
+		case <-invalidated:
 		case <-refresh.done:
 		}
 		m.mu.Lock()
 		current := m.tokenGeneration == generation
+		stale := flowID != "" && flowID != m.flowID
 		m.mu.Unlock()
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
+		}
+		if stale {
+			return "", 0, ErrStaleAuthorizationFlow
 		}
 		if current {
 			return refresh.accessToken, generation, nil
@@ -182,11 +206,12 @@ func (m *Manager) refreshToken(src oauth2.TokenSource, generation uint64, refres
 	m.refresh = nil
 	defer close(refresh.done)
 	if err != nil {
-		// A refresh failure (expired GitHub App refresh token, revoked grant, or a
-		// network blip) leaves the session unauthorized and forces a re-login.
-		// Surface it once, otherwise it only manifests as a surprise re-authorization
-		// prompt. The oauth2 error carries the token endpoint's response, not the
-		// access or refresh token.
+		// Retire the source on terminal grant/client errors. A transient failure
+		// leaves it available for the next lookup to retry.
+		if isTerminalRefreshError(err) {
+			m.source = nil
+			m.token = nil
+		}
 		if !m.refreshErrLogged {
 			m.refreshErrLogged = true
 			m.logger.Warn("OAuth token refresh failed; re-authorization required", "error", err)
@@ -195,7 +220,32 @@ func (m *Manager) refreshToken(src oauth2.TokenSource, generation uint64, refres
 	}
 	m.token = tok
 	if tok.Valid() {
+		m.refreshErrLogged = false
 		refresh.accessToken = tok.AccessToken
+	}
+}
+
+// isTerminalRefreshError reports whether a token refresh failure indicates
+// permanent grant/client rejection rather than a transient network, timeout,
+// or server error.
+func isTerminalRefreshError(err error) bool {
+	var re *oauth2.RetrieveError
+	if !errors.As(err, &re) {
+		return false
+	}
+	if re.Response != nil && (re.Response.StatusCode >= http.StatusInternalServerError ||
+		re.Response.StatusCode == http.StatusRequestTimeout ||
+		re.Response.StatusCode == http.StatusTooManyRequests ||
+		(re.Response.StatusCode == http.StatusForbidden && re.Response.Header.Get("Retry-After") != "")) {
+		return false
+	}
+	switch re.ErrorCode {
+	case "server_error", "temporarily_unavailable":
+		return false
+	case "":
+		return re.Response != nil && re.Response.StatusCode >= http.StatusBadRequest && re.Response.StatusCode < http.StatusInternalServerError
+	default:
+		return true
 	}
 }
 
@@ -223,7 +273,7 @@ func (m *Manager) Authenticate(ctx context.Context, prompter Prompter) (*Outcome
 	var flowID string
 	var done chan struct{}
 	for {
-		token, checkedTokenGeneration, err := m.accessToken(ctx)
+		token, checkedTokenGeneration, err := m.accessToken(ctx, "")
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +314,7 @@ func (m *Manager) Authenticate(ctx context.Context, prompter Prompter) (*Outcome
 
 		// Idle: this call owns the new flow.
 		m.status = statusStarting
-		m.flowID = rand.Text()
+		m.setFlowID(rand.Text())
 		flowID = m.flowID
 		m.lastErr = nil
 		m.done = make(chan struct{})
@@ -318,13 +368,16 @@ func (m *Manager) AwaitToken(ctx context.Context, flowID string) (*Outcome, erro
 	}
 	done := m.done
 	m.mu.Unlock()
-	token, err := m.AccessTokenContext(ctx)
+	token, _, err := m.accessToken(ctx, flowID)
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	current := m.flowID == flowID
 	m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !current {
 		return nil, ErrStaleAuthorizationFlow
 	}
@@ -344,16 +397,17 @@ func (m *Manager) AwaitToken(ctx context.Context, flowID string) (*Outcome, erro
 }
 
 // Cancel retires the matching authorization flow and aborts its background
-// callback listener or device poll. It returns false if flowID is stale.
+// callback listener or device poll. It returns false if flowID is stale or no
+// flow is active.
 func (m *Manager) Cancel(flowID string) bool {
 	m.mu.Lock()
-	if flowID == "" || flowID != m.flowID {
+	if flowID == "" || flowID != m.flowID || m.status == statusIdle {
 		m.mu.Unlock()
 		return false
 	}
 	cancel := m.cancelFlow
 	m.status = statusIdle
-	m.flowID = ""
+	m.setFlowID("")
 	m.pending = nil
 	m.cancelFlow = nil
 	m.lastErr = context.Canceled
@@ -366,6 +420,16 @@ func (m *Manager) Cancel(flowID string) bool {
 		cancel()
 	}
 	return true
+}
+
+// setFlowID wakes flow-scoped refresh waiters when their authorization is
+// replaced or canceled. The caller must hold m.mu.
+func (m *Manager) setFlowID(flowID string) {
+	if m.flowInvalidated != nil {
+		close(m.flowInvalidated)
+		m.flowInvalidated = nil
+	}
+	m.flowID = flowID
 }
 
 // runFlow executes a prepared flow in the background and records the result. The
@@ -485,12 +549,15 @@ func (m *Manager) outcomeAfterFlow(ctx context.Context, flowID string) (*Outcome
 		return nil, ErrStaleAuthorizationFlow
 	}
 	m.mu.Unlock()
-	token, err := m.AccessTokenContext(ctx)
+	token, _, err := m.accessToken(ctx, flowID)
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if flowID != m.flowID {
 		return nil, ErrStaleAuthorizationFlow
 	}

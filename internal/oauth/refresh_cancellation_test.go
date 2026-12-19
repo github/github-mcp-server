@@ -335,3 +335,90 @@ func TestNewAuthorizationSupersedesPendingTokenRefresh(t *testing.T) {
 		assert.Equal(t, installedToken, m.AccessToken(), "the old refresh cannot replace the installed token")
 	})
 }
+
+func TestRetiredAuthorizationStopsWaitingForSharedRefresh(t *testing.T) {
+	const flowID = "active-flow"
+	for _, tc := range []struct {
+		name string
+		wait func(*Manager, context.Context, string) (*Outcome, error)
+	}{
+		{name: "await token", wait: (*Manager).AwaitToken},
+		{name: "flow outcome", wait: (*Manager).outcomeAfterFlow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				source := &gatedRefreshSource{started: make(chan struct{}), release: make(chan struct{})}
+				m := NewManager(Config{}, testLogger())
+				m.flowID, m.status, m.source = flowID, statusInProgress, source
+				waiter := make(chan error, 1)
+				go func() {
+					_, err := tc.wait(m, t.Context(), flowID)
+					waiter <- err
+				}()
+				<-source.started
+				peer := make(chan string, 1)
+				go func() { peer <- m.AccessToken() }()
+				synctest.Wait()
+
+				assert.True(t, m.Cancel(flowID))
+				synctest.Wait()
+				select {
+				case err := <-waiter:
+					assert.ErrorIs(t, err, ErrStaleAuthorizationFlow)
+				default:
+					t.Error("retired authorization still waits for the shared refresh")
+				}
+				assert.Empty(t, peer)
+				close(source.release)
+				assert.Equal(t, "refreshed-token", <-peer)
+				assert.EqualValues(t, 1, source.calls.Load())
+			})
+		})
+	}
+}
+
+func TestAwaitTokenDoesNotJoinReplacementFlowRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const oldFlow = "old-flow"
+		m := NewManager(Config{}, testLogger())
+		m.flowID, m.status = oldFlow, statusInProgress
+		lookupStarted := make(chan struct{})
+		resume := make(chan struct{})
+		ctx := observedContextCheck{Context: t.Context(), afterCheck: func() {
+			select {
+			case <-lookupStarted:
+				return
+			default:
+				// Pause after AwaitToken checks the ID, before the lookup locks again.
+				close(lookupStarted)
+				<-resume
+			}
+		}}
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := m.AwaitToken(ctx, oldFlow)
+			waiter <- err
+		}()
+		<-lookupStarted
+		assert.True(t, m.Cancel(oldFlow))
+		source := &gatedRefreshSource{started: make(chan struct{}), release: make(chan struct{})}
+		m.mu.Lock()
+		m.setFlowID("replacement-flow")
+		m.source = source
+		m.tokenGeneration++
+		m.mu.Unlock()
+		peer := make(chan string, 1)
+		go func() { peer <- m.AccessToken() }()
+		<-source.started
+		close(resume)
+		synctest.Wait()
+		select {
+		case err := <-waiter:
+			assert.ErrorIs(t, err, ErrStaleAuthorizationFlow)
+		default:
+			t.Error("obsolete caller joined the replacement flow's refresh")
+		}
+		close(source.release)
+		assert.Equal(t, "refreshed-token", <-peer)
+	})
+}
