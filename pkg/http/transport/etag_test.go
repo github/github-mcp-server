@@ -762,7 +762,7 @@ func TestETagTransport_304DoesNotOverwriteConcurrentReplacement(t *testing.T) {
 				if vary != "" {
 					h.Set(headers.VaryHeader, vary)
 				}
-				rc := http.NoBody
+				var rc io.ReadCloser = http.NoBody
 				if body != "" {
 					rc = io.NopCloser(strings.NewReader(body))
 				}
