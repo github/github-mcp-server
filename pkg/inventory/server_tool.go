@@ -203,7 +203,8 @@ func (st *ServerTool) AddHandlerMiddleware(provider ToolHandlerMiddlewareProvide
 }
 
 func (st *ServerTool) handlerMiddlewares(deps any) []ToolHandlerMiddleware {
-	middleware := make([]ToolHandlerMiddleware, 0, len(st.handlerMiddlewareProviders))
+	middleware := make([]ToolHandlerMiddleware, 0, len(st.handlerMiddlewareProviders)+1)
+	middleware = append(middleware, recoverToolPanic(st.Tool.Name))
 	for _, provider := range st.handlerMiddlewareProviders {
 		middleware = append(middleware, provider(deps))
 	}
