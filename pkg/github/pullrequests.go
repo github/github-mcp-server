@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1097,20 +1098,49 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 
 				_, resp, err := client.PullRequests.Edit(ctx, owner, repo, pullNumber, update)
 				if err != nil {
-					return ghErrors.NewGitHubAPIErrorResponse(ctx,
-						"failed to update pull request",
-						resp,
-						err,
-					), nil, nil
+					// GitHub may apply a write before returning a 5xx. Confirm the
+					// requested fields before reporting success to avoid unsafe retries.
+					if !isAmbiguousServerError(resp, err) {
+						return ghErrors.NewGitHubAPIErrorResponse(ctx,
+							"failed to update pull request",
+							resp,
+							err,
+						), nil, nil
+					}
+
+					currentPR, _, readErr := client.PullRequests.Get(ctx, owner, repo, pullNumber)
+					if readErr != nil || !pullRequestMatchesUpdate(currentPR, update) {
+						return ghErrors.NewGitHubAPIErrorResponse(ctx,
+							"failed to update pull request",
+							resp,
+							err,
+						), nil, nil
+					}
+					if resp.Body != nil {
+						_ = resp.Body.Close()
+					}
 				}
 				defer func() { _ = resp.Body.Close() }()
 
 				if resp.StatusCode != http.StatusOK {
-					bodyBytes, err := io.ReadAll(resp.Body)
-					if err != nil {
-						return utils.NewToolResultErrorFromErr("failed to read response body", err), nil, nil
+					if resp.StatusCode >= http.StatusInternalServerError {
+						currentPR, _, readErr := client.PullRequests.Get(ctx, owner, repo, pullNumber)
+						if readErr != nil || !pullRequestMatchesUpdate(currentPR, update) {
+							bodyBytes, readBodyErr := io.ReadAll(resp.Body)
+							if readBodyErr != nil {
+								return utils.NewToolResultErrorFromErr("failed to read response body", readBodyErr), nil, nil
+							}
+							return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to update pull request", resp, bodyBytes), nil, nil
+						}
+						// The write landed despite the server error; continue with the
+						// normal final read and response path below.
+					} else {
+						bodyBytes, err := io.ReadAll(resp.Body)
+						if err != nil {
+							return utils.NewToolResultErrorFromErr("failed to read response body", err), nil, nil
+						}
+						return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to update pull request", resp, bodyBytes), nil, nil
 					}
-					return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to update pull request", resp, bodyBytes), nil, nil
 				}
 			}
 
@@ -1247,6 +1277,38 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 		}, normalizePullRequestArguments("update"))
 	st.FeatureRule = pullRequestsConsolidatedRule
 	return st
+}
+
+func isAmbiguousServerError(resp *github.Response, err error) bool {
+	if resp != nil && resp.StatusCode >= http.StatusInternalServerError {
+		return true
+	}
+	var apiErr *github.ErrorResponse
+	return errors.As(err, &apiErr) && apiErr.Response != nil && apiErr.Response.StatusCode >= http.StatusInternalServerError
+}
+
+// pullRequestMatchesUpdate reports whether every field present in update matches
+// the current pull request. Fields omitted from the write are intentionally ignored.
+func pullRequestMatchesUpdate(current, update *github.PullRequest) bool {
+	if current == nil || update == nil {
+		return false
+	}
+	if update.Title != nil && current.GetTitle() != *update.Title {
+		return false
+	}
+	if update.Body != nil && current.GetBody() != *update.Body {
+		return false
+	}
+	if update.State != nil && current.GetState() != *update.State {
+		return false
+	}
+	if update.Base != nil && (current.Base == nil || current.Base.GetRef() != update.Base.GetRef()) {
+		return false
+	}
+	if update.MaintainerCanModify != nil && current.GetMaintainerCanModify() != *update.MaintainerCanModify {
+		return false
+	}
+	return true
 }
 
 // AddReplyToPullRequestComment creates a tool to add a reply or reaction to an existing pull request comment.
@@ -2273,6 +2335,11 @@ func ResolveReviewThreadWithReason(ctx context.Context, client *githubv4.Client,
 		}
 
 		if err := client.Mutate(ctx, &mutation, input, nil); err != nil {
+			if isAmbiguousGraphQLError(err) {
+				if resolved, queryErr := reviewThreadResolution(ctx, client, threadID); queryErr == nil && resolved {
+					return utils.NewToolResultText("review thread resolved successfully"), nil
+				}
+			}
 			return ghErrors.NewGitHubGraphQLErrorResponse(ctx,
 				"failed to resolve review thread",
 				err,
@@ -2297,6 +2364,11 @@ func ResolveReviewThreadWithReason(ctx context.Context, client *githubv4.Client,
 	}
 
 	if err := client.Mutate(ctx, &mutation, input, nil); err != nil {
+		if isAmbiguousGraphQLError(err) {
+			if resolved, queryErr := reviewThreadResolution(ctx, client, threadID); queryErr == nil && !resolved {
+				return utils.NewToolResultText("review thread unresolved successfully"), nil
+			}
+		}
 		return ghErrors.NewGitHubGraphQLErrorResponse(ctx,
 			"failed to unresolve review thread",
 			err,
@@ -2304,6 +2376,27 @@ func ResolveReviewThreadWithReason(ctx context.Context, client *githubv4.Client,
 	}
 
 	return utils.NewToolResultText("review thread unresolved successfully"), nil
+}
+
+func isAmbiguousGraphQLError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "internal server error") ||
+		strings.Contains(message, "something went wrong while executing your query")
+}
+
+func reviewThreadResolution(ctx context.Context, client *githubv4.Client, threadID string) (bool, error) {
+	var query struct {
+		Node struct {
+			PullRequestReviewThread struct {
+				IsResolved githubv4.Boolean
+			} `graphql:"... on PullRequestReviewThread"`
+		} `graphql:"node(id: $id)"`
+	}
+	err := client.Query(ctx, &query, map[string]any{"id": githubv4.ID(threadID)})
+	return bool(query.Node.PullRequestReviewThread.IsResolved), err
 }
 
 // AddCommentToPendingReviewParams contains the parameters for adding a comment to a pending review.
