@@ -73,6 +73,17 @@ func TestLogLevelConfigurationIsHTTPOnly(t *testing.T) {
 	assert.Equal(t, "warn", viper.GetString("log-level"))
 }
 
+func TestToolCallLoggingConfigurationIsOwnerOptIn(t *testing.T) {
+	flag := rootCmd.PersistentFlags().Lookup("log-tool-calls")
+	require.NotNil(t, flag)
+	assert.Equal(t, "false", flag.DefValue)
+	assert.False(t, viper.GetBool("log-tool-calls"))
+
+	t.Setenv("GITHUB_LOG_TOOL_CALLS", "true")
+	initConfig()
+	assert.True(t, viper.GetBool("log-tool-calls"))
+}
+
 func TestWriteToolDocScopes(t *testing.T) {
 	tool := inventory.ServerTool{
 		Tool:        mcp.Tool{Name: "delete", Annotations: &mcp.ToolAnnotations{Title: "Delete"}},

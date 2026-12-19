@@ -74,6 +74,10 @@ type ServerConfig struct {
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
 
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	// Hosted integrations with existing MCP request logging should leave it off.
+	LogToolCalls bool
+
 	// Path to the log file if not stderr
 	LogFilePath string
 
