@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -60,6 +61,42 @@ func (f allScopesFetcher) FetchTokenScopes(_ context.Context, _ string) ([]strin
 }
 
 var _ scopes.FetcherInterface = allScopesFetcher{}
+
+type failingScopesFetcher struct{ calls int }
+
+func (f *failingScopesFetcher) FetchTokenScopes(context.Context, string) ([]string, error) {
+	f.calls++
+	return nil, errors.New("scope endpoint unavailable")
+}
+
+func TestPATScopeFilterFetchFailure(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprint("middleware failure marked: ", marked), func(t *testing.T) {
+			fetcher := &failingScopesFetcher{}
+			req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+			ctx := ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "ghp_test", TokenType: utils.TokenTypePersonalAccessToken})
+			if marked {
+				ctx = ghcontext.WithTokenScopesFetchFailed(ctx)
+			}
+			req = req.WithContext(ctx)
+			public := mockTool("public", "test", true)
+			restricted := mockTool("restricted", "test", true)
+			restricted.ScopeAccess = scopes.RequireAll(scopes.Repo)
+			builder := inventory.NewBuilder().SetTools([]inventory.ServerTool{public, restricted}).WithToolsets([]string{"test"})
+			inv, err := PATScopeFilter(builder, req, fetcher).Build()
+			require.NoError(t, err)
+			visible, err := inv.FilteredTools(req.Context())
+			require.NoError(t, err)
+			require.Len(t, visible, 1)
+			assert.Equal(t, "public", visible[0].Tool.Name)
+			if marked {
+				assert.Zero(t, fetcher.calls)
+			} else {
+				assert.Equal(t, 1, fetcher.calls)
+			}
+		})
+	}
+}
 
 func TestDefaultInventoryFactoryReusesSchemaDefinitions(t *testing.T) {
 	t.Parallel()

@@ -436,7 +436,7 @@ For the local server, pass it to `--features`.
 - **OAuth** (remote server): Uses scope challenges—when a tool needs a scope you haven't granted, you're prompted to authorize it
 - **Other tokens**: No filtering—all tools shown, API enforces permissions
 
-This happens transparently—no configuration needed. If scope detection fails for a classic PAT (e.g., network issues), the server logs a warning and continues with all tools available.
+This happens transparently—no configuration needed. In HTTP mode, a classic PAT scope lookup failure logs a warning and shows only tools whose visibility policies allow access without verified scopes. In stdio mode, the existing startup fallback remains unchanged: the server logs a warning and starts without scope filtering. OAuth tool calls that need scope verification return HTTP 503 until the lookup succeeds. A confirmed invalid OAuth token returns HTTP 401 with a Bearer authentication challenge.
 
 See [Scope Filtering](./scope-filtering.md) for details on how filtering works with different token types.
 
