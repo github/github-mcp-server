@@ -459,6 +459,10 @@ var pullRequestArgumentSpecs = map[string]pullRequestArgumentSpec{
 	"branch": {
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"}, strings: []string{"expectedHeadSha"},
 	},
+	"review_comment": {
+		required: []string{"owner", "repo", "body", "path"}, requiredInts: []string{"pull_number"},
+		ints: []string{"line", "start_line"}, strings: []string{"commit_id", "subject_type", "side", "start_side"},
+	},
 	"pending_comment": {
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"},
 		ints: []string{"line", "startLine"}, ignoredStrings: []string{"side", "startSide"},
