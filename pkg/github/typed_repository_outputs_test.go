@@ -56,6 +56,8 @@ func typedRepositoryDeps(t *testing.T) BaseDeps {
 			}
 			mockResponse(t, http.StatusCreated, &github.Repository{ID: new(int64(8)), HTMLURL: new("repo-url")})(w, r)
 		},
+		"PATCH /repos/{owner}/{repo}":      mockResponse(t, http.StatusOK, &github.Repository{ID: new(int64(1)), HTMLURL: new("repo-url")}),
+		"PUT /repos/{owner}/{repo}/topics": mockResponse(t, http.StatusOK, map[string][]string{"names": {"go"}}),
 		"GET /repos/{owner}/{repo}/contents/{path...}": func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/forbidden"):
@@ -221,6 +223,7 @@ func TestTypedRepositoryOutputs(t *testing.T) {
 		PushFiles(translate), GetTag(translate), ListReleases(translate), GetLatestRelease(translate),
 		GetReleaseByTag(translate), ListStarredRepositories(translate), StarRepository(translate),
 		UnstarRepository(translate), GetFileBlame(translate), ListRepositoryCollaborators(translate),
+		UpdateRepository(translate),
 	}
 	inputContracts := make(map[string]string, len(tools))
 	for _, tool := range tools {
@@ -246,6 +249,7 @@ func TestTypedRepositoryOutputs(t *testing.T) {
 		{"delete_file", coord(map[string]any{"path": "file", "message": "delete", "branch": "main"})},
 		{"fork_repository", coord(nil)},
 		{"fork_repository", coord(map[string]any{"organization": "pending"})},
+		{"update_repository", coord(map[string]any{"description": "updated", "topics": []any{"go"}})},
 		{"get_tag", coord(map[string]any{"tag": "lightweight"})},
 		{"get_tag", coord(map[string]any{"tag": "annotated"})},
 		{"list_releases", coord(map[string]any{"page": "2.0", "perPage": "7"})},
@@ -314,7 +318,7 @@ func TestTypedRepositoryOutputs(t *testing.T) {
 			session := connectCommentVisibilityClient(t, server, version)
 			list, err := session.ListTools(context.Background(), nil)
 			require.NoError(t, err)
-			require.Len(t, list.Tools, 16, "deletion remains hidden without form elicitation")
+			require.Len(t, list.Tools, 17, "deletion remains hidden without form elicitation")
 			schemas := make(map[string]*jsonschema.Resolved)
 			for _, tool := range list.Tools {
 				var inputSchema jsonschema.Schema
@@ -413,6 +417,7 @@ func TestTypedRepositoryOutputs(t *testing.T) {
 				args map[string]any
 			}{
 				{"create_repository", map[string]any{"name": ""}},
+				{"update_repository", coord(nil)},
 				{"get_tag", coord(map[string]any{"tag": ""})},
 				{"get_tag", coord(map[string]any{"tag": "forbidden"})},
 				{"get_file_contents", coord(map[string]any{"path": "forbidden", "sha": strings.Repeat("a", 40)})},
