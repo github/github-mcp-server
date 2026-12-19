@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/observability"
@@ -204,6 +205,111 @@ func TestNewMCPServerToolCallLoggingIsOptInForTypedAndRawTools(t *testing.T) {
 			assert.NotContains(t, logs, "TYPED_ARGUMENT_SENTINEL")
 			assert.NotContains(t, logs, "TYPED_RESPONSE_SENTINEL")
 			assert.NotContains(t, logs, "RAW_RESPONSE_SENTINEL")
+		})
+	}
+}
+
+func TestNewMCPServerToolCallLoggingIncludesConfiguredShortCircuits(t *testing.T) {
+	tests := []struct {
+		name        string
+		middleware  inventory.ToolHandlerMiddleware
+		wantOutcome string
+		wantError   bool
+		sentinel    string
+	}{
+		{
+			name: "error result",
+			middleware: func(_ mcp.ToolHandler) mcp.ToolHandler {
+				return func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					time.Sleep(30 * time.Millisecond)
+					return &mcp.CallToolResult{
+						IsError: true,
+						Content: []mcp.Content{&mcp.TextContent{Text: "SHORT_CIRCUIT_RESULT_SENTINEL"}},
+					}, nil
+				}
+			},
+			wantOutcome: "tool_error",
+			sentinel:    "SHORT_CIRCUIT_RESULT_SENTINEL",
+		},
+		{
+			name: "handler error",
+			middleware: func(_ mcp.ToolHandler) mcp.ToolHandler {
+				return func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					time.Sleep(30 * time.Millisecond)
+					return nil, errors.New("SHORT_CIRCUIT_ERROR_SENTINEL")
+				}
+			},
+			wantOutcome: "error",
+			wantError:   true,
+			sentinel:    "SHORT_CIRCUIT_ERROR_SENTINEL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var output strings.Builder
+			logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			exporters, err := observability.NewExporters(logger, metrics.NewNoopMetrics())
+			require.NoError(t, err)
+			deps := NewBaseDeps(nil, nil, nil, nil, translations.NullTranslationHelper, FeatureFlags{}, 0, nil, exporters)
+			handlerCalled := false
+			tool := inventory.NewServerTool(
+				mcp.Tool{Name: "short_circuit_tool", InputSchema: &jsonschema.Schema{Type: "object"}},
+				inventory.ToolsetMetadata{ID: "test", Default: true},
+				func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					handlerCalled = true
+					return &mcp.CallToolResult{}, nil
+				},
+			)
+			inv, err := inventory.NewBuilder().SetTools([]inventory.ServerTool{tool}).Build()
+			require.NoError(t, err)
+			server, err := NewMCPServer(context.Background(), &MCPServerConfig{
+				Version:               "test",
+				Translator:            translations.NullTranslationHelper,
+				Logger:                logger,
+				LogToolCalls:          true,
+				ToolHandlerMiddleware: []inventory.ToolHandlerMiddleware{tt.middleware},
+			}, deps, inv)
+			require.NoError(t, err)
+
+			serverTransport, clientTransport := mcp.NewInMemoryTransports()
+			serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+			require.NoError(t, err)
+			defer serverSession.Close()
+			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+			session, err := client.Connect(context.Background(), clientTransport, nil)
+			require.NoError(t, err)
+			defer session.Close()
+
+			result, callErr := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "short_circuit_tool"})
+			if tt.wantError {
+				require.Error(t, callErr)
+			} else {
+				require.NoError(t, callErr)
+				require.NotNil(t, result)
+				require.True(t, result.IsError)
+			}
+			assert.False(t, handlerCalled, "configured middleware should short-circuit the registered handler")
+
+			var completion map[string]json.RawMessage
+			for _, line := range strings.Split(output.String(), "\n") {
+				if strings.Contains(line, `"msg":"tool call completed"`) {
+					require.NoError(t, json.Unmarshal([]byte(line), &completion))
+					break
+				}
+			}
+			require.NotNil(t, completion, "the completion event must include the configured middleware result")
+
+			var outcome string
+			require.NoError(t, json.Unmarshal(completion["outcome"], &outcome))
+			assert.Equal(t, tt.wantOutcome, outcome)
+			var toolName string
+			require.NoError(t, json.Unmarshal(completion["mcp.tool"], &toolName))
+			assert.Equal(t, "short_circuit_tool", toolName)
+			var duration float64
+			require.NoError(t, json.Unmarshal(completion["duration"], &duration))
+			assert.GreaterOrEqual(t, duration, 0.02, "duration should include time spent in configured middleware")
+			assert.NotContains(t, output.String(), tt.sentinel, "logs must not expose short-circuit payloads or error strings")
 		})
 	}
 }

@@ -163,7 +163,9 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 	// Register GitHub tools/resources/prompts from the inventory.
 	toolHandlerMiddleware := cfg.ToolHandlerMiddleware
 	if cfg.LogToolCalls {
-		toolHandlerMiddleware = append(append([]inventory.ToolHandlerMiddleware(nil), toolHandlerMiddleware...), ToolCallLoggingMiddleware())
+		// Keep logging outermost so its duration and outcome include configured
+		// middleware, which may short-circuit (for example during OAuth).
+		toolHandlerMiddleware = append([]inventory.ToolHandlerMiddleware{ToolCallLoggingMiddleware()}, toolHandlerMiddleware...)
 	}
 	inv.RegisterAll(ctx, ghServer, deps, toolHandlerMiddleware...)
 
