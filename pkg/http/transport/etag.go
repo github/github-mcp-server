@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -47,6 +48,18 @@ type etagEntry struct {
 	status int
 	header http.Header
 	body   []byte
+	vary   http.Header
+}
+
+// matchesVary reports whether reqHeader matches every request header value
+// recorded from the cached response's Vary header.
+func (e etagEntry) matchesVary(reqHeader http.Header) bool {
+	for name, want := range e.vary {
+		if !slices.Equal(reqHeader.Values(name), want) {
+			return false
+		}
+	}
+	return true
 }
 
 // response reconstructs an *http.Response from a cached entry, layering the
@@ -136,7 +149,11 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	key := cacheKey(req)
 	cached, ok := t.get(key)
+	if ok && !cached.matchesVary(req.Header) {
+		ok = false
+	}
 
+	origHeader := req.Header
 	req = req.Clone(req.Context())
 	if ok {
 		req.Header.Set(headers.IfNoneMatchHeader, cached.etag)
@@ -192,6 +209,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			status: resp.StatusCode,
 			header: resp.Header.Clone(),
 			body:   body,
+			vary:   captureVary(origHeader, resp.Header),
 		})
 	}
 
@@ -225,6 +243,29 @@ func storable(resp *http.Response) bool {
 		}
 	}
 	return true
+}
+
+// captureVary records the request header values nominated by respHeader's Vary
+// header, excluding Authorization which is already incorporated into cacheKey.
+func captureVary(reqHeader, respHeader http.Header) http.Header {
+	var captured http.Header
+	for _, vary := range respHeader.Values(headers.VaryHeader) {
+		for rawField := range strings.SplitSeq(vary, ",") {
+			field := strings.TrimSpace(rawField)
+			if field == "" {
+				continue
+			}
+			canonical := http.CanonicalHeaderKey(field)
+			if canonical == headers.AuthorizationHeader {
+				continue
+			}
+			if captured == nil {
+				captured = make(http.Header)
+			}
+			captured[canonical] = slices.Clone(reqHeader.Values(canonical))
+		}
+	}
+	return captured
 }
 
 func cacheKey(req *http.Request) string {

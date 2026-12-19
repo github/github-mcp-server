@@ -432,3 +432,161 @@ func TestETagTransport_RequestNoStoreBypassesCache(t *testing.T) {
 
 	assert.Empty(t, lastIfNoneMatch, "a no-store request must bypass the cache")
 }
+
+// TestETagTransport_VaryHeaderMismatch verifies that a cached response's Vary
+// headers are checked before attaching If-None-Match or serving a 304 from
+// cache, preventing cross-representation substitution when Accept differs.
+func TestETagTransport_VaryHeaderMismatch(t *testing.T) {
+	t.Parallel()
+
+	const jsonBody = `{"number":1}`
+	const rawBody = `raw-body`
+
+	t.Run("does not send If-None-Match or serve cached body on 304", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		var secondIfNoneMatch string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set(headers.VaryHeader, headers.AcceptHeader)
+			w.Header().Set(headers.ETagHeader, `"v1"`)
+			if n == 1 {
+				w.Header().Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, jsonBody)
+				return
+			}
+			secondIfNoneMatch = r.Header.Get(headers.IfNoneMatchHeader)
+			w.WriteHeader(http.StatusNotModified)
+		}))
+		defer server.Close()
+
+		rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+		req1, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req1.Header.Set(headers.AcceptHeader, "application/vnd.github+json")
+		resp1, err := rt.RoundTrip(req1)
+		require.NoError(t, err)
+		body1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp1.Body.Close())
+		assert.Equal(t, http.StatusOK, resp1.StatusCode)
+		assert.Equal(t, jsonBody, string(body1))
+
+		req2, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req2.Header.Set(headers.AcceptHeader, "application/vnd.github.raw+json")
+		resp2, err := rt.RoundTrip(req2)
+		require.NoError(t, err)
+		body2, err := io.ReadAll(resp2.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp2.Body.Close())
+
+		assert.Empty(t, secondIfNoneMatch, "Vary mismatch must not send prior variant's ETag")
+		assert.Equal(t, http.StatusNotModified, resp2.StatusCode, "Vary mismatch must not translate 304 to cached 200")
+		assert.Empty(t, string(body2), "Vary mismatch must not return the cached JSON body")
+	})
+
+	t.Run("fetches and revalidates new representation", func(t *testing.T) {
+		t.Parallel()
+
+		var ifNoneMatches []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inm := r.Header.Get(headers.IfNoneMatchHeader)
+			ifNoneMatches = append(ifNoneMatches, inm)
+			w.Header().Set(headers.VaryHeader, headers.AcceptHeader)
+			switch r.Header.Get(headers.AcceptHeader) {
+			case "application/vnd.github+json":
+				w.Header().Set(headers.ETagHeader, `"v1"`)
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, jsonBody)
+			case "application/vnd.github.raw+json":
+				w.Header().Set(headers.ETagHeader, `"v2"`)
+				if inm == `"v2"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, rawBody)
+			default:
+				w.WriteHeader(http.StatusNotAcceptable)
+			}
+		}))
+		defer server.Close()
+
+		rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+		do := func(accept string) string {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+			require.NoError(t, err)
+			req.Header.Set(headers.AcceptHeader, accept)
+			resp, err := rt.RoundTrip(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			data, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			return string(data)
+		}
+
+		assert.Equal(t, jsonBody, do("application/vnd.github+json"))
+		assert.Equal(t, rawBody, do("application/vnd.github.raw+json"))
+		assert.Equal(t, rawBody, do("application/vnd.github.raw+json"))
+		assert.Equal(t, []string{"", "", `"v2"`}, ifNoneMatches)
+	})
+}
+
+// TestETagTransport_VaryMultipleAndAbsentHeaders verifies Vary matching across
+// case-insensitive, multi-header, Authorization, and absent-vs-present headers.
+func TestETagTransport_VaryMultipleAndAbsentHeaders(t *testing.T) {
+	t.Parallel()
+
+	var ifNoneMatches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inm := r.Header.Get(headers.IfNoneMatchHeader)
+		ifNoneMatches = append(ifNoneMatches, inm)
+		w.Header().Set(headers.VaryHeader, "accept, "+headers.AuthorizationHeader+", "+headers.GitHubAPIVersionHeader)
+		if inm != "" {
+			w.Header().Set(headers.ETagHeader, inm)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.Header.Get(headers.GitHubAPIVersionHeader) == "" {
+			w.Header().Set(headers.ETagHeader, `"no-ver"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "default-version")
+			return
+		}
+		w.Header().Set(headers.ETagHeader, `"with-ver"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "pinned-version")
+	}))
+	defer server.Close()
+
+	rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+	do := func(apiVersion string) string {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req.Header.Set(headers.AuthorizationHeader, "Bearer tok")
+		req.Header.Set(headers.AcceptHeader, "application/vnd.github+json")
+		if apiVersion != "" {
+			req.Header.Set(headers.GitHubAPIVersionHeader, apiVersion)
+		}
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	assert.Equal(t, "default-version", do(""))
+	assert.Equal(t, "default-version", do(""), "matching absent Vary header must revalidate")
+	assert.Equal(t, "pinned-version", do("2022-11-28"), "adding a previously absent Vary header must miss")
+	assert.Equal(t, "default-version", do(""), "omitting a previously present Vary header must miss")
+	assert.Equal(t, []string{"", `"no-ver"`, "", ""}, ifNoneMatches)
+}
