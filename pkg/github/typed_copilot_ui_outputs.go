@@ -86,13 +86,14 @@ func normalizeAssignCopilotToIssueArguments(raw json.RawMessage) (json.RawMessag
 	if err := mapstructure.WeakDecode(args, &input); err != nil {
 		return nil, &inventory.ToolInputError{Message: err.Error()}
 	}
-	return json.Marshal(map[string]any{
-		"owner":               input.Owner,
-		"repo":                input.Repo,
-		"issue_number":        input.IssueNumber,
-		"base_ref":            input.BaseRef,
-		"custom_instructions": input.CustomInstructions,
-	})
+	// Seuls les anciens paramètres nécessitent une conversion de compatibilité.
+	// Les options de lancement gardent leur type pour la validation par le SDK.
+	args["owner"] = input.Owner
+	args["repo"] = input.Repo
+	args["issue_number"] = input.IssueNumber
+	args["base_ref"] = input.BaseRef
+	args["custom_instructions"] = input.CustomInstructions
+	return json.Marshal(args)
 }
 
 func normalizeAssignCopilotToIssueWithIntentArguments(raw json.RawMessage) (json.RawMessage, error) {

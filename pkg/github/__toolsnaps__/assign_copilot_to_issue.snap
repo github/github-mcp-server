@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Assign Copilot to issue"
   },
-  "description": "Assign Copilot to a specific issue in a GitHub repository.\n\nThis tool can help with the following outcomes:\n- a Pull Request created with source code changes to resolve the issue\n\n\nMore information can be found at:\n- https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent\n",
+  "description": "Assign Copilot to a specific issue in a GitHub repository.\n\nThis tool can help with the following outcomes:\n- a Pull Request created with source code changes to resolve the issue\n\n\nMore information can be found at:\n- https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent\n- https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/changing-the-ai-model#supported-models\n",
   "icons": [
     {
       "mimeType": "image/png",
@@ -30,6 +30,10 @@
       "issue_number": {
         "description": "Issue number",
         "type": "number"
+      },
+      "model": {
+        "description": "Copilot cloud agent model ID, for example gpt-6.2-astra (GPT-6.2 Astra), gpt-6.2-sol, or claude-sonnet-5.5. To see which models your plan and organization allow, open the issue on GitHub and select Assignees \u003e Copilot. Omit this field for automatic model selection",
+        "type": "string"
       },
       "owner": {
         "description": "Repository owner",

@@ -56,9 +56,10 @@ reproduced. Say which of these applies rather than delegating and hoping.
 Two tools do this, and the difference is whether the choice is recorded.
 
 - `assign_copilot_to_issue` launches directly. Correct when someone has explicitly asked
-  for this issue to be delegated.
-- `assign_copilot_to_issue_with_intent` is preferred where it is available, because it
-  carries `rationale` and `confidence` alongside the assignment, and because
+  for this issue to be delegated. If they specify a model for that launch, use this
+  tool and pass its identifier in `model`. Omit it to let Copilot choose.
+- For other assignments, prefer `assign_copilot_to_issue_with_intent` where available. It
+  carries `rationale` and `confidence` alongside the assignment, and
   `is_suggestion` lets you record the intent without launching anything. Use
   `is_suggestion` set to true whenever you are proposing a candidate rather than acting
   on an instruction — it is the honest form of "this one looks suitable".
