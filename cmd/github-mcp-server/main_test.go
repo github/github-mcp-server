@@ -59,6 +59,20 @@ func TestAuthorizationServerConfigurationIsHTTPOnly(t *testing.T) {
 	assert.Equal(t, "https://oauth-proxy.example.com", viper.GetString("authorization-server"))
 }
 
+func TestLogLevelConfigurationIsHTTPOnly(t *testing.T) {
+	flag := httpCmd.Flags().Lookup("log-level")
+	require.NotNil(t, flag)
+	assert.Empty(t, flag.DefValue)
+	assert.Nil(t, stdioCmd.Flags().Lookup("log-level"))
+
+	t.Setenv("GITHUB_LOG_LEVEL", "")
+	initConfig()
+	assert.Empty(t, viper.GetString("log-level"))
+
+	t.Setenv("GITHUB_LOG_LEVEL", "warn")
+	assert.Equal(t, "warn", viper.GetString("log-level"))
+}
+
 func TestWriteToolDocScopes(t *testing.T) {
 	tool := inventory.ServerTool{
 		Tool:        mcp.Tool{Name: "delete", Annotations: &mcp.ToolAnnotations{Title: "Delete"}},
