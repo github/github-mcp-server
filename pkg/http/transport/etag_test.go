@@ -350,7 +350,7 @@ func TestETagTransport_BoundsVaryVariantsByEntryCount(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, r.Header.Get(headers.AcceptHeader))
+		_, _ = io.WriteString(w, "variant")
 	}))
 	defer server.Close()
 
