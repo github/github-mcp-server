@@ -51,14 +51,14 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 		},
 		scopes.PublicRead(scopes.Repo),
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args GetCodeQualityFindingInput) (*mcp.CallToolResult, *CodeQualityFindingOutput, error) {
-			if args.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
-			}
-			if args.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), nil, nil
+			if errMsg := validateCodeQualityRepo(args.Owner, args.Repo); errMsg != "" {
+				return utils.NewToolResultError(errMsg), nil, nil
 			}
 			if args.FindingNumber == 0 {
 				return utils.NewToolResultError("missing required parameter: findingNumber"), nil, nil
+			}
+			if args.FindingNumber < 0 {
+				return utils.NewToolResultError("findingNumber must be a positive integer"), nil, nil
 			}
 
 			client, err := deps.GetClient(ctx)
@@ -66,7 +66,7 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
 			}
 
-			apiURL := fmt.Sprintf("repos/%s/%s/code-quality/findings/%d", args.Owner, args.Repo, args.FindingNumber)
+			apiURL := fmt.Sprintf("repos/%s/%s/code-quality/findings/%d", url.PathEscape(args.Owner), url.PathEscape(args.Repo), args.FindingNumber)
 			req, err := client.NewRequest(ctx, http.MethodGet, apiURL, nil)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to create request", err), nil, nil
@@ -74,10 +74,12 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 
 			var rawFinding json.RawMessage
 			resp, err := client.Do(req, &rawFinding)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to get finding", resp, err), nil, nil
 			}
-			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != http.StatusOK {
 				body, err := io.ReadAll(resp.Body)
@@ -96,7 +98,12 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 				return utils.NewToolResultErrorFromErr("failed to marshal finding", err), nil, nil
 			}
 
-			return utils.NewToolResultText(string(r)), &finding, nil
+			result := utils.NewToolResultText(string(r))
+			// Like code scanning alerts, findings embed text derived from
+			// repository code (file paths and messages), so they share the
+			// private-untrusted security alert label.
+			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelSecurityAlert())
+			return result, &finding, nil
 		},
 		normalizeSecurityIntegerArguments("findingNumber"),
 	)
@@ -146,11 +153,8 @@ func ListCodeQualityFindings(t translations.TranslationHelperFunc) inventory.Ser
 			ValidationInputSchema: inventory.CloneSchemaWithoutDefaults(schema),
 		},
 		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ListCodeQualityFindingsInput) (*mcp.CallToolResult, CodeQualityFindingsOutput, error) {
-			if args.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), CodeQualityFindingsOutput{}, nil
-			}
-			if args.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), CodeQualityFindingsOutput{}, nil
+			if errMsg := validateCodeQualityRepo(args.Owner, args.Repo); errMsg != "" {
+				return utils.NewToolResultError(errMsg), CodeQualityFindingsOutput{}, nil
 			}
 
 			pagination := securityCursorPagination(args.PerPage, args.After)
@@ -232,6 +236,22 @@ func ListCodeQualityFindings(t translations.TranslationHelperFunc) inventory.Ser
 		},
 		normalizeTypedReadArguments(nil, false),
 	)
+}
+
+func validateCodeQualityRepo(owner, repo string) string {
+	if owner == "" {
+		return "missing required parameter: owner"
+	}
+	if owner == "." || owner == ".." {
+		return "owner cannot be a dot path segment"
+	}
+	if repo == "" {
+		return "missing required parameter: repo"
+	}
+	if repo == "." || repo == ".." {
+		return "repo cannot be a dot path segment"
+	}
+	return ""
 }
 
 func marshalLegacyCodeQualityFinding(rawFinding json.RawMessage) ([]byte, error) {
