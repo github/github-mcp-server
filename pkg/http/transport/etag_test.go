@@ -590,3 +590,317 @@ func TestETagTransport_VaryMultipleAndAbsentHeaders(t *testing.T) {
 	assert.Equal(t, "default-version", do(""), "omitting a previously present Vary header must miss")
 	assert.Equal(t, []string{"", `"no-ver"`, "", ""}, ifNoneMatches)
 }
+
+// TestETagTransport_304RefreshesOrEvictsVary verifies that a 304 response
+// updates cached Vary metadata when Vary expands and evicts the entry when the
+// response becomes non-storable (Vary: * or Cache-Control: no-store).
+func TestETagTransport_304RefreshesOrEvictsVary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("expands Vary on 304", func(t *testing.T) {
+		t.Parallel()
+
+		var ifNoneMatches []string
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			inm := r.Header.Get(headers.IfNoneMatchHeader)
+			ifNoneMatches = append(ifNoneMatches, inm)
+			if n == 1 {
+				w.Header().Set(headers.ETagHeader, `"v1"`)
+				w.Header().Set(headers.VaryHeader, headers.AcceptHeader)
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "cached-v1")
+				return
+			}
+			if n == 2 {
+				w.Header().Set(headers.ETagHeader, `"v1"`)
+				w.Header().Set(headers.VaryHeader, headers.AcceptHeader+", "+headers.GitHubAPIVersionHeader)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set(headers.ETagHeader, `"v2"`)
+			w.Header().Set(headers.VaryHeader, headers.AcceptHeader+", "+headers.GitHubAPIVersionHeader)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "pinned-v2")
+		}))
+		defer server.Close()
+
+		rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+		do := func(apiVersion string) string {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+			require.NoError(t, err)
+			req.Header.Set(headers.AcceptHeader, "application/vnd.github+json")
+			if apiVersion != "" {
+				req.Header.Set(headers.GitHubAPIVersionHeader, apiVersion)
+			}
+			resp, err := rt.RoundTrip(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			data, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			return string(data)
+		}
+
+		assert.Equal(t, "cached-v1", do(""))
+		assert.Equal(t, "cached-v1", do(""))
+		assert.Equal(t, "pinned-v2", do("2022-11-28"), "expanded Vary from 304 must invalidate mismatching request")
+		assert.Equal(t, []string{"", `"v1"`, ""}, ifNoneMatches)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		header string
+		value  string
+	}{
+		{name: "evicts on Vary star", header: headers.VaryHeader, value: "*"},
+		{name: "evicts on Cache-Control no-store", header: headers.CacheControlHeader, value: "no-store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var ifNoneMatches []string
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := requests.Add(1)
+				ifNoneMatches = append(ifNoneMatches, r.Header.Get(headers.IfNoneMatchHeader))
+				w.Header().Set(headers.ETagHeader, `"v1"`)
+				if n == 1 {
+					w.Header().Set(headers.VaryHeader, headers.AcceptHeader)
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "cached-v1")
+					return
+				}
+				if n == 2 {
+					w.Header().Set(tc.header, tc.value)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "fresh-v2")
+			}))
+			defer server.Close()
+
+			rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+			do := func() string {
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+				require.NoError(t, err)
+				req.Header.Set(headers.AcceptHeader, "application/vnd.github+json")
+				resp, err := rt.RoundTrip(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				return string(data)
+			}
+
+			assert.Equal(t, "cached-v1", do())
+			assert.Equal(t, "cached-v1", do())
+			assert.Equal(t, "fresh-v2", do(), "evicted entry must not be reused on subsequent request")
+			assert.Equal(t, []string{"", `"v1"`, ""}, ifNoneMatches)
+		})
+	}
+}
+
+// TestETagTransport_VaryHost verifies that Vary: Host captures and compares the
+// effective outgoing Host (req.Host falling back to req.URL.Host).
+func TestETagTransport_VaryHost(t *testing.T) {
+	t.Parallel()
+
+	var ifNoneMatches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inm := r.Header.Get(headers.IfNoneMatchHeader)
+		ifNoneMatches = append(ifNoneMatches, inm)
+		w.Header().Set(headers.VaryHeader, "Host")
+		if r.Host == "a.example.test" {
+			w.Header().Set(headers.ETagHeader, `"host-a"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "body-a")
+			return
+		}
+		if r.Host == "b.example.test" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set(headers.ETagHeader, `"host-default"`)
+		if inm == `"host-default"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "body-default")
+	}))
+	defer server.Close()
+
+	rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+	req1, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req1.Host = "a.example.test"
+	resp1, err := rt.RoundTrip(req1)
+	require.NoError(t, err)
+	b1, err := io.ReadAll(resp1.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp1.Body.Close())
+	assert.Equal(t, "body-a", string(b1))
+
+	// Different req.Host for the same URL must not reuse host-a's ETag or cached body.
+	req2, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req2.Host = "b.example.test"
+	resp2, err := rt.RoundTrip(req2)
+	require.NoError(t, err)
+	b2, err := io.ReadAll(resp2.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp2.Body.Close())
+	assert.Equal(t, http.StatusNotModified, resp2.StatusCode)
+	assert.Empty(t, string(b2))
+
+	// Implicit req.URL.Host matches an explicit req.Host with the same host.
+	req3, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	resp3, err := rt.RoundTrip(req3)
+	require.NoError(t, err)
+	b3, err := io.ReadAll(resp3.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp3.Body.Close())
+	assert.Equal(t, "body-default", string(b3))
+
+	req4, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	req4.Host = req4.URL.Host
+	resp4, err := rt.RoundTrip(req4)
+	require.NoError(t, err)
+	b4, err := io.ReadAll(resp4.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp4.Body.Close())
+	assert.Equal(t, http.StatusOK, resp4.StatusCode)
+	assert.Equal(t, "body-default", string(b4))
+
+	assert.Equal(t, []string{"", "", "", `"host-default"`}, ifNoneMatches)
+}
+
+// TestETagTransport_VaryAcceptEncodingAndRange verifies that implicit
+// Accept-Encoding: gzip from http.Transport is accounted for under Vary:
+// Accept-Encoding and that Range requests bypass the cache.
+func TestETagTransport_VaryAcceptEncodingAndRange(t *testing.T) {
+	t.Parallel()
+
+	t.Run("compression enabled", func(t *testing.T) {
+		t.Parallel()
+
+		var ifNoneMatches []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inm := r.Header.Get(headers.IfNoneMatchHeader)
+			ifNoneMatches = append(ifNoneMatches, inm)
+			w.Header().Set(headers.VaryHeader, "Accept-Encoding")
+			w.Header().Set(headers.ETagHeader, `"gzip-v1"`)
+			if r.Header.Get("Range") != "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if inm == `"gzip-v1"` && r.Header.Get("Accept-Encoding") == "gzip" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "full-"+r.Header.Get("Accept-Encoding"))
+		}))
+		defer server.Close()
+
+		rt := &ETagTransport{Transport: newIsolatedTransport(t)}
+
+		// Ordinary GET sends implicit Accept-Encoding: gzip via http.Transport.
+		req1, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		resp1, err := rt.RoundTrip(req1)
+		require.NoError(t, err)
+		b1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp1.Body.Close())
+		assert.Equal(t, "full-gzip", string(b1))
+
+		// Explicit Accept-Encoding: gzip matches the cached implicit gzip representation.
+		req2, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req2.Header.Set("Accept-Encoding", "gzip")
+		resp2, err := rt.RoundTrip(req2)
+		require.NoError(t, err)
+		b2, err := io.ReadAll(resp2.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp2.Body.Close())
+		assert.Equal(t, http.StatusOK, resp2.StatusCode)
+		assert.Equal(t, "full-gzip", string(b2))
+
+		// Range GET suppresses implicit gzip and must not send If-None-Match or serve full body.
+		req3, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req3.Header.Set("Range", "bytes=0-3")
+		resp3, err := rt.RoundTrip(req3)
+		require.NoError(t, err)
+		b3, err := io.ReadAll(resp3.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp3.Body.Close())
+		assert.Equal(t, http.StatusNotModified, resp3.StatusCode)
+		assert.Empty(t, string(b3))
+
+		// Explicit Accept-Encoding: identity must not match cached gzip entry.
+		req4, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		require.NoError(t, err)
+		req4.Header.Set("Accept-Encoding", "identity")
+		resp4, err := rt.RoundTrip(req4)
+		require.NoError(t, err)
+		b4, err := io.ReadAll(resp4.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp4.Body.Close())
+		assert.Equal(t, "full-identity", string(b4))
+
+		assert.Equal(t, []string{"", `"gzip-v1"`, "", ""}, ifNoneMatches)
+	})
+
+	t.Run("compression disabled", func(t *testing.T) {
+		t.Parallel()
+
+		var ifNoneMatches []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inm := r.Header.Get(headers.IfNoneMatchHeader)
+			ifNoneMatches = append(ifNoneMatches, inm)
+			w.Header().Set(headers.VaryHeader, "Accept-Encoding")
+			w.Header().Set(headers.ETagHeader, `"plain-v1"`)
+			if inm == `"plain-v1"` && r.Header.Get("Accept-Encoding") == "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "plain-"+r.Header.Get("Accept-Encoding"))
+		}))
+		defer server.Close()
+
+		tr := newIsolatedTransport(t)
+		tr.DisableCompression = true
+		rt := &ETagTransport{Transport: tr}
+
+		do := func(acceptEncoding string) string {
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+			require.NoError(t, err)
+			if acceptEncoding != "" {
+				req.Header.Set("Accept-Encoding", acceptEncoding)
+			}
+			resp, err := rt.RoundTrip(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			data, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			return string(data)
+		}
+
+		assert.Equal(t, "plain-", do(""))
+		assert.Equal(t, "plain-", do(""))
+		assert.Equal(t, "plain-gzip", do("gzip"))
+		assert.Equal(t, []string{"", `"plain-v1"`, ""}, ifNoneMatches)
+	})
+}

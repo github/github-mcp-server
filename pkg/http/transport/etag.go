@@ -51,11 +51,11 @@ type etagEntry struct {
 	vary   http.Header
 }
 
-// matchesVary reports whether reqHeader matches every request header value
-// recorded from the cached response's Vary header.
-func (e etagEntry) matchesVary(reqHeader http.Header) bool {
+// matchesVary reports whether req matches every request header value recorded
+// from the cached response's Vary header.
+func (e etagEntry) matchesVary(req *http.Request, rt http.RoundTripper) bool {
 	for name, want := range e.vary {
-		if !slices.Equal(reqHeader.Values(name), want) {
+		if !slices.Equal(varyHeaderValues(req, rt, name), want) {
 			return false
 		}
 	}
@@ -141,25 +141,24 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		rt = http.DefaultTransport
 	}
 
-	// Only cache GET requests, never override a caller-supplied conditional
-	// header, and honor a client request to bypass the cache entirely.
-	if req.Method != http.MethodGet || req.Header.Get(headers.IfNoneMatchHeader) != "" || hasNoStore(req.Header) {
+	// Only cache GET requests, never override a caller-supplied conditional or
+	// Range header, and honor a client request to bypass the cache entirely.
+	if req.Method != http.MethodGet || req.Header.Get(headers.IfNoneMatchHeader) != "" || req.Header.Get("Range") != "" || hasNoStore(req.Header) {
 		return rt.RoundTrip(req)
 	}
 
 	key := cacheKey(req)
 	cached, ok := t.get(key)
-	if ok && !cached.matchesVary(req.Header) {
+	if ok && !cached.matchesVary(req, rt) {
 		ok = false
 	}
 
-	origHeader := req.Header
-	req = req.Clone(req.Context())
+	cloned := req.Clone(req.Context())
 	if ok {
-		req.Header.Set(headers.IfNoneMatchHeader, cached.etag)
+		cloned.Header.Set(headers.IfNoneMatchHeader, cached.etag)
 	}
 
-	resp, err := rt.RoundTrip(req)
+	resp, err := rt.RoundTrip(cloned)
 	if err != nil {
 		return resp, err
 	}
@@ -169,6 +168,11 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if resp.Body != nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
+		}
+		if !storable(resp) {
+			t.remove(key)
+		} else if len(resp.Header.Values(headers.VaryHeader)) > 0 {
+			t.updateVary(key, cached.etag, captureVary(req, rt, resp.Header))
 		}
 		return cached.response(resp), nil
 	}
@@ -209,7 +213,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			status: resp.StatusCode,
 			header: resp.Header.Clone(),
 			body:   body,
-			vary:   captureVary(origHeader, resp.Header),
+			vary:   captureVary(req, rt, resp.Header),
 		})
 	}
 
@@ -247,7 +251,7 @@ func storable(resp *http.Response) bool {
 
 // captureVary records the request header values nominated by respHeader's Vary
 // header, excluding Authorization which is already incorporated into cacheKey.
-func captureVary(reqHeader, respHeader http.Header) http.Header {
+func captureVary(req *http.Request, rt http.RoundTripper, respHeader http.Header) http.Header {
 	var captured http.Header
 	for _, vary := range respHeader.Values(headers.VaryHeader) {
 		for rawField := range strings.SplitSeq(vary, ",") {
@@ -262,10 +266,39 @@ func captureVary(reqHeader, respHeader http.Header) http.Header {
 			if captured == nil {
 				captured = make(http.Header)
 			}
-			captured[canonical] = slices.Clone(reqHeader.Values(canonical))
+			captured[canonical] = varyHeaderValues(req, rt, canonical)
 		}
 	}
 	return captured
+}
+
+// varyHeaderValues returns the effective request values for a canonical Vary
+// header name, accounting for Go's outgoing Host (req.Host / req.URL.Host) and
+// http.Transport's implicit Accept-Encoding: gzip.
+func varyHeaderValues(req *http.Request, rt http.RoundTripper, canonical string) []string {
+	switch canonical {
+	case "Host":
+		if h := effectiveHost(req); h != "" {
+			return []string{h}
+		}
+	case "Accept-Encoding":
+		if req.Header.Get("Accept-Encoding") == "" && req.Header.Get("Range") == "" && req.Method != http.MethodHead {
+			if tr, ok := rt.(*http.Transport); ok && !tr.DisableCompression {
+				return []string{"gzip"}
+			}
+		}
+	}
+	return slices.Clone(req.Header.Values(canonical))
+}
+
+func effectiveHost(req *http.Request) string {
+	if req.Host != "" {
+		return req.Host
+	}
+	if req.URL != nil {
+		return req.URL.Host
+	}
+	return ""
 }
 
 func cacheKey(req *http.Request) string {
@@ -299,6 +332,25 @@ func (t *ETagTransport) maxTotalBytes() int {
 		return t.MaxTotalBytes
 	}
 	return defaultMaxTotalBytes
+}
+
+// updateVary replaces the stored Vary metadata for an existing entry matching
+// etag, keeping concurrent replacements intact.
+func (t *ETagTransport) updateVary(key, etag string, vary http.Header) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.items == nil {
+		return
+	}
+	el, ok := t.items[key]
+	if !ok {
+		return
+	}
+	item := el.Value.(*lruItem)
+	if item.entry.etag != etag {
+		return
+	}
+	item.entry.vary = vary
 }
 
 // remove drops a cached entry if present, keeping the byte accounting in sync.
