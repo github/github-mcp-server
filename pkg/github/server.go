@@ -82,6 +82,11 @@ type MCPServerConfig struct {
 	// request instead of the static Token.
 	TokenProvider func() string
 
+	// LogToolCalls enables tool completion events for this server instance.
+	// It is disabled by default. Hosted integrations with existing MCP request
+	// logging should leave it disabled to avoid duplicate telemetry.
+	LogToolCalls bool
+
 	// ToolHandlerMiddleware wraps every registered tool handler. Unlike MCP
 	// receiving middleware, these wrappers execute inside Server.callTool, so
 	// SDK result finalization still runs on results they return.
@@ -156,7 +161,11 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 	}
 
 	// Register GitHub tools/resources/prompts from the inventory.
-	inv.RegisterAll(ctx, ghServer, deps, cfg.ToolHandlerMiddleware...)
+	toolHandlerMiddleware := cfg.ToolHandlerMiddleware
+	if cfg.LogToolCalls {
+		toolHandlerMiddleware = append(append([]inventory.ToolHandlerMiddleware(nil), toolHandlerMiddleware...), ToolCallLoggingMiddleware())
+	}
+	inv.RegisterAll(ctx, ghServer, deps, toolHandlerMiddleware...)
 
 	// Add request middleware after registering tools so it wraps the protocol
 	// adapter. Preflight and legacy typed calls then receive the same request

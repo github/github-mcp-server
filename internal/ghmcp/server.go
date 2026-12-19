@@ -271,6 +271,9 @@ type StdioServerConfig struct {
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
 
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	LogToolCalls bool
+
 	// Path to the log file if not stderr
 	LogFilePath string
 
@@ -386,6 +389,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 		RepoAccessTTL:         cfg.RepoAccessCacheTTL,
 		TokenScopes:           tokenScopes,
 		TokenProvider:         tokenProvider,
+		LogToolCalls:          cfg.LogToolCalls,
 		ToolHandlerMiddleware: toolHandlerMiddleware,
 	})
 	if err != nil {
