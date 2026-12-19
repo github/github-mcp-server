@@ -1299,7 +1299,7 @@ func Test_ForkRepository(t *testing.T) {
 		mockedClient   *http.Client
 		requestArgs    map[string]any
 		expectError    bool
-		expectedRepo   *github.Repository
+		expectedText   string
 		expectedErrMsg string
 	}{
 		{
@@ -1312,7 +1312,19 @@ func Test_ForkRepository(t *testing.T) {
 				"repo":  "repo",
 			},
 			expectError:  false,
-			expectedRepo: mockForkedRepo,
+			expectedText: `{"id":"123456","url":"https://github.com/new-owner/repo"}`,
+		},
+		{
+			name: "accepted fork without repository body",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposForksByOwnerByRepo: mockResponse(t, http.StatusAccepted, "{}"),
+			}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+			},
+			expectError:  false,
+			expectedText: "Fork is in progress",
 		},
 		{
 			name: "repository fork fails",
@@ -1361,7 +1373,7 @@ func Test_ForkRepository(t *testing.T) {
 			// Parse the result and get the text content if no error
 			textContent := getTextResult(t, result)
 
-			assert.Contains(t, textContent.Text, "Fork is in progress")
+			assert.Equal(t, tc.expectedText, textContent.Text)
 		})
 	}
 }

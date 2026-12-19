@@ -1286,17 +1286,18 @@ func ForkRepository(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return nil, nil, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
 			forkedRepo, resp, err := client.Repositories.CreateFork(ctx, owner, repo, opts)
-			if err != nil {
-				// Check if it's an acceptedError. An acceptedError indicates that the update is in progress,
-				// and it's not a real error.
-				if resp != nil && resp.StatusCode == http.StatusAccepted && isAcceptedError(err) {
-					return utils.NewToolResultText("Fork is in progress"), &ForkRepositoryOutput{Message: &RepositoryMessageOutput{Message: "Fork is in progress"}}, nil
-				}
+			// GitHub answers 202 Accepted with the new fork in the body, which go-github
+			// reports as an AcceptedError alongside the decoded repository.
+			accepted := resp != nil && resp.StatusCode == http.StatusAccepted && isAcceptedError(err)
+			if err != nil && !accepted {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					"failed to fork repository",
 					resp,
 					err,
 				), nil, nil
+			}
+			if accepted && forkedRepo.GetHTMLURL() == "" {
+				return utils.NewToolResultText("Fork is in progress"), &ForkRepositoryOutput{Message: &RepositoryMessageOutput{Message: "Fork is in progress"}}, nil
 			}
 			defer func() { _ = resp.Body.Close() }()
 
