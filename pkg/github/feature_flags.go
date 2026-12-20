@@ -39,6 +39,9 @@ const FeatureFlagPullRequestArtifacts = "pull_request_artifacts"
 // FeatureFlagAgentAutomations explicitly opts into the repository automation tools.
 const FeatureFlagAgentAutomations = "agent_automations"
 
+// FeatureFlagIssueToFixReview requires review in the issue-to-fix prompt.
+const FeatureFlagIssueToFixReview = "issue_to_fix_review"
+
 // FeatureFlagDuplicateDetection is the feature flag name for the find_duplicate
 // tool, which returns ranked duplicate candidates for an existing issue. It is
 // gated so the extra tool is not advertised by default, and is deliberately
@@ -65,6 +68,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
 	FeatureFlagAgentAutomations,
+	FeatureFlagIssueToFixReview,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 }

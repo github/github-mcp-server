@@ -35,6 +35,14 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Issue-to-fix review
+
+The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
+request agreement on the final issue and Copilot launch details before creation
+and assignment. It is off by default, including in Insiders Mode. Opt in with
+`--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
+the remote header or URL query parameter described above.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
