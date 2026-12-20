@@ -1297,7 +1297,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **projects_write** - Manage GitHub Projects
   - **OAuth Challenge Scopes**: `project`
-  - `body`: The body of the status update (markdown). Used for 'create_project_status_update' method. (string, optional)
+  - `body`: Markdown body. The status update body for 'create_project_status_update', or the draft issue body for 'add_project_draft_issue'. Optional for both methods. (string, optional)
   - `field_name`: The name of the iteration field (e.g. 'Sprint'). Required for 'create_iteration_field' method. (string, optional)
   - `filter`: Saved view filter; omit on update to preserve it, or pass null to clear it. (string | null, optional)
   - `issue_number`: The issue number. Required for 'add_project_item' when item_type is 'issue'. Also accepted by 'update_project_item' to resolve the item by issue number (combine with item_owner and item_repo). (number, optional)
@@ -1318,7 +1318,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `start_date`: Start date in YYYY-MM-DD format. Used for 'create_project_status_update' and 'create_iteration_field' methods. (string, optional)
   - `status`: The status of the project. Used for 'create_project_status_update' method. (string, optional)
   - `target_date`: The target date of the status update in YYYY-MM-DD format. Used for 'create_project_status_update' method. (string, optional)
-  - `title`: The project title. Required for 'create_project' method. (string, optional)
+  - `title`: The project title for 'create_project', or the draft issue title for 'add_project_draft_issue'. Required for both methods. (string, optional)
   - `updated_field`: The field/value to apply, using {"id": 123, "value": ...} or {"name": "Status", "value": ...}; null clears the field. Required for 'update_project_item' and 'update_project_items', where one top-level field/value applies to every item in a batch. For 'update_project_item' SINGLE_SELECT fields, the name form accepts option names; the ID form expects an option ID. (object, optional)
   - `view_id`: Project view node ID for update or delete; must belong to owner/project_number. (string, optional)
   - `visible_field_names`: Ordered project field names to show on create or replace on update; omit on update to preserve, or pass [] to reset. Mutually exclusive with visible_fields. Roadmap accepts only []. (string[], optional)
