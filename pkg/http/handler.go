@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
@@ -264,7 +266,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Behind a reverse proxy (e.g. Knative queue-proxy) requests arrive on loopback
 		// with the public Host header, which the SDK's DNS rebinding check rejects.
 		// Knative forwards over loopback while preserving the configured public Host.
-		DisableLocalhostProtection: matchesConfiguredPublicHost(h.config.BaseURL, r.Host),
+		DisableLocalhostProtection: shouldDisableLocalhostProtection(h.config.BaseURL, r),
 		// Required, not just belt-and-braces: the effective limit exceeds the
 		// SDK's own default, which would otherwise cap it.
 		MaxRequestBodyBytes: h.maxRequestBodyBytes(),
@@ -275,9 +277,71 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func matchesConfiguredPublicHost(baseURL, requestHost string) bool {
 	publicURL, err := url.Parse(baseURL)
-	return err == nil && (publicURL.Scheme == "http" || publicURL.Scheme == "https") &&
-		publicURL.User == nil && publicURL.Hostname() != "" &&
-		strings.EqualFold(publicURL.Host, requestHost)
+	if err != nil || (!strings.EqualFold(publicURL.Scheme, "http") && !strings.EqualFold(publicURL.Scheme, "https")) ||
+		publicURL.User != nil || publicURL.Hostname() == "" {
+		return false
+	}
+
+	if requestHost == "" || strings.ContainsAny(requestHost, "/?#") {
+		return false
+	}
+	requestURL, err := url.Parse("//" + requestHost)
+	if err != nil || requestURL.User != nil || requestURL.Hostname() == "" ||
+		requestURL.Path != "" || requestURL.RawQuery != "" || requestURL.Fragment != "" {
+		return false
+	}
+
+	publicHostname, ok := normalizePublicHostname(publicURL.Hostname())
+	if !ok {
+		return false
+	}
+	requestHostname, ok := normalizePublicHostname(requestURL.Hostname())
+	if !ok || !strings.EqualFold(publicHostname, requestHostname) {
+		return false
+	}
+
+	defaultPort := "80"
+	if strings.EqualFold(publicURL.Scheme, "https") {
+		defaultPort = "443"
+	}
+	publicPort, ok := normalizedURLPort(publicURL, defaultPort)
+	if !ok {
+		return false
+	}
+	requestPort, ok := normalizedURLPort(requestURL, defaultPort)
+	return ok && publicPort == requestPort
+}
+
+func normalizePublicHostname(hostname string) (string, bool) {
+	if strings.HasSuffix(hostname, "..") {
+		return "", false
+	}
+
+	hostname = strings.TrimSuffix(hostname, ".")
+	return hostname, hostname != ""
+}
+
+func normalizedURLPort(parsedURL *url.URL, defaultPort string) (string, bool) {
+	if strings.HasSuffix(parsedURL.Host, ":") {
+		return "", false
+	}
+
+	port := parsedURL.Port()
+	if port == "" {
+		return defaultPort, true
+	}
+
+	portNumber, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatUint(portNumber, 10), true
+}
+
+func shouldDisableLocalhostProtection(baseURL string, r *http.Request) bool {
+	localAddr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return ok && localAddr != nil && localAddr.IP.IsLoopback() &&
+		matchesConfiguredPublicHost(baseURL, r.Host)
 }
 
 func rejectSubscriptionsListen(next mcp.MethodHandler) mcp.MethodHandler {
