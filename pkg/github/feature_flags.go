@@ -36,6 +36,10 @@ const FeatureFlagIssueArtifacts = "issue_artifacts"
 // separately enforces pull_request_artifacts_api for the target repository.
 const FeatureFlagPullRequestArtifacts = "pull_request_artifacts"
 
+// FeatureFlagGetFilesRawPatch returns pull request file patches as raw text
+// instead of embedding them in the JSON file list.
+const FeatureFlagGetFilesRawPatch = "get_files_raw_patch"
+
 // FeatureFlagAgentAutomations explicitly opts into the repository automation tools.
 const FeatureFlagAgentAutomations = "agent_automations"
 
@@ -64,6 +68,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIssueDependencies,
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
+	FeatureFlagGetFilesRawPatch,
 	FeatureFlagAgentAutomations,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,

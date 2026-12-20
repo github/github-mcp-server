@@ -149,7 +149,7 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "no features, no insiders",
 			enabledFeatures: nil,
 			expectedFlags:   nil,
-			unexpectedFlags: []string{FeatureFlagCSVOutput},
+			unexpectedFlags: []string{FeatureFlagCSVOutput, FeatureFlagGetFilesRawPatch},
 		},
 		{
 			name:            "explicit feature enabled",
@@ -207,6 +207,11 @@ func TestResolveFeatureFlags(t *testing.T) {
 			expectedFlags:   []string{FeatureFlagAgentAutomations},
 		},
 		{
+			name:            "get_files raw patches can be directly enabled",
+			enabledFeatures: []string{FeatureFlagGetFilesRawPatch},
+			expectedFlags:   []string{FeatureFlagGetFilesRawPatch},
+		},
+		{
 			name:            "insiders does not enable user-only allowed flags",
 			enabledFeatures: nil,
 			insidersMode:    true,
@@ -217,6 +222,12 @@ func TestResolveFeatureFlags(t *testing.T) {
 			enabledFeatures: nil,
 			insidersMode:    true,
 			unexpectedFlags: []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "insiders does not enable raw pull request patches",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagGetFilesRawPatch},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",

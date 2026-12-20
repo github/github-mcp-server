@@ -221,6 +221,16 @@ each version includes its own `actor`. Names and actor logins receive
 plain-text sanitization, and bodies use the existing content sanitizer,
 preserving HTML source while filtering invisible characters.
 
+### Raw pull request file patches
+
+Enable `--features=get_files_raw_patch` (or
+`GITHUB_FEATURES=get_files_raw_patch`) to have `pull_request_read`'s
+`get_files` method return file metadata as JSON and each available patch as a
+separate raw text content block. This avoids JSON-escaping large patches. The
+flag is off by default and is not enabled by Insiders Mode. On the remote
+server, opt in with `X-MCP-Features: get_files_raw_patch` or
+`?features=get_files_raw_patch`.
+
 Tools, resources, and prompts use `inventory.NewFeatureRule` when feature flags
 change whether they are available. Each rule declares the flags it references
 and evaluates them with a fail-closed `FeatureResolver`, so normal Go boolean
