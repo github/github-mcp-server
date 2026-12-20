@@ -82,7 +82,6 @@ var InsidersFeatureFlags = []string{
 	FeatureFlagCSVOutput,
 	FeatureFlagFileBlame,
 	FeatureFlagIssueDependencies,
-	FeatureFlagCopilotAssignmentApproval,
 	FeatureFlagSkillsExtension,
 }
 
