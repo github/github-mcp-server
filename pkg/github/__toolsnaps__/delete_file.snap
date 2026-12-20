@@ -43,7 +43,8 @@
         "x-mcp-header": "repo"
       },
       "sha": {
-        "description": "The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value.",
+        "description": "The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value. If that returns no SHA, as for files over 100 MB, call get_file_contents on the parent directory instead.",
+        "minLength": 1,
         "type": "string"
       }
     },

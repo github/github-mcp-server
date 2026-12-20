@@ -1371,7 +1371,8 @@ func DeleteFile(t translations.TranslationHelperFunc) inventory.ServerTool {
 					},
 					"sha": {
 						Type:        "string",
-						Description: "The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value.",
+						MinLength:   new(1),
+						Description: "The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value. If that returns no SHA, as for files over 100 MB, call get_file_contents on the parent directory instead.",
 					},
 				},
 				Required: []string{"owner", "repo", "path", "message", "branch"},
@@ -1435,10 +1436,10 @@ func DeleteFile(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), nil, nil
 			}
 
-			// Check the path in the same tree the deletion is built on, so a branch that
-			// moves in the meantime cannot invalidate the result. A nil-SHA tree entry
-			// removes whatever is at the path, including a whole directory. The Git Trees
-			// API is used because the Contents API does not support files over 100 MB.
+			// A nil-SHA tree entry removes whatever is at the path, including a whole
+			// directory, so check the path in the same tree the deletion is built on. The
+			// Git Trees API is used because the Contents API does not support files over
+			// 100 MB.
 			entry, respTree, err := getTreeEntry(ctx, client, owner, repo, baseCommit.GetTree().GetSHA(), path)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,

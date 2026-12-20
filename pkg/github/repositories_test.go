@@ -4374,6 +4374,14 @@ func Test_DeleteFile(t *testing.T) {
 	assert.Contains(t, schema.Properties, "sha")
 	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "path", "message", "branch"})
 
+	// An empty SHA must not silently skip the precondition
+	resolvedSchema, err := schema.Resolve(nil)
+	require.NoError(t, err)
+	args := map[string]any{"owner": "owner", "repo": "repo", "path": "docs/example.md", "message": "Delete", "branch": "main"}
+	require.NoError(t, resolvedSchema.Validate(args))
+	args["sha"] = ""
+	require.Error(t, resolvedSchema.Validate(args))
+
 	// Setup mock objects for Git Data API
 	mockRef := &github.Reference{
 		Ref: new("refs/heads/main"),
