@@ -1457,10 +1457,12 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 	largePatch := "@@ -0,0 +1,2048 @@\n" + strings.Repeat("+large patch line\n", 2048)
 
 	tests := []struct {
-		name       string
-		rawPatches bool
-		patch      string
-		expected   string
+		name           string
+		rawPatches     bool
+		dependencyFlag bool
+		requestOff     bool
+		patch          string
+		expected       string
 	}{
 		{
 			name:     "disabled preserves existing JSON response byte for byte",
@@ -1471,6 +1473,19 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 			name:       "enabled returns raw patch and metadata without patch field",
 			rawPatches: true,
 			patch:      largePatch,
+		},
+		{
+			name:           "dependency checker enables raw patches without request feature state",
+			rawPatches:     true,
+			dependencyFlag: true,
+			patch:          largePatch,
+		},
+		{
+			name:           "request feature state overrides dependency checker",
+			dependencyFlag: true,
+			requestOff:     true,
+			patch:          "@@ -1 +1 @@\n-old\n+new\n",
+			expected:       `[{"filename":"large.go","status":"modified","additions":2048,"deletions":3,"changes":2051,"patch":"@@ -1 +1 @@\n-old\n+new\n"},{"filename":"binary.png","status":"modified"}]`,
 		},
 	}
 
@@ -1498,9 +1513,14 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 				GetReposPullsFilesByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, files),
 			}))
 			deps := BaseDeps{Client: client}
+			if tc.dependencyFlag {
+				deps.featureChecker = featureCheckerFor(FeatureFlagGetFilesRawPatch)
+			}
 			ctx := ContextWithDeps(context.Background(), deps)
-			if tc.rawPatches {
+			if tc.rawPatches && !tc.dependencyFlag {
 				ctx = inventory.WithFeatureState(ctx, featureCheckerFor(FeatureFlagGetFilesRawPatch))
+			} else if tc.requestOff {
+				ctx = inventory.WithFeatureState(ctx, featureCheckerFor())
 			}
 
 			request := createMCPRequest(map[string]any{
@@ -1539,6 +1559,48 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 			assert.Equal(t, len(tc.patch)+len("File: large.go\n"), len(rawPatch))
 		})
 	}
+}
+
+func Test_GetPullRequestFilesRawPatchRegisteredModern(t *testing.T) {
+	patch := "@@ -1 +1 @@\n-old \"quoted\"\n+new \\path\n"
+	files := []*github.CommitFile{
+		{Filename: new("file.go"), Status: new("modified"), Patch: &patch},
+		{Filename: new("binary.png"), Status: new("modified")},
+	}
+	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetReposPullsFilesByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, files),
+	}))
+	deps := BaseDeps{Client: client}
+	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "v1"}, nil)
+	server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			return next(inventory.WithFeatureState(ctx, featureCheckerFor(FeatureFlagGetFilesRawPatch)), method, request)
+		}
+	})
+	tool := PullRequestRead(translations.NullTranslationHelper)
+	tool.RegisterFunc(server, deps)
+	session := connectCommentVisibilityClient(t, server, inventory.ProtocolVersionMultiRoundTrip)
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: tool.Tool.Name,
+		Arguments: map[string]any{
+			"method": "get_files", "owner": "owner", "repo": "repo", "pullNumber": 42,
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	require.Len(t, result.Content, 2)
+	metadata, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.JSONEq(t, `[{"filename":"file.go","status":"modified"},{"filename":"binary.png","status":"modified"}]`, metadata.Text)
+	raw, ok := result.Content[1].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Equal(t, "File: file.go\n"+patch, raw.Text)
+	structured, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	assert.JSONEq(t, metadata.Text, string(structured))
+	assert.NotContains(t, string(structured), "patch")
 }
 
 func Test_GetPullRequestCommits(t *testing.T) {

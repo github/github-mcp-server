@@ -440,14 +440,16 @@ func getPullRequestFiles(ctx context.Context, client *github.Client, deps ToolDe
 
 	minimalFiles := convertToMinimalPRFiles(files)
 
-	if inventory.ResolveFeature(ctx, nil, inventory.FeatureFlag(FeatureFlagGetFilesRawPatch)) {
-		return pullRequestFilesRawPatchResult(minimalFiles), &PullRequestReadOutput{Files: &minimalFiles}, nil
+	if deps.IsFeatureEnabled(ctx, FeatureFlagGetFilesRawPatch) {
+		result, metadata := pullRequestFilesRawPatchResult(minimalFiles)
+		inventory.PreserveToolHandlerContent(ctx)
+		return result, &PullRequestReadOutput{Files: &metadata}, nil
 	}
 
 	return MarshalledTextResult(minimalFiles), &PullRequestReadOutput{Files: &minimalFiles}, nil
 }
 
-func pullRequestFilesRawPatchResult(files []MinimalPRFile) *mcp.CallToolResult {
+func pullRequestFilesRawPatchResult(files []MinimalPRFile) (*mcp.CallToolResult, []MinimalPRFile) {
 	metadata := make([]MinimalPRFile, len(files))
 	copy(metadata, files)
 	for i := range metadata {
@@ -464,7 +466,7 @@ func pullRequestFilesRawPatchResult(files []MinimalPRFile) *mcp.CallToolResult {
 		})
 	}
 
-	return result
+	return result, metadata
 }
 
 // GetPullRequestCommits returns the commits on a pull request. Under lockdown
