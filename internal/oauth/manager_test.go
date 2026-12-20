@@ -83,7 +83,7 @@ func TestAuthenticateRotatesAndPreservesRefreshTokens(t *testing.T) {
 	f.refreshResponses = []fakeTokenResponse{
 		{accessToken: "ghu_first", refreshToken: "ghr_rotated", expiresIn: 3600, refreshTokenExpiresIn: 3600},
 		{accessToken: "ghu_second", expiresIn: 3600, refreshTokenExpiresIn: 3600},
-		{accessToken: "ghu_third", refreshToken: "ghr_rotated_again", expiresIn: 3600},
+		{accessToken: "ghu_third", refreshToken: "ghr_next", expiresIn: 3600},
 		{accessToken: "ghu_fourth", expiresIn: 3600},
 	}
 
@@ -113,14 +113,14 @@ func TestAuthenticateRotatesAndPreservesRefreshTokens(t *testing.T) {
 	assert.Equal(t, "ghr_rotated", currentToken().RefreshToken, "an omitted refresh token must preserve the prior token")
 	expireCurrentToken()
 	assert.Equal(t, "ghu_third", m.AccessToken())
-	assert.Equal(t, "ghr_rotated_again", currentToken().RefreshToken)
+	assert.Equal(t, "ghr_next", currentToken().RefreshToken)
 	expireCurrentToken()
 	assert.Equal(t, "ghu_fourth", m.AccessToken())
 	assert.Equal(t, []string{
 		"ghr_initial",
 		"ghr_rotated",
 		"ghr_rotated",
-		"ghr_rotated_again",
+		"ghr_next",
 	}, f.recordedRefreshRequests())
 	assert.Equal(t, []string{
 		"authorization_code",
