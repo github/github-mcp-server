@@ -15,13 +15,21 @@ import (
 // panic (for example a nil pointer dereference on an unexpected API response)
 // terminates the whole process: every stdio session, or every client of the
 // HTTP server, loses its connection because of one tool call.
-func recoverToolPanic(toolName string) ToolHandlerMiddleware {
+func recoverToolPanic(toolName string, deps any) ToolHandlerMiddleware {
 	return func(next mcp.ToolHandler) mcp.ToolHandler {
 		return func(ctx context.Context, req *mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
 			defer func() {
-				if r := recover(); r != nil {
-					slog.ErrorContext(ctx, "tool handler panicked", "tool", toolName, "panic", fmt.Sprint(r),
-						"stack", string(debug.Stack()))
+				if panicValue := recover(); panicValue != nil {
+					logger := slog.Default()
+					if loggerDeps, ok := deps.(interface {
+						Logger(context.Context) *slog.Logger
+					}); ok {
+						if configuredLogger := loggerDeps.Logger(ctx); configuredLogger != nil {
+							logger = configuredLogger
+						}
+					}
+					logger.ErrorContext(ctx, "tool handler panicked", "tool", toolName,
+						"panic_type", fmt.Sprintf("%T", panicValue), "stack", string(debug.Stack()))
 					result = &mcp.CallToolResult{
 						IsError: true,
 						Content: []mcp.Content{&mcp.TextContent{
