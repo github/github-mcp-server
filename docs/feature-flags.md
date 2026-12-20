@@ -43,6 +43,16 @@ and assignment. It is off by default, including in Insiders Mode. Opt in with
 `--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
 the remote header or URL query parameter described above.
 
+## Copilot assignment approval
+
+The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
+require user approval before assigning issues. It is off by default and is not
+enabled automatically in Insiders Mode. Opt in explicitly with
+`--features=copilot_assignment_approval` or
+`GITHUB_FEATURES=copilot_assignment_approval` locally, or with
+`X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
+parameter) on remote servers.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
