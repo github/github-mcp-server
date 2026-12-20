@@ -99,6 +99,9 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	if backends == nil {
 		backends = RESTEventBackends(deps.GetClient)
 	}
+	if cfg.EventForwarding != nil {
+		backends = cfg.EventForwarding.Wrap(backends)
+	}
 	registry, err := NewEventsRegistry(backends, EventAccess{
 		ToolConfigured: func(name string) bool { return configured[name] },
 		Lockdown:       deps.GetFlags(ctx).LockdownMode,

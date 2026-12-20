@@ -79,6 +79,10 @@ type MCPServerConfig struct {
 	// payloads and event IDs stay those of this package.
 	EventBackends EventBackends
 
+	// EventForwarding, when non-nil, gates event pollers on webhook
+	// forwarding, whichever backend supplies them. See EventForwarding.
+	EventForwarding *EventForwarding
+
 	// TokenScopes contains the OAuth scopes available to the token.
 	// When non-nil, tools requiring scopes not in this list will be hidden.
 	// This is used for PAT scope filtering where we can't issue scope challenges.

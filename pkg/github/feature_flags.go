@@ -67,6 +67,13 @@ const FeatureFlagFilesExtension = "files_extension"
 // and is not part of insiders mode.
 const FeatureFlagEvents = "events"
 
+// FeatureFlagEventsForwarding lets the local stdio server create a webhook on
+// repositories whose events are polled, and receive its deliveries over
+// GitHub's websocket forwarder, to learn of changes without polling the API.
+// It acts only together with FeatureFlagEvents. It changes repository
+// settings, so it is an explicit opt-in and is not part of insiders mode.
+const FeatureFlagEventsForwarding = "events_forwarding"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -90,6 +97,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagSkillsExtension,
 	FeatureFlagFilesExtension,
 	FeatureFlagEvents,
+	FeatureFlagEventsForwarding,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.

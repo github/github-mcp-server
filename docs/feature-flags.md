@@ -228,12 +228,72 @@ serves `pkg/github` through its own HTTP front end still gets the `-32020`
 error from the method handler, but the SDK then answers with HTTP `200`; it
 can call `events.ValidateNameHeader` before routing to return `400`.
 
-Polling is the OSS backend only. Event definitions, validation, identifiers and
-cursor handling live in `pkg/events` and the contracts in
-`pkg/github/events_contracts.go`, separate from the REST pollers. An integrator
-can supply different backends for the same contracts through
+Polling the REST API is the OSS source of occurrences. Event definitions,
+validation, identifiers and cursor handling live in `pkg/events` and the
+contracts in `pkg/github/events_contracts.go`, separate from the REST pollers.
+An integrator can supply different backends for the same contracts through
 `MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
 nil, is not listed, and does not change what clients see for the others.
+
+### Webhook forwarding (stdio, optional)
+
+Polling spends API requests even when nothing happens, and it only notices a
+change on the next poll. The separate `events_forwarding` flag, which also needs
+`events`, lets the stdio server hear about changes through a webhook instead and
+read the API only when something may have changed:
+
+```bash
+github-mcp-server stdio --features=events,events_forwarding --toolsets=actions,issues
+```
+
+It is **off by default, including in Insiders mode**, because it creates
+repository webhooks. For each repository you poll an event for, it creates one
+temporary webhook of the kind `gh webhook forward` uses (natively; the server
+never runs or needs the `gh` CLI), connects to GitHub's forwarding socket and
+activates the hook. It is used only where the token can do that: it needs admin
+rights on the repository and a token that may manage repository webhooks
+(`repo`, `admin:repo_hook` or `write:repo_hook`). Everywhere else, and in
+read-only mode (which must not create webhooks), events are polled exactly as
+without the flag. Organization webhooks are not used.
+
+A delivery is only a hint. Occurrences are always read from the REST API by the
+same pollers, so `eventId`s, payloads and cursors are identical with and without
+forwarding (issue webhook payloads carry no issue event ID, so they could not be
+used directly), the two never disagree, and a client can switch between them
+mid-stream. What changes is when the API is read:
+
+- While a repository's link is up, a poll that no delivery has touched, whose
+  cursor is the one the last read returned, is answered without any API request,
+  and `nextPollMs` is 5 seconds.
+- A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
+  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
+  of that issue or run read the API.
+- Polling resumes at once, with its usual `nextPollMs`, while the link is down.
+  After a reconnect, the first poll of each subscription reads the API, so
+  nothing delivered during the gap is missed.
+- Each subscription is read from the API at least every 5 minutes whatever
+  forwarding reports, which bounds how long a delivery GitHub never sent can
+  hide a change.
+
+Things to know:
+
+- It relies on a beta GitHub mechanism that is not publicly documented: its
+  behavior can change, and it has been verified with OAuth tokens only, not with
+  classic or fine-grained personal access tokens. If it is refused, the
+  repository falls back to polling and is retried with a growing delay.
+- Hooks are removed when the connection closes, on exit (the server waits up to
+  10 seconds for this) and, if the process is killed, by GitHub when the socket
+  drops. A hook that was created but never connected is not removed by GitHub;
+  the server deletes such a hook when a connection fails and reuses an inactive
+  one at least two minutes old. A repository allows one such hook, so a second
+  process, `gh webhook forward` included, on the same repository makes this
+  server fall back to polling there.
+- At most 10 repositories are forwarded at once, and a repository is released
+  after 10 minutes without polling.
+- The token is sent only to the forwarding address GitHub returns, and only if
+  it is a `wss` address on the same parent domain as the API host.
+- GitHub Enterprise Server and organization-owned forwarding have not been
+  tested.
 
 ## Declaring tool availability
 
