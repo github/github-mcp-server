@@ -207,6 +207,11 @@ func TestResolveFeatureFlags(t *testing.T) {
 			expectedFlags:   []string{FeatureFlagAgentAutomations},
 		},
 		{
+			name:            "localized tool titles can be directly enabled",
+			enabledFeatures: []string{FeatureFlagLocalizedToolTitles},
+			expectedFlags:   []string{FeatureFlagLocalizedToolTitles},
+		},
+		{
 			name:            "insiders does not enable user-only allowed flags",
 			enabledFeatures: nil,
 			insidersMode:    true,
@@ -217,6 +222,12 @@ func TestResolveFeatureFlags(t *testing.T) {
 			enabledFeatures: nil,
 			insidersMode:    true,
 			unexpectedFlags: []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "insiders does not enable localized tool titles",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagLocalizedToolTitles},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",

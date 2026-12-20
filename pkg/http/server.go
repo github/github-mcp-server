@@ -132,6 +132,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 	defer stop()
 
 	t, dumpTranslations := translations.TranslationHelper()
+	t = translations.WithToolTitleLanguage(
+		t,
+		os.Getenv(translations.ToolTitleLanguageEnv),
+		github.ResolveFeatureFlags(cfg.EnabledFeatures, cfg.InsidersMode)[github.FeatureFlagLocalizedToolTitles],
+	)
 
 	logLevel, err := httpLogLevel(cfg.LogLevel, cfg.LogFilePath)
 	if err != nil {
