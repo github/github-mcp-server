@@ -38,6 +38,11 @@ linters:
       - linters:
           - revive
         text: "var-naming: avoid package names that conflict with Go standard library package names"
+      # These Spanish words in localized titles are not English misspellings.
+      - path: ^pkg/translations/tool_titles\.go$
+        linters:
+          - misspell
+        text: '`(Administrar|secretos|dependencias|versiones|revisiones)` is a misspelling'
   settings:
     modernize:
       disable:
