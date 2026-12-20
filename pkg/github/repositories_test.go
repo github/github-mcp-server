@@ -4370,7 +4370,8 @@ func Test_DeleteFile(t *testing.T) {
 	assert.Contains(t, schema.Properties, "path")
 	assert.Contains(t, schema.Properties, "message")
 	assert.Contains(t, schema.Properties, "branch")
-	// SHA is no longer required since we're using Git Data API
+	// SHA is an optional precondition, so existing callers keep working
+	assert.Contains(t, schema.Properties, "sha")
 	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "path", "message", "branch"})
 
 	// Setup mock objects for Git Data API
@@ -4418,6 +4419,17 @@ func Test_DeleteFile(t *testing.T) {
 				WithRequestMatch(
 					GetReposGitCommitsByOwnerByRepoByCommitSHA,
 					mockCommit,
+				),
+				// Look up the file in the base tree
+				WithRequestMatchHandler(
+					GetReposGitTreesByOwnerByRepoByTree,
+					http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						entry := &github.TreeEntry{Path: new("docs"), Type: new("tree"), SHA: new("docs-tree")}
+						if strings.HasSuffix(r.URL.Path, "/docs-tree") {
+							entry = &github.TreeEntry{Path: new("example.md"), Type: new("blob"), SHA: new("blob123")}
+						}
+						mockResponse(t, http.StatusOK, &github.Tree{Entries: []*github.TreeEntry{entry}})(w, r)
+					}),
 				),
 				// Create tree
 				WithRequestMatchHandler(
@@ -4534,6 +4546,121 @@ func Test_DeleteFile(t *testing.T) {
 			commitSHA, ok := commit["sha"].(string)
 			require.True(t, ok)
 			assert.Equal(t, tc.expectedCommitSHA, commitSHA)
+		})
+	}
+}
+
+func Test_DeleteFile_Guards(t *testing.T) {
+	serverTool := DeleteFile(translations.NullTranslationHelper)
+
+	blobSHA := strings.Repeat("a", 40)
+	linkSHA := strings.Repeat("b", 40)
+
+	// The trees reachable from the base commit. Looking up anything else, such
+	// as the branch name, fails the test: the branch can move between requests.
+	trees := map[string]*github.Tree{
+		"base-tree": {Entries: []*github.TreeEntry{
+			{Path: new("docs"), Mode: new("040000"), Type: new("tree"), SHA: new("docs-tree")},
+			{Path: new("latest"), Mode: new(gitSymlinkMode), Type: new("blob"), SHA: new(linkSHA)},
+			{Path: new("vendored"), Mode: new(gitSubmoduleMode), Type: new("commit"), SHA: new(strings.Repeat("c", 40))},
+		}},
+		"docs-tree": {Entries: []*github.TreeEntry{
+			{Path: new("example.md"), Mode: new("100644"), Type: new("blob"), SHA: new(blobSHA)},
+		}},
+	}
+
+	tests := []struct {
+		name string
+		path string
+		sha  string
+		// treeStatus overrides the status of the tree lookup when set.
+		treeStatus int
+		// expectedErrMsg is empty when the file should be deleted.
+		expectedErrMsg string
+	}{
+		{name: "file without sha", path: "docs/example.md"},
+		{name: "file with current sha", path: "docs/example.md", sha: blobSHA},
+		{name: "file with stale sha", path: "docs/example.md", sha: strings.Repeat("d", 40), expectedErrMsg: "Current file SHA is " + blobSHA},
+		{name: "symlink without sha", path: "latest"},
+		{name: "symlink with its own sha", path: "latest", sha: linkSHA},
+		{name: "symlink with stale sha", path: "latest", sha: blobSHA, expectedErrMsg: "Current file SHA is " + linkSHA},
+		{name: "directory", path: "docs", expectedErrMsg: "Path docs is a directory, not a file"},
+		{name: "directory with trailing slash", path: "docs/", expectedErrMsg: "Path docs is a directory, not a file"},
+		{name: "directory with its own tree sha", path: "docs", sha: "docs-tree", expectedErrMsg: "Path docs is a directory, not a file"},
+		{name: "submodule", path: "vendored", expectedErrMsg: "Path vendored is a submodule, not a file"},
+		{name: "missing file", path: "docs/missing.md", expectedErrMsg: "Path docs/missing.md does not exist on branch main"},
+		{name: "path below a file", path: "docs/example.md/child", expectedErrMsg: "does not exist on branch main"},
+		{name: "path through a symlink", path: "latest/example.md", expectedErrMsg: "does not exist on branch main"},
+		{name: "tree lookup fails", path: "docs/example.md", treeStatus: http.StatusInternalServerError, expectedErrMsg: "failed to verify file"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes []string
+			recordWrite := func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					writes = append(writes, r.Method+" "+r.URL.Path)
+					next(w, r)
+				}
+			}
+			client := mustNewGHClient(t, NewMockedHTTPClient(
+				WithRequestMatch(GetReposGitRefByOwnerByRepoByRef, &github.Reference{
+					Ref:    new("refs/heads/main"),
+					Object: &github.GitObject{SHA: new("base-commit")},
+				}),
+				WithRequestMatch(GetReposGitCommitsByOwnerByRepoByCommitSHA, &github.Commit{
+					SHA:  new("base-commit"),
+					Tree: &github.Tree{SHA: new("base-tree")},
+				}),
+				WithRequestMatchHandler(GetReposGitTreesByOwnerByRepoByTree, func(w http.ResponseWriter, r *http.Request) {
+					if tc.treeStatus != 0 {
+						mockResponse(t, tc.treeStatus, map[string]string{"message": "lookup failed"})(w, r)
+						return
+					}
+					sha := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+					if !assert.Contains(t, trees, sha, "lookup must stay within the base commit's tree") {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					mockResponse(t, http.StatusOK, trees[sha])(w, r)
+				}),
+				WithRequestMatchHandler(PostReposGitTreesByOwnerByRepo, recordWrite(
+					expectRequestBody(t, map[string]any{
+						"base_tree": "base-tree",
+						"tree": []any{
+							map[string]any{"path": tc.path, "mode": "100644", "type": "blob", "sha": nil},
+						},
+					}).andThen(mockResponse(t, http.StatusCreated, &github.Tree{SHA: new("new-tree")})),
+				)),
+				WithRequestMatchHandler(PostReposGitCommitsByOwnerByRepo, recordWrite(
+					mockResponse(t, http.StatusCreated, &github.Commit{SHA: new("new-commit")}),
+				)),
+				WithRequestMatchHandler(PatchReposGitRefsByOwnerByRepoByRef, recordWrite(
+					expectRequestBody(t, map[string]any{"sha": "new-commit", "force": false}).
+						andThen(mockResponse(t, http.StatusOK, &github.Reference{})),
+				)),
+			))
+			deps := BaseDeps{Client: client}
+			args := map[string]any{
+				"owner": "owner", "repo": "repo", "path": tc.path,
+				"message": "Delete", "branch": "main",
+			}
+			if tc.sha != "" {
+				args["sha"] = tc.sha
+			}
+			request := createMCPRequest(args)
+
+			result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+
+			if tc.expectedErrMsg != "" {
+				assert.Empty(t, writes, "a refused deletion must not write anything")
+				require.True(t, result.IsError, "expected the deletion to be refused")
+				assert.Contains(t, getTextResult(t, result).Text, tc.expectedErrMsg)
+				return
+			}
+			require.False(t, result.IsError, getTextResult(t, result).Text)
+			assert.Len(t, writes, 3)
 		})
 	}
 }

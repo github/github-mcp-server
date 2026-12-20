@@ -57,6 +57,7 @@ type DeleteFileInput struct {
 	Path    string `json:"path"`
 	Message string `json:"message"`
 	Branch  string `json:"branch"`
+	SHA     string `json:"sha,omitempty"`
 }
 
 type CreateBranchInput struct {
