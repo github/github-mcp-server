@@ -931,6 +931,19 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 
+			// Validate the draft title before owner detection. Detection calls
+			// GitHub when owner_type is omitted, and a blank title should fail
+			// without that lookup.
+			if method == projectsMethodAddProjectDraftIssue {
+				title, err := RequiredParam[string](args, "title")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				if strings.TrimSpace(title) == "" {
+					return utils.NewToolResultError("title must not be blank"), nil, nil
+				}
+			}
+
 			client, err := deps.GetClient(ctx)
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil

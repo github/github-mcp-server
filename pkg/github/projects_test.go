@@ -1469,6 +1469,33 @@ func Test_ProjectsWrite_AddProjectDraftIssue(t *testing.T) {
 		assert.Contains(t, textContent.Text, "title must not be blank")
 	})
 
+	t.Run("blank title without owner_type makes no API call", func(t *testing.T) {
+		restClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			"": func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected REST call: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+		})
+		gqlClient := githubv4.NewClient(githubv4mock.NewMockedHTTPClient())
+		deps := BaseDeps{
+			Client:    mustNewGHClient(t, restClient),
+			GQLClient: gqlClient,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"project_number": float64(1),
+			"title":          "   ",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		textContent := getTextResult(t, result)
+		assert.Contains(t, textContent.Text, "title must not be blank")
+	})
+
 	t.Run("mutation error", func(t *testing.T) {
 		mockedClient := githubv4mock.NewMockedHTTPClient(
 			githubv4mock.NewQueryMatcher(
