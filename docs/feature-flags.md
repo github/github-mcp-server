@@ -35,6 +35,16 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Copilot assignment approval
+
+The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
+require user approval before assigning issues. It is off by default and is not
+enabled automatically in Insiders Mode. Opt in explicitly with
+`--features=copilot_assignment_approval` or
+`GITHUB_FEATURES=copilot_assignment_approval` locally, or with
+`X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
+parameter) on remote servers.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills

@@ -230,6 +230,17 @@ func TestResolveFeatureFlags(t *testing.T) {
 			unexpectedFlags: []string{FeatureFlagGetFilesRawPatch},
 		},
 		{
+			name:            "insiders mode does not enable copilot assignment approval",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "copilot assignment approval can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagCopilotAssignmentApproval},
+			expectedFlags:   []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
 			name:            "explicit plus insiders deduplicates",
 			enabledFeatures: []string{FeatureFlagCSVOutput},
 			insidersMode:    true,
