@@ -900,8 +900,8 @@ function CreateIssueApp() {
       setTitle(toolInput.title as string);
       prefillApplied.current.title = true;
     }
-    if (toolInput?.body && !prefillApplied.current.body) {
-      setBody(toolInput.body as string);
+    if (typeof toolInput?.body === "string" && !prefillApplied.current.body) {
+      setBody(toolInput.body);
       prefillApplied.current.body = true;
     }
   }, [toolInput]);
@@ -1064,6 +1064,11 @@ function CreateIssueApp() {
 
       if (isUpdateMode && issueNumber) {
         params.issue_number = issueNumber;
+      }
+      // An empty body clears the issue's body, so leave it out unless the form
+      // was showing a body: the existing one may not have loaded.
+      if (isUpdateMode && !params.body && !prefillApplied.current.body) {
+        delete params.body;
       }
 
       if (!isUpdateMode && selectedStatus) {
