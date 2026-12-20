@@ -3,9 +3,11 @@ package github
 import (
 	"context"
 	"crypto/sha1" //nolint:gosec // Git object IDs use SHA-1 by definition.
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"net/http"
 	"net/url"
 	pathpkg "path"
@@ -174,7 +176,7 @@ func inspectRepositoryFile(ctx context.Context, client *github.Client, owner, re
 		if !looksLikeSHA(file.GetSHA()) {
 			return nil, nil, fmt.Errorf("contents API returned malformed Git blob SHA %q", file.GetSHA())
 		}
-		if strings.EqualFold(gitBlobSHA(content), file.GetSHA()) {
+		if gitBlobSHAMatches(content, file.GetSHA()) {
 			return &repositoryFileRead{Content: content, ContentAvailable: true}, nil, nil
 		}
 		target, resp, err := getVerifiedBlob(ctx, client, owner, repo, file.GetSHA())
@@ -226,10 +228,24 @@ func repositoryContentBytes(file *github.RepositoryContent) ([]byte, bool, error
 }
 
 func gitBlobSHA(content []byte) string {
-	hash := sha1.New() //nolint:gosec // Git object IDs use SHA-1 by definition.
-	_, _ = fmt.Fprintf(hash, "blob %d\x00", len(content))
-	_, _ = hash.Write(content)
-	return hex.EncodeToString(hash.Sum(nil))
+	return hashGitBlob(sha1.New(), content) //nolint:gosec // Git object IDs use SHA-1 by definition.
+}
+
+// gitBlobSHAMatches reports whether content hashes to sha as a Git blob. The
+// hash function follows the length of sha: 64 characters means a SHA-256
+// repository, otherwise SHA-1.
+func gitBlobSHAMatches(content []byte, sha string) bool {
+	h := sha1.New() //nolint:gosec // Git object IDs use SHA-1 by definition.
+	if len(sha) == sha256.Size*2 {
+		h = sha256.New()
+	}
+	return strings.EqualFold(hashGitBlob(h, content), sha)
+}
+
+func hashGitBlob(h hash.Hash, content []byte) string {
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func getVerifiedBlob(ctx context.Context, client *github.Client, owner, repo, sha string) ([]byte, *github.Response, error) {
@@ -243,7 +259,7 @@ func getVerifiedBlob(ctx context.Context, client *github.Client, owner, repo, sh
 	if err != nil {
 		return nil, resp, err
 	}
-	if !strings.EqualFold(gitBlobSHA(content), sha) {
+	if !gitBlobSHAMatches(content, sha) {
 		return nil, nil, fmt.Errorf("blob returned by the Git Blobs API does not match SHA %q", sha)
 	}
 	return content, nil, nil
@@ -431,9 +447,9 @@ func filterPaths(entries []*github.TreeEntry, path string, maxResults int) []str
 }
 
 // looksLikeSHA returns true if the string appears to be a Git commit SHA.
-// A SHA is a 40-character hexadecimal string.
+// A SHA is a 40-character (SHA-1) or 64-character (SHA-256) hexadecimal string.
 func looksLikeSHA(s string) bool {
-	if len(s) != 40 {
+	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
 	for _, c := range s {
@@ -452,7 +468,7 @@ func looksLikeSHA(s string) bool {
 //  1. If a specific commit `sha` is provided, it takes precedence and is used directly,
 //     and all reference resolution is skipped.
 //
-//     1a. If `sha` is empty but `ref` looks like a commit SHA (40 hexadecimal characters),
+//     1a. If `sha` is empty but `ref` looks like a commit SHA (40 or 64 hexadecimal characters),
 //     it is returned as-is without any API calls or reference resolution.
 //
 //  2. If no `sha` is provided and `ref` does not look like a SHA, the function resolves
