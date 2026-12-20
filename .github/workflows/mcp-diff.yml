@@ -66,6 +66,7 @@ jobs:
           start_command: go run ./cmd/github-mcp-server stdio
           env_vars: |
             GITHUB_PERSONAL_ACCESS_TOKEN=test-token
+            GITHUB_MCP_TOOL_TITLE_LANGUAGE=es
           configurations: ${{ steps.configs.outputs.configurations }}
 
       - name: Upload MCP Diff JSON report (stdio)
@@ -145,7 +146,7 @@ jobs:
             mkdir -p pkg/github/ui_dist
             cp "${RUNNER_TEMP}"/ui_dist/*.html pkg/github/ui_dist/
             go build -o bin/github-mcp-server ./cmd/github-mcp-server
-          http_start_command: ./bin/github-mcp-server http --port 8082
+          http_start_command: GITHUB_MCP_TOOL_TITLE_LANGUAGE=es ./bin/github-mcp-server http --port 8082
           http_startup_wait_ms: "5000"
           configurations: ${{ steps.configs.outputs.configurations }}
 
