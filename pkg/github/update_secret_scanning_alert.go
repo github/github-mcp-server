@@ -65,7 +65,7 @@ func UpdateSecretScanningAlert(t translations.TranslationHelperFunc) inventory.S
 					"GitHub-supported patterns retain validator-managed validity and cannot be overridden through this endpoint. "+
 					"Requires repository secret scanning write access. Delegated dismissal may require Secret scanning alert dismissal requests write permission and an authorized reviewer; API policy failures are returned without bypass."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_SECRET_SCANNING_ALERT_USER_TITLE", "Update secret scanning alert"),
+				Title:           t(translations.ToolTitleKeyUpdateSecretScanningAlert, "Update secret scanning alert"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),

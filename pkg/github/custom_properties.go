@@ -33,7 +33,7 @@ func customPropertiesReadLegacy(t translations.TranslationHelperFunc) inventory.
 			Name:        "custom_properties_read",
 			Description: t("TOOL_CUSTOM_PROPERTIES_READ_DESCRIPTION", "Read custom properties at the repository, organization, or enterprise level. At the repository level this returns the property values assigned to a repository; at the organization and enterprise levels it returns the property definitions (schema). Select the level with the 'level' parameter."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CUSTOM_PROPERTIES_READ_USER_TITLE", "Read custom properties"),
+				Title:        t(translations.ToolTitleKeyCustomPropertiesRead, "Read custom properties"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -151,7 +151,7 @@ func customPropertiesWriteLegacy(t translations.TranslationHelperFunc) inventory
 			Name:        "custom_properties_write",
 			Description: t("TOOL_CUSTOM_PROPERTIES_WRITE_DESCRIPTION", "Create or update custom properties at the repository, organization, or enterprise level. At the repository level this sets the property values on a repository (the properties must already be defined for the organization). Organization and enterprise definition writes preserve omitted writable fields by reading current definitions immediately before updating; concurrent definition updates remain last-write-wins. Select the level with the 'level' parameter."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CUSTOM_PROPERTIES_WRITE_USER_TITLE", "Set custom properties"),
+				Title:        t(translations.ToolTitleKeyCustomPropertiesWrite, "Set custom properties"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{

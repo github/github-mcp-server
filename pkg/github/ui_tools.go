@@ -37,7 +37,7 @@ func UIGet(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: uiGetOutputSchema(),
 			Description:  t("TOOL_UI_GET_DESCRIPTION", "Fetch UI data for MCP Apps (labels, assignees, milestones, issue types, branches, issue fields, reviewers)."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_UI_GET_USER_TITLE", "Get UI data"),
+				Title:        t(translations.ToolTitleKeyUIGet, "Get UI data"),
 				ReadOnlyHint: true,
 			},
 			// ui_get only backs MCP App views; declaring app-only visibility keeps

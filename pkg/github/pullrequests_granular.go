@@ -185,7 +185,7 @@ func GranularUpdatePullRequestDraftState(t translations.TranslationHelperFunc) i
 			Name:        "update_pull_request_draft_state",
 			Description: t("TOOL_UPDATE_PULL_REQUEST_DRAFT_STATE_DESCRIPTION", "Mark a pull request as draft or ready for review."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_PULL_REQUEST_DRAFT_STATE_USER_TITLE", "Update Pull Request Draft State"),
+				Title:           t(translations.ToolTitleKeyUpdatePullRequestDraftState, "Update Pull Request Draft State"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -272,7 +272,7 @@ func GranularRequestPullRequestReviewers(t translations.TranslationHelperFunc) i
 			Name:        "request_pull_request_reviewers",
 			Description: t("TOOL_REQUEST_PULL_REQUEST_REVIEWERS_DESCRIPTION", "Request reviewers for a pull request."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REQUEST_PULL_REQUEST_REVIEWERS_USER_TITLE", "Request Pull Request Reviewers"),
+				Title:           t(translations.ToolTitleKeyRequestPullRequestReviewers, "Request Pull Request Reviewers"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -351,7 +351,7 @@ func GranularCreatePullRequestReview(t translations.TranslationHelperFunc) inven
 			Name:        "create_pull_request_review",
 			Description: t("TOOL_CREATE_PULL_REQUEST_REVIEW_DESCRIPTION", "Create a review on a pull request. If event is provided, the review is submitted immediately; otherwise a pending review is created."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_CREATE_PULL_REQUEST_REVIEW_USER_TITLE", "Create Pull Request Review"),
+				Title:           t(translations.ToolTitleKeyCreatePullRequestReview, "Create Pull Request Review"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -408,7 +408,7 @@ func GranularSubmitPendingPullRequestReview(t translations.TranslationHelperFunc
 			Name:        "submit_pending_pull_request_review",
 			Description: t("TOOL_SUBMIT_PENDING_PULL_REQUEST_REVIEW_DESCRIPTION", "Submit a pending pull request review."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_SUBMIT_PENDING_PULL_REQUEST_REVIEW_USER_TITLE", "Submit Pending Pull Request Review"),
+				Title:           t(translations.ToolTitleKeySubmitPendingPullRequestReview, "Submit Pending Pull Request Review"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -457,7 +457,7 @@ func GranularDeletePendingPullRequestReview(t translations.TranslationHelperFunc
 			Name:        "delete_pending_pull_request_review",
 			Description: t("TOOL_DELETE_PENDING_PULL_REQUEST_REVIEW_DESCRIPTION", "Delete a pending pull request review."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_DELETE_PENDING_PULL_REQUEST_REVIEW_USER_TITLE", "Delete Pending Pull Request Review"),
+				Title:           t(translations.ToolTitleKeyDeletePendingPullRequestReview, "Delete Pending Pull Request Review"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),
@@ -502,7 +502,7 @@ func GranularAddPullRequestReviewComment(t translations.TranslationHelperFunc) i
 			Name:        "add_pull_request_review_comment",
 			Description: t("TOOL_ADD_PULL_REQUEST_REVIEW_COMMENT_DESCRIPTION", "Add a review comment to the current user's pending pull request review."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ADD_PULL_REQUEST_REVIEW_COMMENT_USER_TITLE", "Add Pull Request Review Comment"),
+				Title:           t(translations.ToolTitleKeyAddPullRequestReviewComment, "Add Pull Request Review Comment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -600,7 +600,7 @@ func GranularResolveReviewThread(t translations.TranslationHelperFunc, opts ...T
 			Name:        "resolve_review_thread",
 			Description: t("TOOL_RESOLVE_REVIEW_THREAD_DESCRIPTION", "Resolve a review thread on a pull request. Resolving an already-resolved thread is a no-op."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_RESOLVE_REVIEW_THREAD_USER_TITLE", "Resolve Review Thread"),
+				Title:           t(translations.ToolTitleKeyResolveReviewThread, "Resolve Review Thread"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -645,7 +645,7 @@ func GranularUnresolveReviewThread(t translations.TranslationHelperFunc) invento
 			Name:        "unresolve_review_thread",
 			Description: t("TOOL_UNRESOLVE_REVIEW_THREAD_DESCRIPTION", "Unresolve a previously resolved review thread on a pull request. Unresolving an already-unresolved thread is a no-op."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UNRESOLVE_REVIEW_THREAD_USER_TITLE", "Unresolve Review Thread"),
+				Title:           t(translations.ToolTitleKeyUnresolveReviewThread, "Unresolve Review Thread"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -688,7 +688,7 @@ func GranularAddPullRequestReviewCommentReaction(t translations.TranslationHelpe
 			OutputSchema: minimalPullRequestCommentReactionSchema(),
 			Description:  t("TOOL_ADD_PULL_REQUEST_REVIEW_COMMENT_REACTION_DESCRIPTION", "Add a reaction to a pull request review comment."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ADD_PULL_REQUEST_REVIEW_COMMENT_REACTION_USER_TITLE", "Add Pull Request Review Comment Reaction"),
+				Title:           t(translations.ToolTitleKeyAddPullRequestReviewCommentReaction, "Add Pull Request Review Comment Reaction"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -757,7 +757,7 @@ func GranularRemovePullRequestReviewCommentReaction(t translations.TranslationHe
 			Name:        "remove_pull_request_review_comment_reaction",
 			Description: t("TOOL_REMOVE_PULL_REQUEST_REVIEW_COMMENT_REACTION_DESCRIPTION", "Remove a reaction from a pull request review comment."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REMOVE_PULL_REQUEST_REVIEW_COMMENT_REACTION_USER_TITLE", "Remove Pull Request Review Comment Reaction"),
+				Title:           t(translations.ToolTitleKeyRemovePullRequestReviewCommentReaction, "Remove Pull Request Review Comment Reaction"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),

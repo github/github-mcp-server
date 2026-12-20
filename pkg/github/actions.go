@@ -204,7 +204,7 @@ func ActionsList(t translations.TranslationHelperFunc) inventory.ServerTool {
 Use this tool to list workflows in a repository, or list workflow runs, jobs, and artifacts for a specific workflow or workflow run.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ACTIONS_LIST_USER_TITLE", "List GitHub Actions workflows in a repository"),
+				Title:        t(translations.ToolTitleKeyActionsList, "List GitHub Actions workflows in a repository"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -385,7 +385,7 @@ func ActionsGet(t translations.TranslationHelperFunc) inventory.ServerTool {
 Use this tool to get details about individual workflows, workflow runs, jobs, and artifacts by their unique IDs.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ACTIONS_GET_USER_TITLE", "Get details of GitHub Actions resources (workflows, workflow runs, jobs, and artifacts)"),
+				Title:        t(translations.ToolTitleKeyActionsGet, "Get details of GitHub Actions resources (workflows, workflow runs, jobs, and artifacts)"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -484,7 +484,7 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 			OutputSchema: actionsRunTriggerOutputSchema(),
 			Description:  t("TOOL_ACTIONS_RUN_TRIGGER_DESCRIPTION", "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, and deleting workflow run logs."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ACTIONS_RUN_TRIGGER_USER_TITLE", "Trigger GitHub Actions workflow actions"),
+				Title:           t(translations.ToolTitleKeyActionsRunTrigger, "Trigger GitHub Actions workflow actions"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
@@ -579,7 +579,7 @@ Use this tool to retrieve logs for a specific job or all failed jobs in a workfl
 For single job logs, provide job_id. For all failed jobs in a run, provide run_id with failed_only=true.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_JOB_LOGS_CONSOLIDATED_USER_TITLE", "Get GitHub Actions workflow job logs"),
+				Title:        t(translations.ToolTitleKeyGetJobLogsConsolidated, "Get GitHub Actions workflow job logs"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{

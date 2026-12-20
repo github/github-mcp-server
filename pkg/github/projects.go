@@ -294,7 +294,7 @@ func ProjectsList(t translations.TranslationHelperFunc) inventory.ServerTool {
 Use this tool to list projects for a user or organization, or list project fields, items, views, and status updates for a specific project.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_PROJECTS_LIST_USER_TITLE", "List GitHub Projects resources"),
+				Title:        t(translations.ToolTitleKeyProjectsList, "List GitHub Projects resources"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -461,7 +461,7 @@ func ProjectsGet(t translations.TranslationHelperFunc) inventory.ServerTool {
 Use this tool to get details about individual projects, project fields, project items, and project views by their unique IDs.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_PROJECTS_GET_USER_TITLE", "Get details of GitHub Projects resources"),
+				Title:        t(translations.ToolTitleKeyProjectsGet, "Get details of GitHub Projects resources"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -739,7 +739,7 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: projectsWriteOutputSchema(),
 			Description:  t("TOOL_PROJECTS_WRITE_DESCRIPTION", "Create and manage GitHub Projects: create projects, add/update/delete items, bulk-update many items at once, manage views, create status updates, and add iteration fields."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_PROJECTS_WRITE_USER_TITLE", "Manage GitHub Projects"),
+				Title:           t(translations.ToolTitleKeyProjectsWrite, "Manage GitHub Projects"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},

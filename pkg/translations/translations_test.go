@@ -1,6 +1,7 @@
 package translations
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,7 +23,7 @@ func TestWithToolTitleLanguage(t *testing.T) {
 			name:         "Spanish",
 			language:     "es",
 			enabled:      true,
-			key:          "TOOL_GET_ME_USER_TITLE",
+			key:          ToolTitleKeyGetMe,
 			defaultValue: "Get my user profile",
 			want:         "Obtener mi perfil de usuario",
 		},
@@ -30,14 +31,14 @@ func TestWithToolTitleLanguage(t *testing.T) {
 			name:         "French",
 			language:     "fr",
 			enabled:      true,
-			key:          "TOOL_GET_ME_USER_TITLE",
+			key:          ToolTitleKeyGetMe,
 			defaultValue: "Get my user profile",
 			want:         "Obtenir mon profil utilisateur",
 		},
 		{
 			name:         "disabled preserves default",
 			language:     "es",
-			key:          "TOOL_GET_ME_USER_TITLE",
+			key:          ToolTitleKeyGetMe,
 			defaultValue: "Get my user profile",
 			want:         "Get my user profile",
 		},
@@ -45,7 +46,7 @@ func TestWithToolTitleLanguage(t *testing.T) {
 			name:         "unsupported language preserves default",
 			language:     "ja",
 			enabled:      true,
-			key:          "TOOL_GET_ME_USER_TITLE",
+			key:          ToolTitleKeyGetMe,
 			defaultValue: "Get my user profile",
 			want:         "Get my user profile",
 		},
@@ -76,7 +77,7 @@ func TestWithToolTitleLanguage(t *testing.T) {
 }
 
 func TestWithToolTitleLanguagePreservesEnvironmentOverride(t *testing.T) {
-	key := "TOOL_GET_ME_USER_TITLE"
+	key := ToolTitleKeyGetMe
 	override := "Custom profile title"
 	t.Setenv("GITHUB_MCP_"+key, override)
 
@@ -104,14 +105,16 @@ func TestWithToolTitleLanguagePreservesConfigOverride(t *testing.T) {
 	configDir := t.TempDir()
 	t.Chdir(configDir)
 	configPath := filepath.Join(configDir, "github-mcp-server-config.json")
-	require.NoError(t, os.WriteFile(configPath, []byte(`{"TOOL_GET_ME_USER_TITLE":"Configured profile title"}`), 0o600))
+	config, err := json.Marshal(map[string]string{ToolTitleKeyGetMe: "Configured profile title"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, config, 0o600))
 
 	base, _ := TranslationHelper()
 	translate := WithToolTitleLanguage(base, "fr", true)
-	assert.Equal(t, "Configured profile title", translate("TOOL_GET_ME_USER_TITLE", "Get my user profile"))
+	assert.Equal(t, "Configured profile title", translate(ToolTitleKeyGetMe, "Get my user profile"))
 }
 
 func TestWithToolTitleLanguageNormalizesLanguage(t *testing.T) {
 	translate := WithToolTitleLanguage(NullTranslationHelper, " ES ", true)
-	assert.Equal(t, "Obtener mi perfil de usuario", translate("TOOL_GET_ME_USER_TITLE", "Get my user profile"))
+	assert.Equal(t, "Obtener mi perfil de usuario", translate(ToolTitleKeyGetMe, "Get my user profile"))
 }

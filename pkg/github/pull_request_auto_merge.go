@@ -34,7 +34,7 @@ func EnablePullRequestAutoMerge(t translations.TranslationHelperFunc) inventory.
 			Description:  t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_DESCRIPTION", "Enable auto-merge for a pull request that cannot be merged immediately because merge requirements are pending. GitHub merges it once those requirements are met. Returns an error if auto-merge is not enabled for the repository."),
 			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ENABLE_PULL_REQUEST_AUTO_MERGE_USER_TITLE", "Enable Pull Request Auto-Merge"),
+				Title:        t(translations.ToolTitleKeyEnablePullRequestAutoMerge, "Enable Pull Request Auto-Merge"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{

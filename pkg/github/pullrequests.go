@@ -76,7 +76,7 @@ Possible options:
 			OutputSchema: pullRequestReadOutputSchema(),
 			Description:  t("TOOL_PULL_REQUEST_READ_DESCRIPTION", "Get information on a specific pull request in GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_PULL_REQUEST_USER_TITLE", "Get details for a single pull request"),
+				Title:        t(translations.ToolTitleKeyGetPullRequest, "Get details for a single pull request"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -713,7 +713,7 @@ func CreatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 			OutputSchema: pullRequestWriteOutputSchema(),
 			Description:  t("TOOL_CREATE_PULL_REQUEST_DESCRIPTION", "Create a new pull request in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CREATE_PULL_REQUEST_USER_TITLE", "Open new pull request"),
+				Title:        t(translations.ToolTitleKeyCreatePullRequest, "Open new pull request"),
 				ReadOnlyHint: false,
 			},
 			Meta: mcp.Meta{
@@ -983,7 +983,7 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 			OutputSchema: pullRequestWriteOutputSchema(),
 			Description:  t("TOOL_UPDATE_PULL_REQUEST_DESCRIPTION", "Update an existing pull request in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_UPDATE_PULL_REQUEST_USER_TITLE", "Edit pull request"),
+				Title:        t(translations.ToolTitleKeyUpdatePullRequest, "Edit pull request"),
 				ReadOnlyHint: false,
 			},
 			Meta: mcp.Meta{
@@ -1291,7 +1291,7 @@ func AddReplyToPullRequestComment(t translations.TranslationHelperFunc) inventor
 			OutputSchema: pullRequestCommentReplyOutputSchema(),
 			Description:  t("TOOL_ADD_REPLY_TO_PULL_REQUEST_COMMENT_DESCRIPTION", "Add a reply and/or reaction to an existing pull request comment. This can create a new comment linked as a reply to the specified comment, add an emoji reaction to the specified comment, or do both. At least one of body or reaction is required."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ADD_REPLY_TO_PULL_REQUEST_COMMENT_USER_TITLE", "Add reply to pull request comment"),
+				Title:        t(translations.ToolTitleKeyAddReplyToPullRequestComment, "Add reply to pull request comment"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,
@@ -1587,7 +1587,7 @@ func ListPullRequests(t translations.TranslationHelperFunc) inventory.ServerTool
 			Name:        "list_pull_requests",
 			Description: t("TOOL_LIST_PULL_REQUESTS_DESCRIPTION", "List pull requests in a GitHub repository. If the user specifies an author, then DO NOT use this tool and use the search_pull_requests tool instead."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_PULL_REQUESTS_USER_TITLE", "List pull requests"),
+				Title:        t(translations.ToolTitleKeyListPullRequests, "List pull requests"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -1721,7 +1721,7 @@ func MergePullRequest(t translations.TranslationHelperFunc) inventory.ServerTool
 			Description:  t("TOOL_MERGE_PULL_REQUEST_DESCRIPTION", "Merge a pull request in a GitHub repository."),
 			Icons:        octicons.Icons("git-merge"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_MERGE_PULL_REQUEST_USER_TITLE", "Merge pull request"),
+				Title:        t(translations.ToolTitleKeyMergePullRequest, "Merge pull request"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,
@@ -1856,7 +1856,7 @@ func SearchPullRequests(t translations.TranslationHelperFunc) inventory.ServerTo
 			Name:        "search_pull_requests",
 			Description: t("TOOL_SEARCH_PULL_REQUESTS_DESCRIPTION", "Search for pull requests in GitHub repositories using issues search syntax already scoped to is:pr"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_PULL_REQUESTS_USER_TITLE", "Search pull requests"),
+				Title:        t(translations.ToolTitleKeySearchPullRequests, "Search pull requests"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -1904,7 +1904,7 @@ func UpdatePullRequestBranch(t translations.TranslationHelperFunc) inventory.Ser
 			OutputSchema: pullRequestBranchUpdateOutputSchema(),
 			Description:  t("TOOL_UPDATE_PULL_REQUEST_BRANCH_DESCRIPTION", "Update the branch of a pull request with the latest changes from the base branch."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_UPDATE_PULL_REQUEST_BRANCH_USER_TITLE", "Update pull request branch"),
+				Title:        t(translations.ToolTitleKeyUpdatePullRequestBranch, "Update pull request branch"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,
@@ -2060,7 +2060,7 @@ Available methods:
 - unresolve_thread: Unresolve a previously resolved review thread. Requires only "threadId" parameter. The owner, repo, and pullNumber parameters are not used for this method. Unresolving an already-unresolved thread is a no-op.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_PULL_REQUEST_REVIEW_WRITE_USER_TITLE", "Write operations (create, submit, delete) on pull request reviews"),
+				Title:        t(translations.ToolTitleKeyPullRequestReviewWrite, "Write operations (create, submit, delete) on pull request reviews"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,
@@ -2527,7 +2527,7 @@ func AddCommentToPendingReview(t translations.TranslationHelperFunc) inventory.S
 			OutputSchema: pullRequestOutputSchema[RepositoryMessageOutput](),
 			Description:  t("TOOL_ADD_COMMENT_TO_PENDING_REVIEW_DESCRIPTION", "Add review comment to the requester's latest pending pull request review. A pending review needs to already exist to call this (check with the user if not sure)."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ADD_COMMENT_TO_PENDING_REVIEW_USER_TITLE", "Add review comment to the requester's latest pending pull request review"),
+				Title:        t(translations.ToolTitleKeyAddCommentToPendingReview, "Add review comment to the requester's latest pending pull request review"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,

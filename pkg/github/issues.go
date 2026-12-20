@@ -829,7 +829,7 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: issueReadOutputSchema(),
 			Description:  t("TOOL_ISSUE_READ_DESCRIPTION", "Get information about a specific issue in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ISSUE_READ_USER_TITLE", "Get issue details"),
+				Title:        t(translations.ToolTitleKeyIssueRead, "Get issue details"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -1322,7 +1322,7 @@ func ListIssueTypes(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_issue_types",
 			Description: t("TOOL_LIST_ISSUE_TYPES_FOR_ORG", "List supported issue types for a repository or its owner organization. When repo is omitted, returns org-level issue types directly."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_ISSUE_TYPES_USER_TITLE", "List available issue types"),
+				Title:        t(translations.ToolTitleKeyListIssueTypes, "List available issue types"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1422,7 +1422,7 @@ func AddIssueComment(t translations.TranslationHelperFunc) inventory.ServerTool 
 			Name:        "add_issue_comment",
 			Description: t("TOOL_ADD_ISSUE_COMMENT_DESCRIPTION", "Add a comment and/or reaction to a specific issue or issue comment in a GitHub repository. Use this tool with pull requests as well (in this case pass pull request number as issue_number), but only if user is not asking specifically to add or react to review comments. At least one of body or reaction is required."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ADD_ISSUE_COMMENT_USER_TITLE", "Add comment to issue or pull request"),
+				Title:        t(translations.ToolTitleKeyAddIssueComment, "Add comment to issue or pull request"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1611,7 +1611,7 @@ func UpdateIssueComment(t translations.TranslationHelperFunc) inventory.ServerTo
 			Name:        "update_issue_comment",
 			Description: t("TOOL_UPDATE_ISSUE_COMMENT_DESCRIPTION", "Update the body of an existing issue or pull request conversation comment. This tool cannot update pull request review comments."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_UPDATE_ISSUE_COMMENT_USER_TITLE", "Update issue comment"),
+				Title:        t(translations.ToolTitleKeyUpdateIssueComment, "Update issue comment"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1720,7 +1720,7 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: subIssueWriteOutputSchema(),
 			Description:  t("TOOL_SUB_ISSUE_WRITE_DESCRIPTION", "Add a sub-issue to a parent issue in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SUB_ISSUE_WRITE_USER_TITLE", "Change sub-issue"),
+				Title:        t(translations.ToolTitleKeySubIssueWrite, "Change sub-issue"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2052,7 +2052,7 @@ func SearchIssues(t translations.TranslationHelperFunc, opts ...ToolOption) inve
 			Name:        "search_issues",
 			Description: t("TOOL_SEARCH_ISSUES_DESCRIPTION", toolDescription),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_ISSUES_USER_TITLE", "Search issues"),
+				Title:        t(translations.ToolTitleKeySearchIssues, "Search issues"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -2718,7 +2718,7 @@ func IssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: issueWriteOutputSchema(),
 			Description:  t("TOOL_ISSUE_WRITE_DESCRIPTION", "Create a new or update an existing issue in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ISSUE_WRITE_USER_TITLE", "Create or update issue/pull request"),
+				Title:        t(translations.ToolTitleKeyIssueWrite, "Create or update issue/pull request"),
 				ReadOnlyHint: false,
 			},
 			Meta: mcp.Meta{
@@ -3850,7 +3850,7 @@ func ListIssues(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_issues",
 			Description: t("TOOL_LIST_ISSUES_DESCRIPTION", "List issues in a GitHub repository. For pagination, use the 'endCursor' from the previous response's 'pageInfo' in the 'after' parameter."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_ISSUES_USER_TITLE", "List issues"),
+				Title:        t(translations.ToolTitleKeyListIssues, "List issues"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,

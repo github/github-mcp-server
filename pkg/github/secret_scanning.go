@@ -27,7 +27,7 @@ func GetSecretScanningAlert(t translations.TranslationHelperFunc) inventory.Serv
 			Name:        "get_secret_scanning_alert",
 			Description: t("TOOL_GET_SECRET_SCANNING_ALERT_DESCRIPTION", "Get details of a specific secret scanning alert in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_SECRET_SCANNING_ALERT_USER_TITLE", "Get secret scanning alert"),
+				Title:        t(translations.ToolTitleKeyGetSecretScanningAlert, "Get secret scanning alert"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -155,7 +155,7 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 			Name:        "list_secret_scanning_alerts",
 			Description: t("TOOL_LIST_SECRET_SCANNING_ALERTS_DESCRIPTION", "List secret scanning alerts in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_SECRET_SCANNING_ALERTS_USER_TITLE", "List secret scanning alerts"),
+				Title:        t(translations.ToolTitleKeyListSecretScanningAlerts, "List secret scanning alerts"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,

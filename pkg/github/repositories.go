@@ -66,7 +66,7 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "get_commit",
 			Description: t("TOOL_GET_COMMITS_DESCRIPTION", "Get details for a commit from a GitHub repository. Changed files are paginated: when has_more_files is true, call again with page set to next_files_page to get the rest."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_COMMITS_USER_TITLE", "Get commit details"),
+				Title:        t(translations.ToolTitleKeyGetCommits, "Get commit details"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -243,7 +243,7 @@ func ListCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_commits",
 			Description: t("TOOL_LIST_COMMITS_DESCRIPTION", "Get list of commits of a branch in a GitHub repository. Returns at least 30 results per page by default, but can return more if specified using the perPage parameter (up to 100)."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_COMMITS_USER_TITLE", "List commits"),
+				Title:        t(translations.ToolTitleKeyListCommits, "List commits"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -364,7 +364,7 @@ func ListBranches(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_branches",
 			Description: t("TOOL_LIST_BRANCHES_DESCRIPTION", "List branches in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_BRANCHES_USER_TITLE", "List branches"),
+				Title:        t(translations.ToolTitleKeyListBranches, "List branches"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithPagination(&jsonschema.Schema{
@@ -462,7 +462,7 @@ To obtain the current blob SHA before updating, call the get_file_contents tool 
 SHA MUST be provided for existing file updates.
 `),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CREATE_OR_UPDATE_FILE_USER_TITLE", "Create or update file"),
+				Title:        t(translations.ToolTitleKeyCreateOrUpdateFile, "Create or update file"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -683,7 +683,7 @@ func CreateRepository(t translations.TranslationHelperFunc) inventory.ServerTool
 			Name:        "create_repository",
 			Description: t("TOOL_CREATE_REPOSITORY_DESCRIPTION", "Create a new GitHub repository in your account or specified organization"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CREATE_REPOSITORY_USER_TITLE", "Create repository"),
+				Title:        t(translations.ToolTitleKeyCreateRepository, "Create repository"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -796,7 +796,7 @@ func DeleteRepository(t translations.TranslationHelperFunc) inventory.ServerTool
 			Name:        DeleteRepositoryToolName,
 			Description: t("TOOL_DELETE_REPOSITORY_DESCRIPTION", "Delete a GitHub repository after the user confirms the exact owner/repository name"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_DELETE_REPOSITORY_USER_TITLE", "Delete repository"),
+				Title:           t(translations.ToolTitleKeyDeleteRepository, "Delete repository"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
@@ -1022,7 +1022,7 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 			OutputSchema: repositoryContentsOutputSchema(),
 			Description:  t("TOOL_GET_FILE_CONTENTS_DESCRIPTION", "Get the contents of a file or directory from a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_FILE_CONTENTS_USER_TITLE", "Get file or directory contents"),
+				Title:        t(translations.ToolTitleKeyGetFileContents, "Get file or directory contents"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -1246,7 +1246,7 @@ func ForkRepository(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Description:  t("TOOL_FORK_REPOSITORY_DESCRIPTION", "Fork a GitHub repository to your account or specified organization"),
 			Icons:        octicons.Icons("repo-forked"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_FORK_REPOSITORY_USER_TITLE", "Fork repository"),
+				Title:        t(translations.ToolTitleKeyForkRepository, "Fork repository"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1342,7 +1342,7 @@ func DeleteFile(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: deleteFileOutputSchema(),
 			Description:  t("TOOL_DELETE_FILE_DESCRIPTION", "Delete a file from a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_DELETE_FILE_USER_TITLE", "Delete file"),
+				Title:           t(translations.ToolTitleKeyDeleteFile, "Delete file"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
@@ -1537,7 +1537,7 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "create_branch",
 			Description: t("TOOL_CREATE_BRANCH_DESCRIPTION", "Create a new branch in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CREATE_BRANCH_USER_TITLE", "Create branch"),
+				Title:        t(translations.ToolTitleKeyCreateBranch, "Create branch"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1647,7 +1647,7 @@ func PushFiles(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "push_files",
 			Description: t("TOOL_PUSH_FILES_DESCRIPTION", "Push multiple files to a GitHub repository in a single commit"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_PUSH_FILES_USER_TITLE", "Push files to repository"),
+				Title:        t(translations.ToolTitleKeyPushFiles, "Push files to repository"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -1880,7 +1880,7 @@ func ListTags(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_tags",
 			Description: t("TOOL_LIST_TAGS_DESCRIPTION", "List git tags in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_TAGS_USER_TITLE", "List tags"),
+				Title:        t(translations.ToolTitleKeyListTags, "List tags"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithPagination(&jsonschema.Schema{
@@ -1974,7 +1974,7 @@ func GetTag(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: repositoryTagOutputSchema(),
 			Description:  t("TOOL_GET_TAG_DESCRIPTION", "Get details about a specific git tag in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_TAG_USER_TITLE", "Get tag details"),
+				Title:        t(translations.ToolTitleKeyGetTag, "Get tag details"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2107,7 +2107,7 @@ func ListReleases(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "list_releases",
 			Description: t("TOOL_LIST_RELEASES_DESCRIPTION", "List releases in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_RELEASES_USER_TITLE", "List releases"),
+				Title:        t(translations.ToolTitleKeyListReleases, "List releases"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -2211,7 +2211,7 @@ func GetLatestRelease(t translations.TranslationHelperFunc) inventory.ServerTool
 			OutputSchema: repositoryReleaseOutputSchema(),
 			Description:  t("TOOL_GET_LATEST_RELEASE_DESCRIPTION", "Get the latest release in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_LATEST_RELEASE_USER_TITLE", "Get latest release"),
+				Title:        t(translations.ToolTitleKeyGetLatestRelease, "Get latest release"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2288,7 +2288,7 @@ func GetReleaseByTag(t translations.TranslationHelperFunc) inventory.ServerTool 
 			OutputSchema: repositoryReleaseOutputSchema(),
 			Description:  t("TOOL_GET_RELEASE_BY_TAG_DESCRIPTION", "Get a specific release by its tag name in a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_RELEASE_BY_TAG_USER_TITLE", "Get a release by tag name"),
+				Title:        t(translations.ToolTitleKeyGetReleaseByTag, "Get a release by tag name"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2389,7 +2389,7 @@ func ListStarredRepositories(t translations.TranslationHelperFunc) inventory.Ser
 			Name:        "list_starred_repositories",
 			Description: t("TOOL_LIST_STARRED_REPOSITORIES_DESCRIPTION", "List starred repositories"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_STARRED_REPOSITORIES_USER_TITLE", "List starred repositories"),
+				Title:        t(translations.ToolTitleKeyListStarredRepositories, "List starred repositories"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithPagination(&jsonschema.Schema{
@@ -2521,7 +2521,7 @@ func StarRepository(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Description: t("TOOL_STAR_REPOSITORY_DESCRIPTION", "Star a GitHub repository"),
 			Icons:       octicons.Icons("star-fill"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_STAR_REPOSITORY_USER_TITLE", "Star repository"),
+				Title:        t(translations.ToolTitleKeyStarRepository, "Star repository"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2587,7 +2587,7 @@ func UnstarRepository(t translations.TranslationHelperFunc) inventory.ServerTool
 			Name:        "unstar_repository",
 			Description: t("TOOL_UNSTAR_REPOSITORY_DESCRIPTION", "Unstar a GitHub repository"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_UNSTAR_REPOSITORY_USER_TITLE", "Unstar repository"),
+				Title:        t(translations.ToolTitleKeyUnstarRepository, "Unstar repository"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -2778,7 +2778,7 @@ func GetFileBlame(t translations.TranslationHelperFunc) inventory.ServerTool {
 					"1000; when the cap is hit 'truncated' is set to true and 'total_ranges' reports the pre-cap match count.",
 			),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_FILE_BLAME_USER_TITLE", "Get file blame information"),
+				Title:        t(translations.ToolTitleKeyGetFileBlame, "Get file blame information"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithCursorPagination(&jsonschema.Schema{
@@ -3066,7 +3066,7 @@ func ListRepositoryCollaborators(t translations.TranslationHelperFunc) inventory
 			Name:        "list_repository_collaborators",
 			Description: t("TOOL_LIST_REPOSITORY_COLLABORATORS_DESCRIPTION", "List collaborators of a GitHub repository. Results are paginated; the response includes `nextPage`, `prevPage`, `firstPage`, and `lastPage` fields. To get the next page, use the `nextPage` value as the `page` parameter."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_REPOSITORY_COLLABORATORS_USER_TITLE", "List repository collaborators"),
+				Title:        t(translations.ToolTitleKeyListRepositoryCollaborators, "List repository collaborators"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: func() *jsonschema.Schema {

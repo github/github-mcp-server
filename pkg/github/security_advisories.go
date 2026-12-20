@@ -23,7 +23,7 @@ func ListGlobalSecurityAdvisories(t translations.TranslationHelperFunc) inventor
 		Name:        "list_global_security_advisories",
 		Description: t("TOOL_LIST_GLOBAL_SECURITY_ADVISORIES_DESCRIPTION", "List global security advisories from GitHub."),
 		Annotations: &mcp.ToolAnnotations{
-			Title:        t("TOOL_LIST_GLOBAL_SECURITY_ADVISORIES_USER_TITLE", "List global security advisories"),
+			Title:        t(translations.ToolTitleKeyListGlobalSecurityAdvisories, "List global security advisories"),
 			ReadOnlyHint: true,
 		},
 		InputSchema: &jsonschema.Schema{
@@ -171,7 +171,7 @@ func ListRepositorySecurityAdvisories(t translations.TranslationHelperFunc) inve
 			Name:        "list_repository_security_advisories",
 			Description: t("TOOL_LIST_REPOSITORY_SECURITY_ADVISORIES_DESCRIPTION", "List repository security advisories for a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_REPOSITORY_SECURITY_ADVISORIES_USER_TITLE", "List repository security advisories"),
+				Title:        t(translations.ToolTitleKeyListRepositorySecurityAdvisories, "List repository security advisories"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -270,7 +270,7 @@ func GetGlobalSecurityAdvisory(t translations.TranslationHelperFunc) inventory.S
 			Name:        "get_global_security_advisory",
 			Description: t("TOOL_GET_GLOBAL_SECURITY_ADVISORY_DESCRIPTION", "Get a global security advisory"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_GLOBAL_SECURITY_ADVISORY_USER_TITLE", "Get a global security advisory"),
+				Title:        t(translations.ToolTitleKeyGetGlobalSecurityAdvisory, "Get a global security advisory"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -330,7 +330,7 @@ func ListOrgRepositorySecurityAdvisories(t translations.TranslationHelperFunc) i
 			Name:        "list_org_repository_security_advisories",
 			Description: t("TOOL_LIST_ORG_REPOSITORY_SECURITY_ADVISORIES_DESCRIPTION", "List repository security advisories for a GitHub organization."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_ORG_REPOSITORY_SECURITY_ADVISORIES_USER_TITLE", "List org repository security advisories"),
+				Title:        t(translations.ToolTitleKeyListOrgRepositorySecurityAdvisories, "List org repository security advisories"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{

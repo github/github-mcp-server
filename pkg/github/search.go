@@ -54,7 +54,7 @@ func SearchRepositories(t translations.TranslationHelperFunc) inventory.ServerTo
 			Name:        "search_repositories",
 			Description: t("TOOL_SEARCH_REPOSITORIES_DESCRIPTION", "Find GitHub repositories by name, description, readme, topics, or other metadata. Perfect for discovering projects, finding examples, or locating specific repositories across GitHub."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_REPOSITORIES_USER_TITLE", "Search repositories"),
+				Title:        t(translations.ToolTitleKeySearchRepositories, "Search repositories"),
 				ReadOnlyHint: true,
 			},
 			InputSchema:  schema,
@@ -289,7 +289,7 @@ func SearchCode(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "search_code",
 			Description: t("TOOL_SEARCH_CODE_DESCRIPTION", "Fast and precise code search across ALL GitHub repositories using GitHub's native search engine. Best for finding exact symbols, functions, classes, or specific code patterns."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_CODE_USER_TITLE", "Search code"),
+				Title:        t(translations.ToolTitleKeySearchCode, "Search code"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -513,7 +513,7 @@ func SearchUsers(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "search_users",
 			Description: t("TOOL_SEARCH_USERS_DESCRIPTION", "Find GitHub users by username, real name, or other profile information. Useful for locating developers, contributors, or team members."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_USERS_USER_TITLE", "Search users"),
+				Title:        t(translations.ToolTitleKeySearchUsers, "Search users"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -556,7 +556,7 @@ func SearchOrgs(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "search_orgs",
 			Description: t("TOOL_SEARCH_ORGS_DESCRIPTION", "Find GitHub organizations by name, location, or other organization metadata. Ideal for discovering companies, open source foundations, or teams."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_ORGS_USER_TITLE", "Search organizations"),
+				Title:        t(translations.ToolTitleKeySearchOrgs, "Search organizations"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,
@@ -599,7 +599,7 @@ func SearchCommits(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "search_commits",
 			Description: t("TOOL_SEARCH_COMMITS_DESCRIPTION", "Search for commits across GitHub repositories using GitHub's commit search syntax. Useful for finding specific changes, authors, or messages across one or many repositories. Searches the default branch only."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_SEARCH_COMMITS_USER_TITLE", "Search commits"),
+				Title:        t(translations.ToolTitleKeySearchCommits, "Search commits"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,

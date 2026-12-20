@@ -27,7 +27,7 @@ func GetCodeQualityFinding(t translations.TranslationHelperFunc) inventory.Serve
 			Name:        "get_code_quality_finding",
 			Description: t("TOOL_GET_CODE_QUALITY_FINDING_DESCRIPTION", "Get details of a specific code quality finding in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_CODE_QUALITY_FINDING_USER_TITLE", "Get code quality finding"),
+				Title:        t(translations.ToolTitleKeyGetCodeQualityFinding, "Get code quality finding"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -136,7 +136,7 @@ func ListCodeQualityFindings(t translations.TranslationHelperFunc) inventory.Ser
 			Name:        "list_code_quality_findings",
 			Description: t("TOOL_LIST_CODE_QUALITY_FINDINGS_DESCRIPTION", "List code quality findings in a GitHub repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_CODE_QUALITY_FINDINGS_USER_TITLE", "List code quality findings"),
+				Title:        t(translations.ToolTitleKeyListCodeQualityFindings, "List code quality findings"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: schema,

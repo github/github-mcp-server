@@ -171,7 +171,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 			Description:  t("TOOL_ASSIGN_COPILOT_TO_ISSUE_DESCRIPTION", description.String()),
 			Icons:        octicons.Icons("copilot"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:          t("TOOL_ASSIGN_COPILOT_TO_ISSUE_USER_TITLE", "Assign Copilot to issue"),
+				Title:          t(translations.ToolTitleKeyAssignCopilotToIssue, "Assign Copilot to issue"),
 				ReadOnlyHint:   false,
 				IdempotentHint: true,
 			},
@@ -552,7 +552,7 @@ func AssignCopilotToIssueWithIntent(t translations.TranslationHelperFunc) invent
 			Description:  t("TOOL_ASSIGN_COPILOT_TO_ISSUE_WITH_INTENT_DESCRIPTION", description.String()),
 			Icons:        octicons.Icons("copilot"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:          t("TOOL_ASSIGN_COPILOT_TO_ISSUE_WITH_INTENT_USER_TITLE", "Assign Copilot to issue with intent"),
+				Title:          t(translations.ToolTitleKeyAssignCopilotToIssueWithIntent, "Assign Copilot to issue with intent"),
 				ReadOnlyHint:   false,
 				IdempotentHint: true,
 			},
@@ -941,7 +941,7 @@ func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.Server
 			Description:  t("TOOL_REQUEST_COPILOT_REVIEW_DESCRIPTION", "Request a GitHub Copilot code review for a pull request. Use this for automated feedback on pull requests, usually before requesting a human reviewer."),
 			Icons:        octicons.Icons("copilot"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_REQUEST_COPILOT_REVIEW_USER_TITLE", "Request Copilot review"),
+				Title:        t(translations.ToolTitleKeyRequestCopilotReview, "Request Copilot review"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: schema,
