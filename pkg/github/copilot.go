@@ -1047,7 +1047,7 @@ func AssignCodingAgentPrompt(t translations.TranslationHelperFunc) inventory.Ser
 				},
 			},
 		},
-		func(_ context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		func(ctx context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			repo := request.Params.Arguments["repo"]
 
 			messages := []*mcp.PromptMessage{
@@ -1069,24 +1069,50 @@ func AssignCodingAgentPrompt(t translations.TranslationHelperFunc) inventory.Ser
 						Text: fmt.Sprintf("Sure! I will get a list of the 10 most recent issues for the repo %s.", repo),
 					},
 				},
-				{
-					Role: "user",
-					Content: &mcp.TextContent{
-						Text: "For each issue, please check if it is a clearly defined coding task with acceptance criteria and a low to medium complexity to identify issues that are suitable for an AI Coding Agent to work on. Then assign each of the identified issues to Copilot.",
+			}
+
+			if inventory.ResolveFeature(ctx, nil, inventory.FeatureFlag(FeatureFlagCopilotAssignmentApproval)) {
+				messages = append(messages,
+					&mcp.PromptMessage{
+						Role: "user",
+						Content: &mcp.TextContent{
+							Text: "For each issue, please check if it is a clearly defined coding task with acceptance criteria and a low to medium complexity to identify issues that are suitable for an AI Coding Agent to work on. Then list the suitable issues with a reason for each, plus the base branch and full custom instructions for each proposed assignment. Below roughly five issues, ask me to approve each assignment separately; otherwise ask me to approve the grouped list. Wait for approval before assigning any issues.",
+						},
 					},
-				},
-				{
-					Role: "assistant",
-					Content: &mcp.TextContent{
-						Text: "Certainly! Let me carefully check which ones are clearly scoped issues that are good to assign to the coding agent, and I will summarize and assign them now.",
+					&mcp.PromptMessage{
+						Role: "assistant",
+						Content: &mcp.TextContent{
+							Text: "I will review the issues and show the proposed assignments for your approval before assigning any.",
+						},
 					},
-				},
-				{
-					Role: "user",
-					Content: &mcp.TextContent{
-						Text: "Great, if you are unsure if an issue is good to assign, ask me first, rather than assigning copilot. If you are certain the issue is clear and suitable you can assign it to Copilot without asking.",
+					&mcp.PromptMessage{
+						Role: "user",
+						Content: &mcp.TextContent{
+							Text: "If you are unsure whether an issue is suitable, explain why in the list. Assign only the issues I approve.",
+						},
 					},
-				},
+				)
+			} else {
+				messages = append(messages,
+					&mcp.PromptMessage{
+						Role: "user",
+						Content: &mcp.TextContent{
+							Text: "For each issue, please check if it is a clearly defined coding task with acceptance criteria and a low to medium complexity to identify issues that are suitable for an AI Coding Agent to work on. Then assign each of the identified issues to Copilot.",
+						},
+					},
+					&mcp.PromptMessage{
+						Role: "assistant",
+						Content: &mcp.TextContent{
+							Text: "Certainly! Let me carefully check which ones are clearly scoped issues that are good to assign to the coding agent, and I will summarize and assign them now.",
+						},
+					},
+					&mcp.PromptMessage{
+						Role: "user",
+						Content: &mcp.TextContent{
+							Text: "Great, if you are unsure if an issue is good to assign, ask me first, rather than assigning copilot. If you are certain the issue is clear and suitable you can assign it to Copilot without asking.",
+						},
+					},
+				)
 			}
 			return &mcp.GetPromptResult{
 				Messages: messages,
