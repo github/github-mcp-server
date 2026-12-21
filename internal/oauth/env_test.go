@@ -11,9 +11,10 @@ import (
 
 func TestContainerMarkersPresent(t *testing.T) {
 	tests := []struct {
-		name    string
-		files   map[string]string
-		present bool
+		name         string
+		files        map[string]string
+		containerEnv string
+		present      bool
 	}{
 		{
 			name: "no markers",
@@ -27,6 +28,11 @@ func TestContainerMarkersPresent(t *testing.T) {
 			name:    "Podman environment marker",
 			files:   map[string]string{filepath.Join("run", ".containerenv"): ""},
 			present: true,
+		},
+		{
+			name:         "Podman environment variable",
+			containerEnv: "podman",
+			present:      true,
 		},
 		{
 			name:    "Docker cgroup",
@@ -46,6 +52,7 @@ func TestContainerMarkersPresent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("container", tt.containerEnv)
 			root := t.TempDir()
 			for name, contents := range tt.files {
 				path := filepath.Join(root, name)

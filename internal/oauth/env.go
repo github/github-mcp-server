@@ -62,6 +62,9 @@ func isRunningInDocker() bool {
 }
 
 func containerMarkersPresent(root string) bool {
+	if os.Getenv("container") == "podman" {
+		return true
+	}
 	if _, err := os.Stat(filepath.Join(root, ".dockerenv")); err == nil {
 		return true
 	}
