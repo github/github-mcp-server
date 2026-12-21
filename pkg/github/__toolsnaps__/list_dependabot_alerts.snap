@@ -11,6 +11,42 @@
         "description": "Cursor for pagination. Use the cursor from the previous response.",
         "type": "string"
       },
+      "fields": {
+        "description": "Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data.",
+        "items": {
+          "enum": [
+            "number",
+            "state",
+            "dependency",
+            "security_advisory",
+            "security_vulnerability",
+            "html_url",
+            "created_at",
+            "updated_at",
+            "dismissed_reason",
+            "dismissed_comment",
+            "dependency.package",
+            "dependency.package.name",
+            "dependency.package.ecosystem",
+            "dependency.manifest_path",
+            "dependency.scope",
+            "security_advisory.ghsa_id",
+            "security_advisory.cve_id",
+            "security_advisory.summary",
+            "security_advisory.description",
+            "security_advisory.severity",
+            "security_advisory.classification",
+            "security_vulnerability.package",
+            "security_vulnerability.package.name",
+            "security_vulnerability.package.ecosystem",
+            "security_vulnerability.severity",
+            "security_vulnerability.vulnerable_version_range",
+            "security_vulnerability.first_patched_version"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "owner": {
         "description": "The owner of the repository.",
         "type": "string"
@@ -61,6 +97,13 @@
         "items": {
           "additionalProperties": false,
           "properties": {
+            "created_at": {
+              "description": "Alert creation time (RFC 3339).",
+              "type": [
+                "null",
+                "string"
+              ]
+            },
             "dependency": {
               "additionalProperties": false,
               "properties": {
@@ -223,6 +266,13 @@
               ]
             },
             "state": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "updated_at": {
+              "description": "Alert last update time (RFC 3339).",
               "type": [
                 "null",
                 "string"

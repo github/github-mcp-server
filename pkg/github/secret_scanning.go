@@ -147,6 +147,10 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 		},
 		Required: []string{"owner", "repo"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'first_location_detected.path'). Use this to reduce response size when you only need specific fields; omitting fields such as 'secret' and 'first_location_detected' in particular drops the largest per-alert data.",
+		secretScanningAlertItemFieldEnum,
+	)
 	WithPagination(schema)
 
 	return NewTool[ListSecretScanningAlertsInput, []*SecretScanningAlertOutput](
@@ -215,17 +219,28 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to list alerts", resp, body), nil, nil
 			}
 
-			r, err := json.Marshal(alerts) //nolint:gosec // G117: This security_events-scoped tool intentionally returns alert secrets; the result is labeled private-untrusted.
+			output := mapSecurityOutputs(alerts, secretScanningAlertOutput)
+			var payload any = alerts
+			if len(args.Fields) > 0 {
+				projected, err := filterSecurityAlertOutputs(output, args.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
+				}
+				output = projected
+				payload = output
+			}
+			r, err := json.Marshal(payload) //nolint:gosec // G117: This security_events-scoped tool intentionally returns alert secrets; the result is labeled private-untrusted.
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal alerts: %w", err)
 			}
+			recordFieldsUsageFor(ctx, deps, "list_secret_scanning_alerts", alerts, len(args.Fields) > 0, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Secret scanning alerts are access-restricted regardless of repo
 			// visibility and surface the matched secret material itself, so the
 			// label is always private-untrusted.
 			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelSecurityAlert())
-			return result, mapSecurityOutputs(alerts, secretScanningAlertOutput), nil
+			return result, output, nil
 		},
 		normalizeSecurityIntegerArguments("page", "perPage"),
 		normalizeTypedReadArguments(nil, false),

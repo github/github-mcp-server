@@ -124,6 +124,10 @@ func ListDependabotAlerts(t translations.TranslationHelperFunc) inventory.Server
 		},
 		Required: []string{"owner", "repo"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data.",
+		dependabotAlertItemFieldEnum,
+	)
 	WithCursorPagination(schema)
 
 	return NewToolWithSchemaOptions[ListDependabotAlertsInput, DependabotAlertsOutput](
@@ -193,10 +197,22 @@ func ListDependabotAlerts(t translations.TranslationHelperFunc) inventory.Server
 				Alerts:   alerts,
 				PageInfo: apiPageInfo,
 			}
-			r, err := json.Marshal(response)
+			filtered := false
+			var payload any = response
+			if len(args.Fields) > 0 {
+				projected, err := filterSecurityAlertOutputs(output.Alerts, args.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), DependabotAlertsOutput{}, nil
+				}
+				output.Alerts = projected
+				payload = output
+				filtered = true
+			}
+			r, err := json.Marshal(payload)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to marshal alerts", err), DependabotAlertsOutput{}, err
 			}
+			recordFieldsUsageFor(ctx, deps, "list_dependabot_alerts", response, filtered, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Dependabot alerts are access-restricted regardless of repo

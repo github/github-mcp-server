@@ -131,6 +131,10 @@ func ListCodeScanningAlerts(t translations.TranslationHelperFunc) inventory.Serv
 		},
 		Required: []string{"owner", "repo"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'rule.id'). Use this to reduce response size when you only need specific fields; omitting 'rule' and 'most_recent_instance' in particular drops the largest per-alert data.",
+		codeScanningAlertItemFieldEnum,
+	)
 	WithPagination(schema)
 
 	return NewToolWithSchemaOptions[ListCodeScanningAlertsInput, []*CodeScanningAlertOutput](
@@ -188,17 +192,28 @@ func ListCodeScanningAlerts(t translations.TranslationHelperFunc) inventory.Serv
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to list alerts", resp, body), nil, nil
 			}
 
-			r, err := json.Marshal(alerts)
+			output := mapSecurityOutputs(alerts, codeScanningAlertOutput)
+			var payload any = alerts
+			if len(args.Fields) > 0 {
+				projected, err := filterSecurityAlertOutputs(output, args.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
+				}
+				output = projected
+				payload = output
+			}
+			r, err := json.Marshal(payload)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to marshal alerts", err), nil, nil
 			}
+			recordFieldsUsageFor(ctx, deps, "list_code_scanning_alerts", alerts, len(args.Fields) > 0, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Code scanning alerts are access-restricted regardless of repo
 			// visibility and embed attacker-influenceable code snippets, so the
 			// label is always private-untrusted.
 			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelSecurityAlert())
-			return result, mapSecurityOutputs(alerts, codeScanningAlertOutput), nil
+			return result, output, nil
 		},
 		normalizeSecurityIntegerArguments("page", "perPage"),
 		normalizeTypedReadArguments(nil, false),
