@@ -279,7 +279,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 					}
 				}
 
-				if !query.Repository.SuggestedActors.PageInfo.HasNextPage {
+				if copilotAssignee != nil || !query.Repository.SuggestedActors.PageInfo.HasNextPage {
 					break
 				}
 				variables["endCursor"] = githubv4.String(query.Repository.SuggestedActors.PageInfo.EndCursor)
