@@ -871,6 +871,70 @@ func Test_ActionsGetJobLogs_FailedJobs(t *testing.T) {
 		assert.Contains(t, response["message"], "Retrieved logs for 1 jobs")
 	})
 
+	t.Run("fetches all pages of workflow jobs for run", func(t *testing.T) {
+		var requestedPages []string
+		mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			GetReposActionsRunsJobsByOwnerByRepoByRunID: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				requestedPages = append(requestedPages, page)
+				assert.Equal(t, "100", r.URL.Query().Get("per_page"))
+				if page == "" || page == "1" {
+					w.Header().Set("Link", `<https://api.github.com/repos/owner/repo/actions/runs/456/jobs?filter=latest&page=2&per_page=100>; rel="next"`)
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(&github.Jobs{
+						TotalCount: github.Ptr(2),
+						Jobs: []*github.WorkflowJob{
+							{ID: github.Ptr(int64(1)), Name: github.Ptr("test-job-1"), Conclusion: github.Ptr("success")},
+						},
+					})
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(&github.Jobs{
+					TotalCount: github.Ptr(2),
+					Jobs: []*github.WorkflowJob{
+						{ID: github.Ptr(int64(2)), Name: github.Ptr("test-job-2"), Conclusion: github.Ptr("failure")},
+					},
+				})
+			}),
+			GetReposActionsJobsLogsByOwnerByRepoByJobID: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "https://github.com/logs/job/"+r.URL.Path[len(r.URL.Path)-1:])
+				w.WriteHeader(http.StatusFound)
+			}),
+		})
+
+		client := mustNewGHClient(t, mockedClient)
+		deps := BaseDeps{
+			Client:            client,
+			ContentWindowSize: 5000,
+		}
+		handler := toolDef.Handler(deps)
+
+		request := createMCPRequest(map[string]any{
+			"owner":  "owner",
+			"repo":   "repo",
+			"run_id": float64(456),
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+		assert.Equal(t, []string{"", "2"}, requestedPages)
+
+		textContent := getTextResult(t, result)
+		var response map[string]any
+		err = json.Unmarshal([]byte(textContent.Text), &response)
+		require.NoError(t, err)
+		assert.Equal(t, float64(456), response["run_id"])
+		assert.Equal(t, float64(2), response["total_jobs"])
+		assert.Equal(t, float64(2), response["returned_jobs"])
+		logs, ok := response["logs"].([]any)
+		require.True(t, ok)
+		require.Len(t, logs, 2)
+		assert.Equal(t, "test-job-1", logs[0].(map[string]any)["job_name"])
+		assert.Equal(t, "test-job-2", logs[1].(map[string]any)["job_name"])
+	})
+
 	t.Run("successful failed jobs logs", func(t *testing.T) {
 		mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 			GetReposActionsRunsJobsByOwnerByRepoByRunID: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

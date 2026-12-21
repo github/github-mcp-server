@@ -49,19 +49,30 @@ const (
 
 // handleRunJobLogs gets logs for workflow jobs in a run, optionally limited to failed jobs.
 func handleRunJobLogs(ctx context.Context, client *github.Client, owner, repo string, runID int64, failedOnly bool, returnContent bool, tailLines int, contentWindowSize int) (*mcp.CallToolResult, *ActionsJobLogsOutput, error) {
-	// First, get all jobs for the workflow run
-	jobs, resp, err := client.Actions.ListWorkflowJobs(ctx, owner, repo, runID, &github.ListWorkflowJobsOptions{
-		Filter: "latest",
-	})
-	if err != nil {
-		return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list workflow jobs", resp, err), nil, nil
+	// First, get all pages of jobs for the workflow run.
+	var allJobs []*github.WorkflowJob
+	opts := &github.ListWorkflowJobsOptions{
+		Filter:      "latest",
+		ListOptions: github.ListOptions{PerPage: 100},
 	}
-	defer func() { _ = resp.Body.Close() }()
+	for {
+		jobs, resp, err := client.Actions.ListWorkflowJobs(ctx, owner, repo, runID, opts)
+		if err != nil {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list workflow jobs", resp, err), nil, nil
+		}
+		_ = resp.Body.Close()
 
-	selectedJobs := jobs.Jobs
+		allJobs = append(allJobs, jobs.Jobs...)
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+
+	selectedJobs := allJobs
 	if failedOnly {
 		selectedJobs = nil
-		for _, job := range jobs.Jobs {
+		for _, job := range allJobs {
 			if job.GetConclusion() == "failure" {
 				selectedJobs = append(selectedJobs, job)
 			}
@@ -76,7 +87,7 @@ func handleRunJobLogs(ctx context.Context, client *github.Client, owner, repo st
 		result := &ActionsFailedJobLogsOutput{
 			Message:      message,
 			RunID:        runID,
-			TotalJobs:    len(jobs.Jobs),
+			TotalJobs:    len(allJobs),
 			ReturnedJobs: 0,
 		}
 		if failedOnly {
@@ -110,7 +121,7 @@ func handleRunJobLogs(ctx context.Context, client *github.Client, owner, repo st
 	result := &ActionsFailedJobLogsOutput{
 		Message:      message,
 		RunID:        runID,
-		TotalJobs:    len(jobs.Jobs),
+		TotalJobs:    len(allJobs),
 		ReturnedJobs: len(selectedJobs),
 		Logs:         &logResults,
 		ReturnFormat: &ActionsLogsReturnFormat{Content: returnContent, URLs: !returnContent},
