@@ -6099,7 +6099,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Initial commit\n\nLong body that should not appear in the response.",
 												"committedDate": "2024-01-01T12:00:00Z",
 												"author": map[string]any{
-													"name": "John Doe", "email": "john@example.com",
+													"name": "John Doe",
 													"user": map[string]any{"login": "johndoe", "url": "https://github.com/johndoe"},
 												},
 											},
@@ -6112,7 +6112,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Initial commit\n\nLong body that should not appear in the response.",
 												"committedDate": "2024-01-01T12:00:00Z",
 												"author": map[string]any{
-													"name": "John Doe", "email": "john@example.com",
+													"name": "John Doe",
 													"user": map[string]any{"login": "johndoe", "url": "https://github.com/johndoe"},
 												},
 											},
@@ -6124,7 +6124,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Update README",
 												"committedDate": "2024-01-02T15:30:00Z",
 												"author": map[string]any{
-													"name": "Jane Smith", "email": "jane@example.com",
+													"name": "Jane Smith",
 													"user": map[string]any{"login": "janesmith", "url": "https://github.com/janesmith"},
 												},
 											},
@@ -6161,6 +6161,10 @@ func Test_GetFileBlame(t *testing.T) {
 				// Multi-line message must be reduced to its headline.
 				assert.Equal(t, "Initial commit", br.Commits["abc123def456"].MessageHeadline)
 				assert.NotContains(t, result, "Long body that should not appear")
+				assert.NotContains(t, result, `"email"`)
+				assert.NotContains(t, result, "example.com")
+				assert.NotContains(t, result, "john@example.com")
+				assert.NotContains(t, result, "jane@example.com")
 				// Login/URL pointers populated.
 				require.NotNil(t, br.Commits["abc123def456"].Author.Login)
 				assert.Equal(t, "johndoe", *br.Commits["abc123def456"].Author.Login)
@@ -6186,7 +6190,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Add main function",
 												"committedDate": "2024-01-03T10:00:00Z",
 												"author": map[string]any{
-													"name": "Bob Developer", "email": "bob@example.com",
+													"name": "Bob Developer",
 													"user": nil,
 												},
 											},
@@ -6235,7 +6239,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       maliciousText + "\n\nLong body that should not appear.",
 												"committedDate": "2024-01-03T10:00:00Z",
 												"author": map[string]any{
-													"name": "Bob Developer", "email": "bob@example.com",
+													"name": "Bob Developer",
 													"user": nil,
 												},
 											},
@@ -6282,7 +6286,7 @@ func Test_GetFileBlame(t *testing.T) {
 													"oid":           "taggedcommit123",
 													"message":       "Tagged release commit",
 													"committedDate": "2024-01-04T10:00:00Z",
-													"author":        map[string]any{"name": "Tag Author", "email": "tag@example.com", "user": nil},
+													"author":        map[string]any{"name": "Tag Author", "user": nil},
 												},
 											},
 										},
@@ -6438,21 +6442,21 @@ func Test_GetFileBlame(t *testing.T) {
 											"startingLine": 1, "endingLine": 5, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-A", "message": "A", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "a", "email": "a@x", "user": nil},
+												"author": map[string]any{"name": "a", "user": nil},
 											},
 										},
 										{
 											"startingLine": 6, "endingLine": 12, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-B", "message": "B", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "b", "email": "b@x", "user": nil},
+												"author": map[string]any{"name": "b", "user": nil},
 											},
 										},
 										{
 											"startingLine": 13, "endingLine": 20, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-C", "message": "C", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "c", "email": "c@x", "user": nil},
+												"author": map[string]any{"name": "c", "user": nil},
 											},
 										},
 									},
@@ -6501,21 +6505,21 @@ func Test_GetFileBlame(t *testing.T) {
 											"startingLine": 1, "endingLine": 1, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-A", "message": "A", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "a", "email": "a@x", "user": nil},
+												"author": map[string]any{"name": "a", "user": nil},
 											},
 										},
 										{
 											"startingLine": 2, "endingLine": 2, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-B", "message": "B", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "b", "email": "b@x", "user": nil},
+												"author": map[string]any{"name": "b", "user": nil},
 											},
 										},
 										{
 											"startingLine": 3, "endingLine": 3, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-C", "message": "C", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "c", "email": "c@x", "user": nil},
+												"author": map[string]any{"name": "c", "user": nil},
 											},
 										},
 									},
@@ -6691,7 +6695,7 @@ func Test_GetFileBlame(t *testing.T) {
 					"oid":           "sha-shared",
 					"message":       "shared",
 					"committedDate": "2024-01-01T00:00:00Z",
-					"author":        map[string]any{"name": "n", "email": "e@x", "user": nil},
+					"author":        map[string]any{"name": "n", "user": nil},
 				},
 			})
 		}

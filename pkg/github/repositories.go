@@ -2676,7 +2676,7 @@ func decodeBlameCursor(cursor string) (int, error) {
 // BlameAuthor describes the author of a commit referenced by a BlameRange.
 type BlameAuthor struct {
 	Name  string  `json:"name"`
-	Email string  `json:"email"`
+	Email string  `json:"-"`
 	Login *string `json:"login,omitempty"`
 	URL   *string `json:"url,omitempty"`
 }
@@ -2728,9 +2728,8 @@ type blameCommitFragment struct {
 				Message       githubv4.String
 				CommittedDate githubv4.DateTime
 				Author        struct {
-					Name  githubv4.String
-					Email githubv4.String
-					User  *struct {
+					Name githubv4.String
+					User *struct {
 						Login githubv4.String
 						URL   githubv4.String
 					}
@@ -3001,8 +3000,7 @@ func GetFileBlame(t translations.TranslationHelperFunc) inventory.ServerTool {
 					MessageHeadline: sanitize.PlainText(headline),
 					CommittedDate:   r.Commit.CommittedDate.Format("2006-01-02T15:04:05Z"),
 					Author: BlameAuthor{
-						Name:  string(r.Commit.Author.Name),
-						Email: string(r.Commit.Author.Email),
+						Name: string(r.Commit.Author.Name),
 					},
 				}
 				if r.Commit.Author.User != nil {

@@ -81,9 +81,6 @@
                 "author": {
                   "additionalProperties": false,
                   "properties": {
-                    "email": {
-                      "type": "string"
-                    },
                     "login": {
                       "type": [
                         "null",
@@ -101,8 +98,7 @@
                     }
                   },
                   "required": [
-                    "name",
-                    "email"
+                    "name"
                   ],
                   "type": "object"
                 },
