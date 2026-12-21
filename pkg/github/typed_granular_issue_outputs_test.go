@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/http/headers"
 	transportpkg "github.com/github/github-mcp-server/v2/pkg/http/transport"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
@@ -462,6 +465,82 @@ func TestTypedGranularIssueWireErrors(t *testing.T) {
 				assert.Nil(t, result.StructuredContent, tc.name)
 				assert.Contains(t, getErrorResult(t, result).Text, "Forbidden", tc.name)
 			}
+		})
+	}
+}
+
+func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		tool         inventory.ServerTool
+		args         map[string]any
+		expectedBody string
+	}{
+		{
+			name: "update_issue_assignees",
+			tool: GranularUpdateIssueAssignees(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": 1,
+				"assignees": []any{
+					"hubot",
+					map[string]any{"login": "octocat", "confidence": "HIGH", "rationale": "verification", "is_suggestion": true},
+				},
+			},
+			expectedBody: `{"assignees":["hubot","octocat"]}`,
+		},
+		{
+			name: "update_issue_type",
+			tool: GranularUpdateIssueType(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":         "owner",
+				"repo":          "repo",
+				"issue_number":  1,
+				"issue_type":    "Bug",
+				"confidence":    "HIGH",
+				"rationale":     "verification",
+				"is_suggestion": true,
+			},
+			expectedBody: `{"type":"Bug"}`,
+		},
+		{
+			name: "update_issue_state",
+			tool: GranularUpdateIssueState(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":         "owner",
+				"repo":          "repo",
+				"issue_number":  1,
+				"state":         "closed",
+				"state_reason":  "completed",
+				"confidence":    "HIGH",
+				"rationale":     "verification",
+				"is_suggestion": true,
+			},
+			expectedBody: `{"state":"closed","state_reason":"completed"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotBody string
+			client := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodPatch, r.Method)
+				require.Equal(t, "/repos/owner/repo/issues/1", r.URL.Path)
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				gotBody = string(raw)
+				_, _ = w.Write([]byte(`{"id":123,"html_url":"https://github.example.com/owner/repo/issues/1"}`))
+			})}}
+			deps := BaseDeps{Client: mustNewGHClient(t, client)}
+			handler := tc.tool.Handler(deps)
+			req := createMCPRequest(tc.args)
+			res, err := handler(ContextWithDeps(context.Background(), deps), &req)
+			require.NoError(t, err)
+			require.False(t, res.IsError, res)
+			assert.JSONEq(t, tc.expectedBody, gotBody)
 		})
 	}
 }
