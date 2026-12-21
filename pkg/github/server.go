@@ -21,6 +21,10 @@ type MCPServerConfig struct {
 	// Version of the server
 	Version string
 
+	// IconBaseURL is the public directory URL serving the bundled icon PNGs.
+	// Leave empty to advertise inline icons.
+	IconBaseURL string
+
 	// GitHub Host to target for API requests (e.g. github.com or github.enterprise.com)
 	Host string
 
@@ -91,6 +95,9 @@ type MCPServerOption func(*mcp.ServerOptions)
 
 func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory, middleware ...mcp.Middleware) (*mcp.Server, error) {
 	ctx = inv.WithFeatureState(ctx)
+	if cfg.IconBaseURL != "" {
+		ctx = octicons.WithBaseURL(ctx, cfg.IconBaseURL)
+	}
 	// Create the MCP server
 	serverOpts := &mcp.ServerOptions{
 		Instructions:      inv.Instructions(),
@@ -137,7 +144,7 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		publisher.DeclareCapability(serverOpts.Capabilities)
 	}
 
-	ghServer := NewServer(cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
+	ghServer := newServer(ctx, cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
 	if publisher != nil {
 		if err := publisher.Install(ghServer); err != nil {
 			return nil, fmt.Errorf("install skills extension: %w", err)
@@ -212,6 +219,10 @@ func addGitHubAPIErrorToContext(next mcp.MethodHandler) mcp.MethodHandler {
 // name, display title, and options. If name or title are empty the defaults
 // "github-mcp-server" and "GitHub MCP Server" are used.
 func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
+	return newServer(context.Background(), version, name, title, opts)
+}
+
+func newServer(ctx context.Context, version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
 	if opts == nil {
 		opts = &mcp.ServerOptions{}
 	}
@@ -228,7 +239,7 @@ func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server
 		Name:    name,
 		Title:   title,
 		Version: version,
-		Icons:   octicons.Icons("mark-github"),
+		Icons:   octicons.Resolve(ctx, octicons.Icons("mark-github")),
 	}, opts)
 
 	return s
