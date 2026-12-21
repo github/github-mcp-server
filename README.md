@@ -764,6 +764,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **list_code_scanning_alerts** - List code scanning alerts
   - **OAuth Challenge Scopes**: `security_events`
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'rule.id'). Use this to reduce response size when you only need specific fields; omitting 'rule' and 'most_recent_instance' in particular drops the largest per-alert data. (string[], optional)
   - `owner`: The owner of the repository. (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
@@ -861,6 +862,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 - **list_dependabot_alerts** - List dependabot alerts
   - **OAuth Challenge Scopes**: `security_events`
   - `after`: Cursor for pagination. Use the cursor from the previous response. (string, optional)
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data. (string[], optional)
   - `owner`: The owner of the repository. (string, required)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
   - `repo`: The name of the repository. (string, required)
@@ -1631,6 +1633,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **list_secret_scanning_alerts** - List secret scanning alerts
   - **OAuth Challenge Scopes**: `security_events`
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'first_location_detected.path'). Use this to reduce response size when you only need specific fields; omitting fields such as 'secret' and 'first_location_detected' in particular drops the largest per-alert data. (string[], optional)
   - `hide_secret`: Whether to exclude secret values from the response. Defaults to false. (boolean, optional)
   - `owner`: The owner of the repository. (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
