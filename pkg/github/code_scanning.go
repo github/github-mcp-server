@@ -152,7 +152,7 @@ func ListCodeScanningAlerts(t translations.TranslationHelperFunc) inventory.Serv
 		inventory.TypedSchemaOptions{
 			ValidationInputSchema: inventory.CloneSchemaWithoutDefaults(schema),
 		},
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ListCodeScanningAlertsInput) (*mcp.CallToolResult, []*CodeScanningAlertOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, args ListCodeScanningAlertsInput) (*mcp.CallToolResult, []*CodeScanningAlertOutput, error) {
 			if args.Owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
 			}
@@ -193,20 +193,34 @@ func ListCodeScanningAlerts(t translations.TranslationHelperFunc) inventory.Serv
 			}
 
 			output := mapSecurityOutputs(alerts, codeScanningAlertOutput)
+			modern := securityAlertsUseTypedText(req)
 			var payload any = alerts
+			var full any = alerts
+			if modern {
+				payload = output
+				full = output
+			}
 			if len(args.Fields) > 0 {
 				projected, err := filterSecurityAlertOutputs(output, args.Fields)
 				if err != nil {
 					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
 				}
 				output = projected
-				payload = output
+				if modern {
+					payload = output
+				} else {
+					filteredAlerts, err := filterEachField(alerts, args.Fields)
+					if err != nil {
+						return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
+					}
+					payload = filteredAlerts
+				}
 			}
 			r, err := json.Marshal(payload)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to marshal alerts", err), nil, nil
 			}
-			recordFieldsUsageFor(ctx, deps, "list_code_scanning_alerts", alerts, len(args.Fields) > 0, len(r))
+			recordFieldsUsageFor(ctx, deps, "list_code_scanning_alerts", full, len(args.Fields) > 0, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Code scanning alerts are access-restricted regardless of repo

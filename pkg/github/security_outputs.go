@@ -10,6 +10,7 @@ import (
 
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/google/go-github/v92/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type GetCodeQualityFindingInput struct {
@@ -364,6 +365,13 @@ func mapSecurityOutputs[In, Out any](items []*In, project func(*In) *Out) []*Out
 		outputs[i] = project(item)
 	}
 	return outputs
+}
+
+// securityAlertsUseTypedText reports whether the request negotiates the modern
+// protocol era, where text content is replaced by the typed structured output.
+// Legacy clients receive raw API alert JSON in text content.
+func securityAlertsUseTypedText(req *mcp.CallToolRequest) bool {
+	return req != nil && inventory.ProtocolEraForVersion(req.ProtocolVersion()) == inventory.ProtocolEraModern
 }
 
 // filterSecurityAlertOutputs projects each typed alert onto the requested
