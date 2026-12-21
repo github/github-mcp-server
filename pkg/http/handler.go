@@ -46,6 +46,7 @@ type Handler struct {
 	oauthCfg               *oauth.Config
 	scopeFetcher           scopes.FetcherInterface
 	schemaCache            *mcp.SchemaCache
+	iconRoutesRegistered   bool
 }
 
 type HandlerOptions struct {
@@ -226,6 +227,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, &github.MCPServerConfig{
 		Version:           h.config.Version,
+		IconBaseURL:       h.iconBaseURL(r),
 		Translator:        h.t,
 		ContentWindowSize: h.config.ContentWindowSize,
 		Logger:            h.logger,
@@ -399,20 +401,14 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 	opts := []github.ToolOption{github.WithHost(hostType)}
 	tools := github.AllTools(t, opts...)
 	filterUnavailable := func(tools []inventory.ServerTool) []inventory.ServerTool {
-		if !cfg.disableDeleteRepository && !cfg.disableAgentAutomationMutations {
+		if !cfg.disableDeleteRepository && !cfg.disableDeleteAutomation {
 			return tools
 		}
 		return slices.DeleteFunc(tools, func(tool inventory.ServerTool) bool {
 			if cfg.disableDeleteRepository && tool.Tool.Name == github.DeleteRepositoryToolName {
 				return true
 			}
-			if cfg.disableAgentAutomationMutations {
-				switch tool.Tool.Name {
-				case "create_automation", "update_automation", "delete_automation", "run_automation":
-					return true
-				}
-			}
-			return false
+			return cfg.disableDeleteAutomation && tool.Tool.Name == "delete_automation"
 		})
 	}
 

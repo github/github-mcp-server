@@ -151,7 +151,7 @@ var (
 	// ToolsetMetadataCopilotAutomations is a non-default toolset for the opt-in Copilot Automations tools.
 	ToolsetMetadataCopilotAutomations = inventory.ToolsetMetadata{
 		ID:          "copilot_automations",
-		Description: "Manage Copilot Automations, their revisions, and the tools and triggers they can use",
+		Description: "Manage Copilot Automations, their groups and revisions, and the tools and triggers they can use",
 		Icon:        "workflow",
 	}
 
@@ -222,7 +222,6 @@ func newToolConfig(opts []ToolOption) toolConfig {
 // AllTools returns all tools with their embedded toolset metadata.
 // Tool functions return ServerTool directly with toolset info.
 func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []inventory.ServerTool {
-	cfg := newToolConfig(opts)
 	return withCSVOutput([]inventory.ServerTool{
 		// Context tools
 		GetMe(t),
@@ -265,6 +264,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		ListIssueTypes(t),
 		ListIssueFields(t),
 		IssueWrite(t),
+		UpdateIssueStatus(t),
 		AddIssueComment(t),
 		UpdateIssueComment(t),
 		SubIssueWrite(t),
@@ -294,8 +294,9 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		UpdatePullRequestBranch(t),
 		CreatePullRequest(t),
 		UpdatePullRequest(t),
-		pullRequestReviewWrite(t, false, cfg),
-		PullRequestReviewWriteWithResolutionReason(t, opts...),
+		PullRequestArtifactRead(t),
+		PullRequestArtifactWrite(t),
+		PullRequestReviewWrite(t, opts...),
 		AddCommentToPendingReview(t),
 		AddReplyToPullRequestComment(t),
 
@@ -313,24 +314,34 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		UpdateAutomation(t),
 		DeleteAutomation(t),
 		RunAutomation(t),
+		ListAutomationGroups(t),
+		GetAutomationGroup(t),
+		CreateAutomationGroup(t),
+		AddAutomationToGroup(t),
+		RemoveAutomationFromGroup(t),
+		GetCopilotTaskStatus(t),
 
 		// Copilot issue intents (non-default, opt-in)
 		AssignCopilotToIssueWithIntent(t),
 
 		// Code quality tools
 		GetCodeQualityFinding(t),
+		ListCodeQualityFindings(t),
 
 		// Code security tools
 		GetCodeScanningAlert(t),
 		ListCodeScanningAlerts(t),
+		UpdateCodeScanningAlert(t),
 
 		// Secret protection tools
 		GetSecretScanningAlert(t),
 		ListSecretScanningAlerts(t),
+		UpdateSecretScanningAlert(t),
 
 		// Dependabot tools
 		GetDependabotAlert(t),
 		ListDependabotAlerts(t),
+		UpdateDependabotAlert(t),
 
 		// Notification tools
 		ListNotifications(t),
@@ -404,13 +415,13 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t),
 		GranularUpdatePullRequestDraftState(t),
+		EnablePullRequestAutoMerge(t),
 		GranularRequestPullRequestReviewers(t),
 		GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t),
 		GranularDeletePendingPullRequestReview(t),
 		GranularAddPullRequestReviewComment(t),
-		granularResolveReviewThread(t, false, cfg),
-		GranularResolveReviewThreadWithResolutionReason(t, opts...),
+		GranularResolveReviewThread(t, opts...),
 		GranularUnresolveReviewThread(t),
 		GranularAddPullRequestReviewCommentReaction(t),
 		GranularRemovePullRequestReviewCommentReaction(t),
