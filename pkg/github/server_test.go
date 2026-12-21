@@ -452,6 +452,10 @@ func TestNewServer_NameAndTitleViaTranslation(t *testing.T) {
 			require.NotNil(t, got.result.ServerInfo)
 			assert.Equal(t, tt.expectedName, got.result.ServerInfo.Name)
 			assert.Equal(t, tt.expectedTitle, got.result.ServerInfo.Title)
+			require.Len(t, got.result.ServerInfo.Icons, 2)
+			for _, icon := range got.result.ServerInfo.Icons {
+				assert.Contains(t, icon.Source, "data:image/png;base64,")
+			}
 		})
 	}
 }
