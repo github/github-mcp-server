@@ -202,11 +202,6 @@ func TestResolveFeatureFlags(t *testing.T) {
 			expectedFlags:   []string{FeatureFlagIssuesGranular},
 		},
 		{
-			name:            "thread resolution reason can be directly enabled",
-			enabledFeatures: []string{FeatureFlagThreadResolutionReason},
-			expectedFlags:   []string{FeatureFlagThreadResolutionReason},
-		},
-		{
 			name:            "agent automations can be directly enabled",
 			enabledFeatures: []string{FeatureFlagAgentAutomations},
 			expectedFlags:   []string{FeatureFlagAgentAutomations},
@@ -222,6 +217,17 @@ func TestResolveFeatureFlags(t *testing.T) {
 			enabledFeatures: nil,
 			insidersMode:    true,
 			unexpectedFlags: []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "insiders mode does not enable copilot assignment approval",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "copilot assignment approval can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagCopilotAssignmentApproval},
+			expectedFlags:   []string{FeatureFlagCopilotAssignmentApproval},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",
@@ -254,35 +260,24 @@ func TestThreadResolutionReasonToolVariants(t *testing.T) {
 		hasReason bool
 	}{
 		{
-			name:     "consolidated flag off",
-			toolName: "pull_request_review_write",
-		},
-		{
 			name:      "consolidated flag on",
-			flags:     []inventory.FeatureFlag{FeatureFlagThreadResolutionReason},
 			toolName:  "pull_request_review_write",
 			hasReason: true,
 		},
 		{
-			name:     "granular flag off",
-			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
-			toolName: "resolve_review_thread",
-		},
-		{
 			name:      "granular flag on",
-			flags:     []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular), FeatureFlagThreadResolutionReason},
+			flags:     []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
 			toolName:  "resolve_review_thread",
 			hasReason: true,
 		},
 		{
 			name:     "consolidated flag on GHES",
-			flags:    []inventory.FeatureFlag{FeatureFlagThreadResolutionReason},
 			host:     utils.HostTypeGHES,
 			toolName: "pull_request_review_write",
 		},
 		{
 			name:     "granular flag on GHES",
-			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular), FeatureFlagThreadResolutionReason},
+			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
 			host:     utils.HostTypeGHES,
 			toolName: "resolve_review_thread",
 		},
