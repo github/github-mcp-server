@@ -133,7 +133,7 @@ const (
 	ToolTitleKeyUpdatePullRequestState                   = "TOOL_UPDATE_PULL_REQUEST_STATE_USER_TITLE"
 	ToolTitleKeyUpdatePullRequestTitle                   = "TOOL_UPDATE_PULL_REQUEST_TITLE_USER_TITLE"
 	ToolTitleKeyUpdatePullRequest                        = "TOOL_UPDATE_PULL_REQUEST_USER_TITLE"
-	ToolTitleKeyUpdateSecretScanningAlert                = "TOOL_UPDATE_SECRET_SCANNING_ALERT_USER_TITLE"
+	ToolTitleKeyUpdateSecretScanningAlert                = "TOOL_UPDATE_SECRET_SCANNING_ALERT_USER_TITLE" //nolint:gosec // G101: This is a translation key, not a credential.
 	ToolTitleKeyAddAutomationToGroup                     = "TOOL_ADD_AUTOMATION_TO_GROUP_USER_TITLE"
 	ToolTitleKeyCreateAutomation                         = "TOOL_CREATE_AUTOMATION_USER_TITLE"
 	ToolTitleKeyCreateAutomationGroup                    = "TOOL_CREATE_AUTOMATION_GROUP_USER_TITLE"
