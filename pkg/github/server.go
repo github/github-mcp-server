@@ -122,6 +122,16 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		o(serverOpts)
 	}
 
+	if deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) {
+		if serverOpts.Capabilities == nil {
+			serverOpts.Capabilities = &mcp.ServerCapabilities{}
+		}
+		if serverOpts.Capabilities.Extensions == nil {
+			serverOpts.Capabilities.Extensions = map[string]any{}
+		}
+		serverOpts.Capabilities.Extensions[filesExtensionID] = map[string]any{}
+	}
+
 	publisher, err := skillsPublisher(ctx, cfg, deps, inv)
 	if err != nil {
 		return nil, err

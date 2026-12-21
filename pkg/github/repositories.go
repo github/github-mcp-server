@@ -983,6 +983,10 @@ func FetchRepoIsPrivate(ctx context.Context, client *github.Client, owner, repo 
 // GetFileContents creates a tool to get the contents of a file or directory from
 // a GitHub repository.
 func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool {
+	return getFileContents(t, http.DefaultTransport)
+}
+
+func getFileContents(t translations.TranslationHelperFunc, downloadTransport http.RoundTripper) inventory.ServerTool {
 	schema := &jsonschema.Schema{
 		Type: "object",
 		Properties: map[string]*jsonschema.Schema{
@@ -1028,7 +1032,7 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 			InputSchema: schema,
 		},
 		scopes.PublicRead(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetFileContentsInput) (*mcp.CallToolResult, *RepositoryContentsOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, input GetFileContentsInput) (*mcp.CallToolResult, *RepositoryContentsOutput, error) {
 			owner := input.Owner
 			if owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
@@ -1119,6 +1123,13 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 				}
 				if read.Metadata != nil && fileContent.GetType() == "symlink" && !read.ContentAvailable {
 					return repositoryContentResult(attachIFC(utils.NewToolResultText(marshalRepositoryPathMetadata(read.Metadata, "not_returned", successNote))))
+				}
+
+				if read.Metadata == nil && deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req) {
+					if isPublicGitHubRepository(ctx, client, owner, repo) {
+						result := publicFileDownload(ctx, downloadTransport, owner, repo, fileContent, successNote)
+						return repositoryContentResult(attachIFC(result))
+					}
 				}
 
 				// Empty files (0 bytes) have no content to decode; return
