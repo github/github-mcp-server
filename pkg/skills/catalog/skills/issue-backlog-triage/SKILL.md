@@ -64,7 +64,7 @@ important one in the backlog; judge on content, not on dates alone.
 - `duplicate_of` — required when `state_reason` is `duplicate`.
 - `issue_read` with `method: get` returns `status` as an ID, name and category,
   or null. Filter `search_issues` with `status:"In progress"` or another fixed status.
-  Use `update_issue_status` for Backlog, Todo, In progress, In review, Done,
+  Use `update_issue_status` for Draft, Backlog, Todo, In progress, In review, Done,
   Not planned or Duplicate. Done, Not planned and Duplicate close the issue;
   the others keep it open or reopen it. Duplicate requires `duplicate_of`,
   the canonical issue number in the same repository. Status cannot be removed.
