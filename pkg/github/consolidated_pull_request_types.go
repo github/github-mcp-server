@@ -109,6 +109,7 @@ type AddReplyToPullRequestCommentInput struct {
 // pull_request_read has always returned as text.
 type PullRequestReadOutput struct {
 	PullRequest   *MinimalPullRequest
+	AutoMerge     *PullRequestAutoMergeOutput
 	Diff          *PullRequestDiffOutput
 	Status        *MinimalCombinedStatus
 	Files         *[]MinimalPRFile
@@ -119,6 +120,18 @@ type PullRequestReadOutput struct {
 	CheckRuns     *MinimalCheckRunsResult
 }
 
+// PullRequestDetailsOutput extends the single pull request response without
+// changing the shared list pull requests representation.
+type PullRequestDetailsOutput struct {
+	MinimalPullRequest
+	AutoMerge *PullRequestAutoMergeOutput `json:"auto_merge"`
+}
+
+type PullRequestAutoMergeOutput struct {
+	MergeMethod string `json:"merge_method,omitempty"`
+	EnabledBy   string `json:"enabled_by,omitempty"`
+}
+
 // PullRequestDiffOutput wraps the raw diff, which the text content returns verbatim.
 type PullRequestDiffOutput struct {
 	Diff string `json:"diff"`
@@ -127,7 +140,7 @@ type PullRequestDiffOutput struct {
 func (out PullRequestReadOutput) MarshalJSON() ([]byte, error) {
 	switch {
 	case out.PullRequest != nil:
-		return json.Marshal(out.PullRequest)
+		return json.Marshal(PullRequestDetailsOutput{MinimalPullRequest: *out.PullRequest, AutoMerge: out.AutoMerge})
 	case out.Diff != nil:
 		return json.Marshal(out.Diff)
 	case out.Status != nil:
@@ -170,9 +183,17 @@ func pullRequestReadOutputSchema() *jsonschema.Schema {
 	}
 	// An empty array is valid for every list method, so the list shapes form
 	// one anyOf array variant instead of ambiguous oneOf branches.
+	details := pullRequestOutputSchema[PullRequestDetailsOutput]()
+	details.Properties["auto_merge"] = &jsonschema.Schema{
+		Description: "Auto-merge settings for the pull request, or null when auto-merge is not enabled.",
+		AnyOf: []*jsonschema.Schema{
+			{Type: "null"},
+			pullRequestOutputSchema[PullRequestAutoMergeOutput](),
+		},
+	}
 	return repositoryUnionSchema(
 		&jsonschema.Schema{Type: "null"},
-		pullRequestOutputSchema[MinimalPullRequest](),
+		details,
 		pullRequestOutputSchema[PullRequestDiffOutput](),
 		pullRequestOutputSchema[MinimalCombinedStatus](),
 		pullRequestOutputSchema[MinimalReviewThreadsResponse](),
@@ -431,6 +452,10 @@ var pullRequestArgumentSpecs = map[string]pullRequestArgumentSpec{
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"},
 		strings: []string{"commit_title", "commit_message", "merge_method", "expectedHeadSha"},
 	},
+	"auto_merge": {
+		required: []string{"owner", "repo"}, requiredInts: []string{"pull_number"},
+		strings: []string{"commit_title", "commit_message", "merge_method", "expected_head_sha"},
+	},
 	"branch": {
 		required: []string{"owner", "repo"}, requiredInts: []string{"pullNumber"}, strings: []string{"expectedHeadSha"},
 	},
@@ -598,7 +623,7 @@ func normalizePullRequestReviewWriteArguments(raw json.RawMessage) (json.RawMess
 		"method": params.Method, "owner": params.Owner, "repo": params.Repo, "pullNumber": params.PullNumber,
 	}
 	// Empty optional strings are equivalent to omitted ones for the handler,
-	// but would fail the schema's enum for event.
+	// but would fail the schema's enums for event and resolutionReason.
 	for key, value := range map[string]string{"body": params.Body, "event": params.Event, "threadId": params.ThreadID} {
 		if value != "" {
 			canonical[key] = value
@@ -607,7 +632,7 @@ func normalizePullRequestReviewWriteArguments(raw json.RawMessage) (json.RawMess
 	if params.CommitID != nil {
 		canonical["commitID"] = *params.CommitID
 	}
-	if params.ResolutionReason != nil {
+	if params.ResolutionReason != nil && *params.ResolutionReason != "" {
 		canonical["resolutionReason"] = *params.ResolutionReason
 	}
 	for key := range args {
