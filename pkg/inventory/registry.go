@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/octicons"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -282,6 +283,7 @@ func (r *Inventory) registerTools(ctx context.Context, s *mcp.Server, deps any, 
 		if len(toolCopy.Icons) == 0 {
 			toolCopy.Icons = tool.Toolset.Icons()
 		}
+		toolCopy.Icons = octicons.Resolve(ctx, toolCopy.Icons)
 		AnnotateHeaderParams(&toolCopy)
 		registration := tool.typedRegistration(&toolCopy)
 		registration.fixedEra = era
@@ -317,6 +319,7 @@ func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server
 		if len(templateCopy.Icons) == 0 {
 			templateCopy.Icons = res.Toolset.Icons()
 		}
+		templateCopy.Icons = octicons.Resolve(ctx, templateCopy.Icons)
 		s.AddResourceTemplate(&templateCopy, res.Handler(deps))
 	}
 }
@@ -333,6 +336,7 @@ func (r *Inventory) RegisterPrompts(ctx context.Context, s *mcp.Server) {
 		if len(promptCopy.Icons) == 0 {
 			promptCopy.Icons = prompt.Toolset.Icons()
 		}
+		promptCopy.Icons = octicons.Resolve(ctx, promptCopy.Icons)
 		s.AddPrompt(&promptCopy, prompt.Handler)
 	}
 }
