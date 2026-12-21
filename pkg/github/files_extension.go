@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/raw"
 	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,7 +25,8 @@ import (
 const filesExtensionID = "io.modelcontextprotocol/files"
 
 func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
-	if req == nil || req.Params == nil || req.Params.Meta[mcp.MetaKeyClientCapabilities] == nil {
+	if req == nil || req.Params == nil || req.ProtocolVersion() < inventory.ProtocolVersionMultiRoundTrip ||
+		req.Params.Meta[mcp.MetaKeyClientCapabilities] == nil {
 		return false
 	}
 	raw, err := json.Marshal(req.Params.Meta[mcp.MetaKeyClientCapabilities])
@@ -47,24 +50,35 @@ func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	return json.Unmarshal(value.Download, &download) == nil && download != nil
 }
 
-func isPublicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string) bool {
+func publicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string) (string, bool) {
 	if client.BaseURL() != "https://api.github.com/" {
-		return false
+		return "", false
 	}
 	r, resp, err := client.Repositories.Get(ctx, owner, repo)
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	return err == nil && r != nil && r.Private != nil && !*r.Private && r.GetVisibility() == "public"
+	if err != nil || r == nil || r.Private == nil || *r.Private || r.GetVisibility() != "public" {
+		return "", false
+	}
+	return r.GetFullName(), true
 }
 
-func publicFileDownload(ctx context.Context, transport http.RoundTripper, owner, repo string, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
+func publicFileDownload(ctx context.Context, client *github.Client, transport http.RoundTripper, repository, path string, ref *raw.ContentOpts, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
 	fail := func() *mcp.CallToolResult {
 		return utils.NewToolResultError("public file download is unavailable")
 	}
-	// Only validated GitHub path segments may be incorporated into the target.
+	owner, repo, ok := strings.Cut(repository, "/")
+	if !ok {
+		return fail()
+	}
 	for _, s := range []string{owner, repo} {
 		if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\") || url.PathEscape(s) != s {
+			return fail()
+		}
+	}
+	for s := range strings.SplitSeq(path, "/") {
+		if s == "" || s == "." || s == ".." || strings.Contains(s, "\\") {
 			return fail()
 		}
 	}
@@ -72,21 +86,35 @@ func publicFileDownload(ctx context.Context, transport http.RoundTripper, owner,
 	if file.Size == nil || size < 0 || size > 100*1024*1024 || !looksLikeSHA(file.GetSHA()) {
 		return fail()
 	}
-	target := fmt.Sprintf("https://api.github.com/repos/%s/%s/git/blobs/%s", owner, repo, file.GetSHA())
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	commit := ref.SHA
+	if !looksLikeSHA(commit) || strings.HasPrefix(ref.Ref, "refs/tags/") {
+		// A tag may point to a tag object, and an explicit SHA may be abbreviated.
+		commitRef := commit
+		if strings.HasPrefix(ref.Ref, "refs/tags/") {
+			commitRef = ref.Ref
+		}
+		resolved, resp, err := client.Repositories.GetCommitSHA1(ctx, owner, repo, commitRef, "")
+		if resp != nil && resp.Body != nil {
+			defer func() { _ = resp.Body.Close() }()
+		}
+		if err != nil || !looksLikeSHA(resolved) {
+			return fail()
+		}
+		commit = resolved
+	}
+	target := url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: "/" + owner + "/" + repo + "/" + strings.ToLower(commit) + "/" + path}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return fail()
 	}
-	request.Header.Set("Accept", "application/vnd.github.raw+json")
-	request.Header.Set("User-Agent", "github-mcp-server")
-	client := &http.Client{
+	anonymous := &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Do(request)
+	resp, err := anonymous.Do(request)
 	if err != nil {
 		return fail()
 	}
@@ -112,9 +140,8 @@ func publicFileDownload(ctx context.Context, transport http.RoundTripper, owner,
 	result.Meta = mcp.Meta{filesExtensionID: map[string]any{
 		"downloads": []any{map[string]any{
 			"name": file.GetName(), "mimeType": mimeType, "size": size,
-			"url": target, "credentials": "omit",
-			"headers": map[string]string{"Accept": "application/vnd.github.raw+json"},
-			"digest":  map[string]string{"algorithm": "sha-256", "value": base64.RawURLEncoding.EncodeToString(digest.Sum(nil))},
+			"url": target.String(), "credentials": "omit",
+			"digest": map[string]string{"algorithm": "sha-256", "value": base64.RawURLEncoding.EncodeToString(digest.Sum(nil))},
 		}},
 	}}
 	return result

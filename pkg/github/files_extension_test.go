@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
@@ -20,6 +21,8 @@ func TestFilesExtensionDownloads(t *testing.T) {
 	content := []byte("public file\n")
 	sha := gitBlobSHA(content)
 	const token = "test-secret-token"
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const path = "docs/file #1.txt"
 	capability := map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"download": map[string]any{}}}}
 	cases := []struct {
 		name        string
@@ -30,11 +33,18 @@ func TestFilesExtensionDownloads(t *testing.T) {
 		wantTarget  bool
 		wantError   bool
 		wantLookups int
+		protocol    string
+		renamed     bool
+		ifc         bool
+		shortSHA    bool
 	}{
 		{name: "baseline"},
 		{name: "flag off", capability: capability},
 		{name: "client does not support download", flag: true, capability: map[string]any{}},
+		{name: "old protocol", flag: true, capability: capability, protocol: "2025-11-25"},
 		{name: "public", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1},
+		{name: "abbreviated commit", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1, shortSHA: true},
+		{name: "renamed public with IFC", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1, renamed: true, ifc: true},
 		{name: "private", flag: true, capability: capability, visibility: "private", wantLookups: 1},
 		{name: "visibility unknown", flag: true, capability: capability, visibility: "unknown", wantLookups: 1},
 		{name: "visibility missing", flag: true, capability: capability, visibility: "missing", wantLookups: 1},
@@ -46,6 +56,10 @@ func TestFilesExtensionDownloads(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			lookups := 0
+			canonical := "owner/repo"
+			if tc.renamed {
+				canonical = "new-owner/new-repo"
+			}
 			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.Contains(r.URL.Path, "/contents/"):
@@ -56,9 +70,13 @@ func TestFilesExtensionDownloads(t *testing.T) {
 					})(w, r)
 				case r.URL.Path == "/repos/owner/repo":
 					lookups++
+					if tc.renamed {
+						http.Redirect(w, r, "/repositories/123", http.StatusMovedPermanently)
+						return
+					}
 					switch tc.visibility {
 					case "public":
-						mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public"}`)(w, r)
+						mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public","full_name":"owner/repo"}`)(w, r)
 					case "private":
 						mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private"}`)(w, r)
 					case "missing":
@@ -66,6 +84,10 @@ func TestFilesExtensionDownloads(t *testing.T) {
 					default:
 						mockResponse(t, http.StatusInternalServerError, `{"message":"unavailable"}`)(w, r)
 					}
+				case tc.renamed && r.URL.Path == "/repositories/123":
+					mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public","full_name":"new-owner/new-repo"}`)(w, r)
+				case tc.shortSHA && r.URL.Path == "/repos/owner/repo/commits/"+commit[:7]:
+					_, _ = w.Write([]byte(commit))
 				default:
 					http.NotFound(w, r)
 				}
@@ -73,10 +95,11 @@ func TestFilesExtensionDownloads(t *testing.T) {
 			anonymousCalls := 0
 			transport := recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				anonymousCalls++
-				assert.Equal(t, "api.github.com", r.URL.Host)
+				assert.Equal(t, "raw.githubusercontent.com", r.URL.Host)
+				assert.Equal(t, "/"+canonical+"/"+commit+"/"+path, r.URL.Path)
 				assert.Empty(t, r.Header.Get("Authorization"))
 				assert.Empty(t, r.Header.Get("Cookie"))
-				assert.Equal(t, "application/vnd.github.raw+json", r.Header.Get("Accept"))
+				assert.Empty(t, r.Header.Get("Accept"))
 				if tc.anonymous == "redirect" {
 					http.Redirect(w, r, "https://example.com/redirect", http.StatusFound)
 					return
@@ -87,13 +110,25 @@ func TestFilesExtensionDownloads(t *testing.T) {
 				}
 				_, _ = w.Write([]byte(tc.anonymous))
 			})}
-			deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: featureCheckerFor()}
+			var flags []inventory.FeatureFlag
 			if tc.flag {
-				deps.featureChecker = featureCheckerFor(FeatureFlagFilesExtension)
+				flags = append(flags, FeatureFlagFilesExtension)
 			}
-			request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "path": "file.txt", "sha": strings.Repeat("a", 40)})
+			if tc.ifc {
+				flags = append(flags, FeatureFlagIFCLabels)
+			}
+			deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: featureCheckerFor(flags...)}
+			inputSHA := commit
+			if tc.shortSHA {
+				inputSHA = commit[:7]
+			}
+			request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "path": path, "sha": inputSHA})
+			protocol := tc.protocol
+			if protocol == "" {
+				protocol = inventory.ProtocolVersionMultiRoundTrip
+			}
 			if tc.capability != nil {
-				request.Params.Meta = mcp.Meta{mcp.MetaKeyClientCapabilities: tc.capability}
+				request.Params.Meta = mcp.Meta{mcp.MetaKeyProtocolVersion: protocol, mcp.MetaKeyClientCapabilities: tc.capability}
 			}
 			tool := getFileContents(translations.NullTranslationHelper, transport)
 			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
@@ -101,6 +136,11 @@ func TestFilesExtensionDownloads(t *testing.T) {
 			require.NotNil(t, result)
 			assert.Equal(t, tc.wantLookups, lookups)
 			assert.Equal(t, tc.wantError, result.IsError)
+			if tc.ifc {
+				assert.Equal(t, ifc.PublicUntrusted(), result.Meta["ifc"])
+			} else {
+				assert.NotContains(t, result.Meta, "ifc")
+			}
 			encoded, err := json.Marshal(result)
 			require.NoError(t, err)
 			assert.NotContains(t, string(encoded), token)
@@ -121,7 +161,7 @@ func TestFilesExtensionDownloads(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, json.Unmarshal(metaJSON, &meta))
 				require.Len(t, meta.Downloads, 1)
-				assert.Equal(t, "https://api.github.com/repos/owner/repo/git/blobs/"+sha, meta.Downloads[0].URL)
+				assert.Equal(t, "https://raw.githubusercontent.com/"+canonical+"/"+commit+"/docs/file%20%231.txt", meta.Downloads[0].URL)
 				assert.Equal(t, len(content), meta.Downloads[0].Size)
 				assert.Equal(t, "omit", meta.Downloads[0].Credentials)
 				assert.Equal(t, "sha-256", meta.Downloads[0].Digest.Algorithm)
@@ -130,10 +170,13 @@ func TestFilesExtensionDownloads(t *testing.T) {
 			} else {
 				assert.NotContains(t, result.Meta, filesExtensionID)
 			}
+			if tc.wantError {
+				assert.Equal(t, 1, anonymousCalls)
+			}
 			if tc.name == "baseline" {
 				baseline = string(encoded)
 			}
-			if tc.name == "flag off" || tc.name == "client does not support download" || tc.name == "private" || tc.name == "visibility unknown" || tc.name == "visibility missing" {
+			if !tc.wantTarget && !tc.wantError {
 				assert.Equal(t, baseline, string(encoded))
 				assert.Zero(t, anonymousCalls)
 			}
@@ -155,7 +198,7 @@ func TestFilesExtensionCapabilityRequiresPerRequestDownload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := createMCPRequest(nil)
-			req.Params.Meta = mcp.Meta{mcp.MetaKeyClientCapabilities: tc.meta}
+			req.Params.Meta = mcp.Meta{mcp.MetaKeyProtocolVersion: inventory.ProtocolVersionMultiRoundTrip, mcp.MetaKeyClientCapabilities: tc.meta}
 			assert.Equal(t, tc.want, clientAcceptsFileDownloads(&req))
 		})
 	}
@@ -202,7 +245,7 @@ func TestFilesExtensionOverMCP(t *testing.T) {
 			})(w, r)
 			return
 		}
-		mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public"}`)(w, r)
+		mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public","full_name":"owner/repo"}`)(w, r)
 	})
 	transport := recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(content)

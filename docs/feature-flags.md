@@ -39,11 +39,11 @@ end users. Insiders-only flags are not user-toggleable.
 
 The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
 extension. It is off by default and is not enabled by Insiders Mode. Clients
-must declare the download capability on each tool call. For public github.com
-repositories, `get_file_contents` can return an anonymous download target
-instead of inline file bytes. Private repositories, GitHub Enterprise, and
-clients without the capability retain the existing behavior. Uploads and
-authenticated private downloads are not supported.
+must use MCP 2026-07-28 or later and declare the download capability on each
+tool call. For public github.com repositories, `get_file_contents` can return
+a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
+repositories, GitHub Enterprise, and clients without the capability retain the
+existing behavior. Uploads and authenticated private downloads are not supported.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
