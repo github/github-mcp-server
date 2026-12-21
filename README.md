@@ -1,4 +1,3 @@
-[![Go Report Card](https://goreportcard.com/badge/github.com/github/github-mcp-server/v2)](https://goreportcard.com/report/github.com/github/github-mcp-server/v2)
 
 # GitHub MCP Server
 
@@ -465,7 +464,7 @@ To specify toolsets you want available to the LLM, you can pass an allow-list in
    GITHUB_TOOLSETS="repos,issues,pull_requests,actions,code_security" ./github-mcp-server
    ```
 
-The environment variable `GITHUB_TOOLSETS` takes precedence over the command line argument if both are provided.
+The `--toolsets` command line argument takes precedence over the environment variable `GITHUB_TOOLSETS` if both are provided.
 
 #### Specifying Individual Tools
 
