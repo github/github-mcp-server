@@ -147,6 +147,10 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 		},
 		Required: []string{"owner", "repo"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'first_location_detected.path'). Use this to reduce response size when you only need specific fields; omitting fields such as 'secret' and 'first_location_detected' in particular drops the largest per-alert data.",
+		secretScanningAlertItemFieldEnum,
+	)
 	WithPagination(schema)
 
 	return NewTool[ListSecretScanningAlertsInput, []*SecretScanningAlertOutput](
@@ -161,7 +165,7 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 			InputSchema: schema,
 		},
 		scopes.RequireAll(scopes.SecurityEvents),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ListSecretScanningAlertsInput) (*mcp.CallToolResult, []*SecretScanningAlertOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, args ListSecretScanningAlertsInput) (*mcp.CallToolResult, []*SecretScanningAlertOutput, error) {
 			if args.Owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
 			}
@@ -191,12 +195,12 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 				query.Set("hide_secret", strconv.FormatBool(*args.HideSecret))
 			}
 			apiURL := fmt.Sprintf("repos/%s/%s/secret-scanning/alerts?%s", url.PathEscape(args.Owner), url.PathEscape(args.Repo), query.Encode())
-			req, err := client.NewRequest(ctx, http.MethodGet, apiURL, nil)
+			apiReq, err := client.NewRequest(ctx, http.MethodGet, apiURL, nil)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to create request", err), nil, nil
 			}
 			var alerts []*github.SecretScanningAlert
-			resp, err := client.Do(req, &alerts)
+			resp, err := client.Do(apiReq, &alerts)
 			if resp != nil {
 				defer func() { _ = resp.Body.Close() }()
 			}
@@ -215,17 +219,42 @@ func ListSecretScanningAlerts(t translations.TranslationHelperFunc) inventory.Se
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to list alerts", resp, body), nil, nil
 			}
 
-			r, err := json.Marshal(alerts) //nolint:gosec // G117: This security_events-scoped tool intentionally returns alert secrets; the result is labeled private-untrusted.
+			output := mapSecurityOutputs(alerts, secretScanningAlertOutput)
+			modern := securityAlertsUseTypedText(req)
+			var payload any = alerts
+			var full any = alerts
+			if modern {
+				payload = output
+				full = output
+			}
+			if len(args.Fields) > 0 {
+				projected, err := filterSecurityAlertOutputs(output, args.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
+				}
+				output = projected
+				if modern {
+					payload = output
+				} else {
+					filteredAlerts, err := filterEachField(alerts, args.Fields)
+					if err != nil {
+						return utils.NewToolResultErrorFromErr("failed to filter alerts", err), nil, nil
+					}
+					payload = filteredAlerts
+				}
+			}
+			r, err := json.Marshal(payload) //nolint:gosec // G117: This security_events-scoped tool intentionally returns alert secrets; the result is labeled private-untrusted.
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal alerts: %w", err)
 			}
+			recordFieldsUsageFor(ctx, deps, "list_secret_scanning_alerts", full, len(args.Fields) > 0, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Secret scanning alerts are access-restricted regardless of repo
 			// visibility and surface the matched secret material itself, so the
 			// label is always private-untrusted.
 			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelSecurityAlert())
-			return result, mapSecurityOutputs(alerts, secretScanningAlertOutput), nil
+			return result, output, nil
 		},
 		normalizeSecurityIntegerArguments("page", "perPage"),
 		normalizeTypedReadArguments(nil, false),
