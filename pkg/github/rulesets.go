@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -602,6 +603,25 @@ func GetEnterpriseRepositoryRuleset(ctx context.Context, client *github.Client, 
 type enterpriseRepositoryRulesetsResponse struct {
 	TotalCount int                         `json:"total_count"`
 	Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
+}
+
+// UnmarshalJSON accepts both response shapes used to list enterprise
+// repository rulesets: GitHub.com returns a paginated object, while GHES
+// returns a top-level array. The array form has no total count, so report the
+// number of rulesets in the returned page.
+func (r *enterpriseRepositoryRulesetsResponse) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		var rulesets []*github.RepositoryRuleset
+		if err := json.Unmarshal(trimmed, &rulesets); err != nil {
+			return err
+		}
+		r.TotalCount = len(rulesets)
+		r.Rulesets = rulesets
+		return nil
+	}
+
+	type enterpriseRepositoryRulesetsResponseObject enterpriseRepositoryRulesetsResponse
+	return json.Unmarshal(data, (*enterpriseRepositoryRulesetsResponseObject)(r))
 }
 
 // ListEnterpriseRepositoryRulesets lists all repository rulesets for an
