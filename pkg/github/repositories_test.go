@@ -1777,6 +1777,27 @@ func Test_GetCommit(t *testing.T) {
 	}
 }
 
+func Test_GetCommit_RefEscaping(t *testing.T) {
+	serverTool := GetCommit(translations.NullTranslationHelper)
+	for _, ref := range []string{"fix/issue#123", "release/100%", "docs/%2F"} {
+		t.Run(ref, func(t *testing.T) {
+			client := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/commits/"+ref, r.URL.Path)
+				assert.Equal(t, "2", r.URL.Query().Get("page"))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"sha":"abc123","commit":{"message":"test"}}`))
+			})
+			deps := BaseDeps{Client: mustNewGHClient(t, client)}
+			request := createMCPRequest(map[string]any{
+				"owner": "owner", "repo": "repo", "sha": ref, "page": 2,
+			})
+			result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+		})
+	}
+}
+
 func Test_GetCommit_Detail(t *testing.T) {
 	mockCommit := &github.RepositoryCommit{
 		SHA:     new("abc123def456"),
