@@ -463,10 +463,11 @@ func (out ActionsJobLog) MarshalJSON() ([]byte, error) {
 }
 
 type ActionsFailedJobLogsOutput struct {
-	FailedJobs   int                      `json:"failed_jobs"`
+	FailedJobs   *int                     `json:"failed_jobs,omitempty"`
 	Logs         *[]ActionsJobLog         `json:"logs,omitempty"`
 	Message      string                   `json:"message"`
 	ReturnFormat *ActionsLogsReturnFormat `json:"return_format,omitempty"`
+	ReturnedJobs int                      `json:"returned_jobs"`
 	RunID        int64                    `json:"run_id"`
 	TotalJobs    int                      `json:"total_jobs"`
 }
