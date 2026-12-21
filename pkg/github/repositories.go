@@ -61,11 +61,11 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		Required: []string{"owner", "repo", "sha"},
 	})
-	return NewToolWithSchemaOptions[GetCommitInput, MinimalCommit](
+	return NewToolWithSchemaOptions[GetCommitInput, GetCommitResult](
 		ToolsetMetadataRepos,
 		mcp.Tool{
 			Name:        "get_commit",
-			Description: t("TOOL_GET_COMMITS_DESCRIPTION", "Get details for a commit from a GitHub repository"),
+			Description: t("TOOL_GET_COMMITS_DESCRIPTION", "Get details for a commit from a GitHub repository. Changed files are paginated: when has_more_files is true, call again with page set to next_files_page to get the rest."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_GET_COMMITS_USER_TITLE", "Get commit details"),
 				ReadOnlyHint: true,
@@ -74,19 +74,19 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		scopes.PublicRead(scopes.Repo),
 		inventory.TypedSchemaOptions{ValidationInputSchema: relaxedPaginationValidationSchema(schema)},
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetCommitInput) (*mcp.CallToolResult, MinimalCommit, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetCommitInput) (*mcp.CallToolResult, GetCommitResult, error) {
 			if input.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: owner"), GetCommitResult{}, nil
 			}
 			if input.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: repo"), GetCommitResult{}, nil
 			}
 			if input.SHA == "" {
-				return utils.NewToolResultError("missing required parameter: sha"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: sha"), GetCommitResult{}, nil
 			}
 			detail, err := parseCommitDetail(input.Detail)
 			if err != nil {
-				return utils.NewToolResultError(err.Error()), MinimalCommit{}, nil
+				return utils.NewToolResultError(err.Error()), GetCommitResult{}, nil
 			}
 			pagination := PaginationParams{Page: 1, PerPage: 30}
 			if input.Page != nil {
@@ -103,7 +103,7 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			client, err := deps.GetClient(ctx)
 			if err != nil {
-				return nil, MinimalCommit{}, fmt.Errorf("failed to get GitHub client: %w", err)
+				return nil, GetCommitResult{}, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
 			commit, resp, err := client.Repositories.GetCommit(ctx, input.Owner, input.Repo, input.SHA, opts)
 			if err != nil {
@@ -111,24 +111,28 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 					fmt.Sprintf("failed to get commit: %s", input.SHA),
 					resp,
 					err,
-				), MinimalCommit{}, nil
+				), GetCommitResult{}, nil
 			}
 			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != 200 {
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {
-					return nil, MinimalCommit{}, fmt.Errorf("failed to read response body: %w", err)
+					return nil, GetCommitResult{}, fmt.Errorf("failed to read response body: %w", err)
 				}
-				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), MinimalCommit{}, nil
+				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), GetCommitResult{}, nil
 			}
 
 			// Convert to minimal commit
-			minimalCommit := convertToMinimalCommit(commit, detail)
+			minimalCommit := GetCommitResult{MinimalCommit: convertToMinimalCommit(commit, detail)}
+			if detail != commitDetailNone && resp.NextPage > 0 {
+				minimalCommit.HasMoreFiles = true
+				minimalCommit.NextFilesPage = resp.NextPage
+			}
 
 			r, err := json.Marshal(minimalCommit)
 			if err != nil {
-				return nil, MinimalCommit{}, fmt.Errorf("failed to marshal response: %w", err)
+				return nil, GetCommitResult{}, fmt.Errorf("failed to marshal response: %w", err)
 			}
 
 			result := utils.NewToolResultText(string(r))

@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -700,6 +701,42 @@ func Test_GetFileContents_SymlinkDisclosure(t *testing.T) {
 		})
 	}
 
+	t.Run("internal text in a SHA-256 repository", func(t *testing.T) {
+		target, content := "../target/text", []byte("resolved text")
+		linkSHA := hashGitBlob(sha256.New(), []byte(target))
+		require.Len(t, linkSHA, 64)
+		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
+			contents: &github.RepositoryContent{
+				Type: new("file"), Path: new("docs/link"), SHA: new(linkSHA),
+				Content:  new(base64.StdEncoding.EncodeToString(content)),
+				Encoding: new("base64"), Size: new(len(content)),
+			},
+			blobs: map[string][]byte{linkSHA: []byte(target)},
+		}, args("docs/link"))
+		require.False(t, result.IsError)
+		assert.Equal(t, 2, requests)
+		metadata := repositoryPathMetadataFromResult(t, result)
+		assert.Equal(t, "symlink", metadata.Type)
+		assert.Equal(t, linkSHA, metadata.SHA)
+		assert.Equal(t, target, metadata.Target)
+		assert.Equal(t, "target/text", metadata.ResolvedTargetPath)
+		assert.Equal(t, string(content), getResourceResult(t, result).Text)
+	})
+
+	t.Run("SHA-256 blob that does not match its ID fails closed", func(t *testing.T) {
+		content := []byte("resolved text")
+		linkSHA := hashGitBlob(sha256.New(), []byte("../target/text"))
+		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
+			contents: &github.RepositoryContent{
+				Type: new("file"), Path: new("docs/link"), SHA: new(linkSHA),
+				Content: new(string(content)), Size: new(len(content)),
+			},
+			blobs: map[string][]byte{linkSHA: []byte("../target/other")},
+		}, args("docs/link"))
+		assert.Equal(t, 2, requests)
+		assert.Contains(t, getErrorResult(t, result).Text, "does not match SHA")
+	})
+
 	t.Run("explicit dangling or outside link", func(t *testing.T) {
 		target := "../../outside"
 		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
@@ -747,6 +784,19 @@ func Test_GetFileContents_SymlinkDisclosure(t *testing.T) {
 		assert.Equal(t, "https://example.com/module.git", metadata.GitURL)
 	})
 
+	t.Run("SHA-256 repository file remains one request", func(t *testing.T) {
+		content := []byte("hello\n")
+		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
+			contents: &github.RepositoryContent{
+				Type: new("file"), Path: new("README.md"), SHA: new(sha256HelloBlob),
+				Content: new(string(content)), Size: new(len(content)),
+			},
+		}, args("README.md"))
+		require.False(t, result.IsError)
+		assert.Equal(t, 1, requests)
+		assert.Equal(t, string(content), getResourceResult(t, result).Text)
+	})
+
 	t.Run("malformed and anomalous mismatches fail closed", func(t *testing.T) {
 		content := []byte("resolved")
 		result, requests := runRepositoryReadFixture(t, repositoryReadFixture{
@@ -770,6 +820,27 @@ func Test_GetFileContents_SymlinkDisclosure(t *testing.T) {
 		assert.Equal(t, 2, requests)
 		assert.Contains(t, getErrorResult(t, result).Text, "not a valid internal symbolic link target")
 	})
+}
+
+// Reference blob IDs for "hello\n" and the empty blob, generated with
+// `git init --object-format=sha256` and `git hash-object`.
+const (
+	sha1HelloBlob   = "ce013625030ba8dba906f756967f9e9ca394464a"
+	sha256HelloBlob = "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
+	sha256EmptyBlob = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+)
+
+func Test_gitBlobSHAMatches(t *testing.T) {
+	hello := []byte("hello\n")
+	assert.Equal(t, sha1HelloBlob, gitBlobSHA(hello))
+	assert.True(t, gitBlobSHAMatches(hello, sha1HelloBlob))
+	assert.True(t, gitBlobSHAMatches(hello, strings.ToUpper(sha256HelloBlob)))
+	assert.True(t, gitBlobSHAMatches(hello, sha256HelloBlob))
+	assert.True(t, gitBlobSHAMatches(nil, sha256EmptyBlob))
+	assert.False(t, gitBlobSHAMatches([]byte("other\n"), sha256HelloBlob))
+	assert.False(t, gitBlobSHAMatches(hello, sha256EmptyBlob))
+	// A SHA-1 ID zero-padded to 64 characters must not pass as a SHA-256 ID.
+	assert.False(t, gitBlobSHAMatches(hello, sha1HelloBlob+strings.Repeat("0", 24)))
 }
 
 func Test_GetFileContents_ContentlessRequestCounts(t *testing.T) {
@@ -1936,6 +2007,77 @@ func Test_GetCommit_Detail(t *testing.T) {
 				}
 			} else {
 				assert.Empty(t, returned.Files)
+			}
+		})
+	}
+}
+
+func Test_GetCommit_MoreFiles(t *testing.T) {
+	mockCommit := &github.RepositoryCommit{
+		SHA:     new("abc123def456"),
+		HTMLURL: new("https://github.com/owner/repo/commit/abc123def456"),
+		Commit:  &github.Commit{Message: new("Large commit")},
+		Files: []*github.CommitFile{
+			{Filename: new("file1.go"), Status: new("modified")},
+		},
+	}
+
+	cases := []struct {
+		name         string
+		link         string
+		args         map[string]any
+		wantMore     bool
+		wantNextPage float64
+	}{
+		{
+			name:         "next page of files is reported",
+			link:         `<https://api.github.com/repos/owner/repo/commits/abc123def456?page=2&per_page=30>; rel="next"`,
+			args:         map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456"},
+			wantMore:     true,
+			wantNextPage: 2,
+		},
+		{
+			name: "last page has no more files",
+			args: map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456", "page": 3},
+		},
+		{
+			name: "detail=none does not report files",
+			link: `<https://api.github.com/repos/owner/repo/commits/abc123def456?page=2&per_page=30>; rel="next"`,
+			args: map[string]any{"owner": "owner", "repo": "repo", "sha": "abc123def456", "detail": "none"},
+		},
+	}
+
+	serverTool := GetCommit(translations.NullTranslationHelper)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockedClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposCommitsByOwnerByRepoByRef: func(w http.ResponseWriter, _ *http.Request) {
+					if tc.link != "" {
+						w.Header().Set("Link", tc.link)
+					}
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(mockCommit)
+				},
+			})
+			client := mustNewGHClient(t, mockedClient)
+			deps := BaseDeps{Client: client}
+			handler := serverTool.Handler(deps)
+
+			request := createMCPRequest(tc.args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			var returned map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &returned))
+
+			if tc.wantMore {
+				assert.Equal(t, true, returned["has_more_files"])
+				assert.Equal(t, tc.wantNextPage, returned["next_files_page"])
+			} else {
+				assert.NotContains(t, returned, "has_more_files")
+				assert.NotContains(t, returned, "next_files_page")
 			}
 		})
 	}
@@ -5393,6 +5535,21 @@ func Test_looksLikeSHA(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "full 64-character SHA-256 ID",
+			input:    sha256HelloBlob,
+			expected: true,
+		},
+		{
+			name:     "63 characters",
+			input:    sha256HelloBlob[:63],
+			expected: false,
+		},
+		{
+			name:     "65 characters",
+			input:    sha256HelloBlob + "0",
+			expected: false,
+		},
+		{
 			name:     "too short",
 			input:    "abc123def456abc123def45",
 			expected: false,
@@ -5556,6 +5713,14 @@ func Test_resolveGitReference(t *testing.T) {
 		expectError    bool
 		errorContains  string
 	}{
+		{
+			name: "64-character SHA-256 ref is returned as-is",
+			ref:  sha256HelloBlob,
+			mockSetup: func() *http.Client {
+				return NewMockedHTTPClient()
+			},
+			expectedOutput: &raw.ContentOpts{SHA: sha256HelloBlob},
+		},
 		{
 			name: "sha takes precedence over ref",
 			ref:  "refs/heads/main",
