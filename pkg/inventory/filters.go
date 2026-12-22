@@ -130,7 +130,18 @@ func (r *Inventory) availableResourceTemplates(ctx context.Context) []ServerReso
 	var result []ServerResourceTemplate
 	for i := range r.resourceTemplates {
 		res := &r.resourceTemplates[i]
-		if !r.isToolsetEnabled(res.Toolset.ID) {
+		toolsetEnabled := r.isToolsetEnabled(res.Toolset.ID)
+		if !toolsetEnabled && r.additionalTools != nil {
+			for i := range r.tools {
+				tool := &r.tools[i]
+				if tool.Toolset.ID == res.Toolset.ID && r.additionalTools[tool.Tool.Name] &&
+					r.isToolEnabled(ctx, tool, featureAsBool) {
+					toolsetEnabled = true
+					break
+				}
+			}
+		}
+		if !toolsetEnabled {
 			continue
 		}
 		if r.featureChecker != nil && !res.FeatureRule.Enabled(featureAsBool) {

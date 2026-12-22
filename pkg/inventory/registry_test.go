@@ -588,6 +588,27 @@ func TestWithToolsAdditive(t *testing.T) {
 	require.Contains(t, err.Error(), "nonexistent")
 }
 
+func TestAdditionalToolEnablesSameToolsetResources(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("repo_read", "repos", true),
+		mockTool("other_read", "other", true),
+	}
+	resources := []ServerResourceTemplate{
+		mockResource("repo_resource", "repos", "repo://{owner}/{repo}"),
+		mockResource("other_resource", "other", "other://{name}"),
+	}
+
+	filtered := mustBuild(t, NewBuilder().
+		SetTools(tools).
+		SetResources(resources).
+		WithToolsets([]string{}).
+		WithTools([]string{"repo_read"}))
+
+	available := filtered.AvailableResourceTemplates(context.Background())
+	require.Len(t, available, 1)
+	require.Equal(t, "repo_resource", available[0].Template.Name)
+}
+
 func TestWithToolsResolvesAliases(t *testing.T) {
 	tools := []ServerTool{
 		mockTool("issue_read", "toolset1", true),

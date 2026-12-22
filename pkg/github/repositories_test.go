@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -610,6 +611,53 @@ func TestSafeRepositoryDownloadURL(t *testing.T) {
 			assert.Equal(t, tc.want, safeRepositoryDownloadURL(tc.url))
 		})
 	}
+}
+
+func TestGetFileContentsLargeFileStructuredContentRedactsSignedURL(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/git/trees/") {
+			mockResponse(t, http.StatusOK, &github.Tree{SHA: new(sha), Truncated: new(false), Entries: []*github.TreeEntry{{
+				Path: new("large.bin"), Mode: new("100644"), Type: new("blob"), SHA: new(sha), Size: new(2 * 1024 * 1024),
+			}}})(w, r)
+			return
+		}
+		mockResponse(t, http.StatusOK, &github.RepositoryContent{
+			Name: new("large.bin"), Path: new("large.bin"), Type: new("file"), SHA: new(sha),
+			Size: new(2 * 1024 * 1024), DownloadURL: new("https://raw.githubusercontent.com/owner/repo/main/large.bin?token=SYNTHETIC_URL_TOKEN"),
+		})(w, r)
+	})
+	client, err := github.NewClient(github.WithHTTPClient(api))
+	require.NoError(t, err)
+	checker := featureCheckerFor()
+	deps := BaseDeps{Client: client, featureChecker: checker}
+	tool := GetFileContents(translations.NullTranslationHelper)
+	inv, err := inventory.NewBuilder().SetTools([]inventory.ServerTool{tool}).WithToolsets([]string{"all"}).WithFeatureChecker(checker).Build()
+	require.NoError(t, err)
+	server, err := NewMCPServer(context.Background(), &MCPServerConfig{
+		Version: "test", Translator: translations.NullTranslationHelper, Logger: slog.New(slog.DiscardHandler),
+	}, deps, inv)
+	require.NoError(t, err)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), st, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_file_contents",
+		Arguments: map[string]any{"owner": "owner", "repo": "repo", "path": "large.bin", "sha": sha},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	wire, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.NotContains(t, string(wire), "SYNTHETIC_URL_TOKEN")
+	structuredWire, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	assert.NotContains(t, string(structuredWire), "SYNTHETIC_URL_TOKEN")
 }
 
 func Test_GetFileContents_UsesUTF8ResourceURI(t *testing.T) {
