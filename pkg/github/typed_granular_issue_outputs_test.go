@@ -476,9 +476,10 @@ func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
 		tool         inventory.ServerTool
 		args         map[string]any
 		expectedBody string
+		expectedErr  string
 	}{
 		{
-			name: "update_issue_assignees",
+			name: "update_issue_assignees strips confidence and rationale",
 			tool: GranularUpdateIssueAssignees(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
 			args: map[string]any{
 				"owner":        "owner",
@@ -486,27 +487,63 @@ func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
 				"issue_number": 1,
 				"assignees": []any{
 					"hubot",
-					map[string]any{"login": "octocat", "confidence": "HIGH", "rationale": "verification", "is_suggestion": true},
+					map[string]any{"login": "octocat", "confidence": "HIGH", "rationale": "verification"},
 				},
 			},
 			expectedBody: `{"assignees":["hubot","octocat"]}`,
 		},
 		{
-			name: "update_issue_type",
+			name: "update_issue_type strips confidence and rationale",
+			tool: GranularUpdateIssueType(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": 1,
+				"issue_type":   "Bug",
+				"confidence":   "HIGH",
+				"rationale":    "verification",
+			},
+			expectedBody: `{"type":"Bug"}`,
+		},
+		{
+			name: "update_issue_state strips confidence and rationale",
+			tool: GranularUpdateIssueState(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": 1,
+				"state":        "closed",
+				"state_reason": "completed",
+				"confidence":   "HIGH",
+				"rationale":    "verification",
+			},
+			expectedBody: `{"state":"closed","state_reason":"completed"}`,
+		},
+		{
+			name: "update_issue_assignees rejects is_suggestion on GHES",
+			tool: GranularUpdateIssueAssignees(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": 1,
+				"assignees":    []any{map[string]any{"login": "octocat", "is_suggestion": true}},
+			},
+			expectedErr: "is_suggestion is not supported on GitHub Enterprise Server",
+		},
+		{
+			name: "update_issue_type rejects is_suggestion on GHES",
 			tool: GranularUpdateIssueType(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
 			args: map[string]any{
 				"owner":         "owner",
 				"repo":          "repo",
 				"issue_number":  1,
 				"issue_type":    "Bug",
-				"confidence":    "HIGH",
-				"rationale":     "verification",
 				"is_suggestion": true,
 			},
-			expectedBody: `{"type":"Bug"}`,
+			expectedErr: "is_suggestion is not supported on GitHub Enterprise Server",
 		},
 		{
-			name: "update_issue_state",
+			name: "update_issue_state rejects is_suggestion on GHES",
 			tool: GranularUpdateIssueState(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
 			args: map[string]any{
 				"owner":         "owner",
@@ -514,11 +551,22 @@ func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
 				"issue_number":  1,
 				"state":         "closed",
 				"state_reason":  "completed",
-				"confidence":    "HIGH",
-				"rationale":     "verification",
 				"is_suggestion": true,
 			},
-			expectedBody: `{"state":"closed","state_reason":"completed"}`,
+			expectedErr: "is_suggestion is not supported on GitHub Enterprise Server",
+		},
+		{
+			name: "update_issue_state rejects duplicate_of on GHES",
+			tool: GranularUpdateIssueState(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)),
+			args: map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": 1,
+				"state":        "closed",
+				"state_reason": "duplicate",
+				"duplicate_of": 2,
+			},
+			expectedErr: "duplicate_of is not supported on GitHub Enterprise Server",
 		},
 	}
 
@@ -526,7 +574,9 @@ func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var gotBody string
+			var called bool
 			client := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
 				require.Equal(t, http.MethodPatch, r.Method)
 				require.Equal(t, "/repos/owner/repo/issues/1", r.URL.Path)
 				raw, err := io.ReadAll(r.Body)
@@ -539,7 +589,14 @@ func TestGranularIssueUpdatesStripIntentOnGHES(t *testing.T) {
 			req := createMCPRequest(tc.args)
 			res, err := handler(ContextWithDeps(context.Background(), deps), &req)
 			require.NoError(t, err)
+			if tc.expectedErr != "" {
+				require.True(t, res.IsError, res)
+				assert.Contains(t, getErrorResult(t, res).Text, tc.expectedErr)
+				assert.False(t, called, "must not send PATCH when operation is unsupported on GHES")
+				return
+			}
 			require.False(t, res.IsError, res)
+			assert.True(t, called)
 			assert.JSONEq(t, tc.expectedBody, gotBody)
 		})
 	}

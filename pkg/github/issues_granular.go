@@ -311,6 +311,9 @@ func GranularUpdateIssueAssignees(t translations.TranslationHelperFunc, opts ...
 			if !supportsIntentMetadata {
 				logins := make([]string, len(args.Assignees))
 				for i, entry := range args.Assignees {
+					if entry.IsSuggestion {
+						return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_assignees"), nil, nil
+					}
 					logins[i] = entry.Login
 				}
 				body = &github.UpdateIssueRequest{Assignees: logins}
@@ -580,6 +583,10 @@ func GranularUpdateIssueType(t translations.TranslationHelperFunc, opts ...ToolO
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
 			}
 
+			if !supportsIntentMetadata && isSuggestion {
+				return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_type"), nil, nil
+			}
+
 			var body any
 			switch {
 			case issueType == nil:
@@ -712,6 +719,15 @@ func GranularUpdateIssueState(t translations.TranslationHelperFunc, opts ...Tool
 			client, err := deps.GetClient(ctx)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
+			}
+
+			if !supportsIntentMetadata {
+				if isSuggestion {
+					return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_state"), nil, nil
+				}
+				if duplicateOf != 0 {
+					return utils.NewToolResultError("duplicate_of is not supported on GitHub Enterprise Server for update_issue_state"), nil, nil
+				}
 			}
 
 			var body any
