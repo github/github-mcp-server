@@ -51,6 +51,14 @@ language is fixed for the process; this does not implement per-request language
 negotiation or SEP-2792. Tool names, descriptions, schemas, and per-key
 translation overrides are unchanged.
 
+## Issue-to-fix review
+
+The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
+request agreement on the final issue and Copilot launch details before creation
+and assignment. It is off by default, including in Insiders Mode. Opt in with
+`--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
+the remote header or URL query parameter described above.
+
 ## Copilot assignment approval
 
 The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
@@ -60,6 +68,31 @@ enabled automatically in Insiders Mode. Opt in explicitly with
 `GITHUB_FEATURES=copilot_assignment_approval` locally, or with
 `X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
 parameter) on remote servers.
+
+## Raw pull request file patches
+
+The `get_files_raw_patch` flag changes the output of `pull_request_read`'s
+`get_files` method to avoid JSON-escaping large patches in text content. It is
+off by default and is not enabled automatically in Insiders Mode. Enable it
+locally with `--features=get_files_raw_patch` or
+`GITHUB_FEATURES=get_files_raw_patch`, or remotely with
+`X-MCP-Features: get_files_raw_patch` or `?features=get_files_raw_patch`.
+
+With the flag enabled, text content block 0 is a JSON array of file metadata
+with each `patch` omitted. Each subsequent block is `File: "<filename>"\n<patch>`
+for a file with a patch. Filenames are quoted and escaped so control characters
+cannot add lines to the header. In modern protocol responses,
+`structuredContent` remains a JSON array of the complete file objects, including
+their patches. With the flag disabled, the existing response is unchanged.
+
+## `search_code` timeout retry
+
+The `search_code_retry_408` flag enables one retry of a code search after an
+HTTP 408 response, with a 100 ms delay. It is off by default and is not enabled
+automatically in Insiders Mode. Opt in explicitly with
+`--features=search_code_retry_408` or `GITHUB_FEATURES=search_code_retry_408`
+locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
+query parameter) on remote servers. Other status codes are not retried.
 
 ## MCP skills
 

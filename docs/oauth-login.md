@@ -58,6 +58,8 @@ published callback port — the server falls back to the
 
 GitHub App tokens that expire are refreshed transparently using the refresh
 token, so long-running sessions keep working without re-authorizing.
+The access token and any rotated refresh token remain in memory only; restarting
+the stdio server requires authorizing again.
 
 ## Quick start
 
