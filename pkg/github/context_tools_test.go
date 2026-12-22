@@ -840,6 +840,24 @@ func Test_GetTeamMembers(t *testing.T) {
 		return githubv4.NewClient(httpClient)
 	}
 
+	// GitHub returns a null team, without an error, for an unknown or invisible slug.
+	mockTeamNotFoundResponse := githubv4mock.DataResponse(map[string]any{
+		"organization": map[string]any{
+			"team": nil,
+		},
+	})
+
+	gqlClientTeamNotFound := func() *githubv4.Client {
+		queryStr := "query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}"
+		vars := map[string]any{
+			"org":      "testorg",
+			"teamSlug": "missingteam",
+		}
+		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockTeamNotFoundResponse)
+		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
+		return githubv4.NewClient(httpClient)
+	}
+
 	tests := []struct {
 		name                 string
 		deps                 ToolDependencies
@@ -847,6 +865,7 @@ func Test_GetTeamMembers(t *testing.T) {
 		expectToolError      bool
 		expectedToolErrMsg   string
 		expectedMembersCount int
+		expectedText         string
 	}{
 		{
 			name: "successful get team members",
@@ -867,6 +886,17 @@ func Test_GetTeamMembers(t *testing.T) {
 			},
 			expectToolError:      false,
 			expectedMembersCount: 0,
+			expectedText:         "[]",
+		},
+		{
+			name: "team not found",
+			deps: BaseDeps{GQLClient: gqlClientTeamNotFound()},
+			requestArgs: map[string]any{
+				"org":       "testorg",
+				"team_slug": "missingteam",
+			},
+			expectToolError:    true,
+			expectedToolErrMsg: "team 'missingteam' not found in organization 'testorg'",
 		},
 		{
 			name: "getting GraphQL client fails",
@@ -897,6 +927,9 @@ func Test_GetTeamMembers(t *testing.T) {
 
 			require.False(t, result.IsError)
 			textContent := getTextResult(t, result)
+			if tc.expectedText != "" {
+				assert.Equal(t, tc.expectedText, textContent.Text)
+			}
 
 			var members []string
 			err = json.Unmarshal([]byte(textContent.Text), &members)
