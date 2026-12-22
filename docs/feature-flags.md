@@ -45,6 +45,22 @@ enabled automatically in Insiders Mode. Opt in explicitly with
 `X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
 parameter) on remote servers.
 
+## Raw pull request file patches
+
+The `get_files_raw_patch` flag changes the output of `pull_request_read`'s
+`get_files` method to avoid JSON-escaping large patches in text content. It is
+off by default and is not enabled automatically in Insiders Mode. Enable it
+locally with `--features=get_files_raw_patch` or
+`GITHUB_FEATURES=get_files_raw_patch`, or remotely with
+`X-MCP-Features: get_files_raw_patch` or `?features=get_files_raw_patch`.
+
+With the flag enabled, text content block 0 is a JSON array of file metadata
+with each `patch` omitted. Each subsequent block is `File: "<filename>"\n<patch>`
+for a file with a patch. Filenames are quoted and escaped so control characters
+cannot add lines to the header. In modern protocol responses,
+`structuredContent` remains a JSON array of the complete file objects, including
+their patches. With the flag disabled, the existing response is unchanged.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
@@ -230,16 +246,6 @@ metadata and `updated_by_actor` describe the returned artifact version, and
 each version includes its own `actor`. Names and actor logins receive
 plain-text sanitization, and bodies use the existing content sanitizer,
 preserving HTML source while filtering invisible characters.
-
-### Raw pull request file patches
-
-Enable `--features=get_files_raw_patch` (or
-`GITHUB_FEATURES=get_files_raw_patch`) to have `pull_request_read`'s
-`get_files` method return file metadata as JSON and each available patch as a
-separate raw text content block. This avoids JSON-escaping large patches. The
-flag is off by default and is not enabled by Insiders Mode. On the remote
-server, opt in with `X-MCP-Features: get_files_raw_patch` or
-`?features=get_files_raw_patch`.
 
 Tools, resources, and prompts use `inventory.NewFeatureRule` when feature flags
 change whether they are available. Each rule declares the flags it references

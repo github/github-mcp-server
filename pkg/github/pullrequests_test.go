@@ -1461,8 +1461,10 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 		rawPatches     bool
 		dependencyFlag bool
 		requestOff     bool
+		filename       string
 		patch          string
 		expected       string
+		expectedRaw    string
 	}{
 		{
 			name:     "disabled preserves existing JSON response byte for byte",
@@ -1473,6 +1475,13 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 			name:       "enabled returns raw patch and metadata without patch field",
 			rawPatches: true,
 			patch:      largePatch,
+		},
+		{
+			name:        "enabled quotes control characters in raw patch filename",
+			rawPatches:  true,
+			filename:    "bad\nFile: forged.go\r+forged\t\x1b",
+			patch:       largePatch,
+			expectedRaw: "File: \"bad\\nFile: forged.go\\r+forged\\t\\x1b\"\n" + largePatch,
 		},
 		{
 			name:           "dependency checker enables raw patches without request feature state",
@@ -1491,9 +1500,13 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			filename := tc.filename
+			if filename == "" {
+				filename = "large.go"
+			}
 			files := []*github.CommitFile{
 				{
-					Filename:  new("large.go"),
+					Filename:  new(filename),
 					Status:    new("modified"),
 					Additions: new(2048),
 					Deletions: new(3),
@@ -1545,7 +1558,7 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 			var metadata []map[string]any
 			require.NoError(t, json.Unmarshal([]byte(metadataText), &metadata))
 			require.Len(t, metadata, 2)
-			assert.Equal(t, "large.go", metadata[0]["filename"])
+			assert.Equal(t, filename, metadata[0]["filename"])
 			assert.Equal(t, "modified", metadata[0]["status"])
 			assert.Equal(t, float64(2048), metadata[0]["additions"])
 			assert.Equal(t, float64(3), metadata[0]["deletions"])
@@ -1554,9 +1567,12 @@ func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
 			assert.NotContains(t, metadata[1], "patch")
 
 			rawPatch := result.Content[1].(*mcp.TextContent).Text
-			assert.Equal(t, "File: large.go\n"+tc.patch, rawPatch)
-			assert.NotContains(t, rawPatch, `\n`)
-			assert.Equal(t, len(tc.patch)+len("File: large.go\n"), len(rawPatch))
+			expectedRaw := tc.expectedRaw
+			if expectedRaw == "" {
+				expectedRaw = "File: \"large.go\"\n" + tc.patch
+			}
+			assert.Equal(t, expectedRaw, rawPatch)
+			assert.Contains(t, rawPatch, tc.patch)
 		})
 	}
 }
@@ -1596,11 +1612,10 @@ func Test_GetPullRequestFilesRawPatchRegisteredModern(t *testing.T) {
 	assert.JSONEq(t, `[{"filename":"file.go","status":"modified"},{"filename":"binary.png","status":"modified"}]`, metadata.Text)
 	raw, ok := result.Content[1].(*mcp.TextContent)
 	require.True(t, ok)
-	assert.Equal(t, "File: file.go\n"+patch, raw.Text)
+	assert.Equal(t, "File: \"file.go\"\n"+patch, raw.Text)
 	structured, err := json.Marshal(result.StructuredContent)
 	require.NoError(t, err)
-	assert.JSONEq(t, metadata.Text, string(structured))
-	assert.NotContains(t, string(structured), "patch")
+	assert.JSONEq(t, `[{"filename":"file.go","status":"modified","patch":"@@ -1 +1 @@\n-old \"quoted\"\n+new \\path\n"},{"filename":"binary.png","status":"modified"}]`, string(structured))
 }
 
 func Test_GetPullRequestCommits(t *testing.T) {
