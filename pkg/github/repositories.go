@@ -1126,9 +1126,8 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				}
 
 				if read.Metadata == nil && deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req) {
-					downloadOptions := fileDownloadOptions(ctx, deps)
-					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo, downloadOptions); ok {
-						transport := downloadOptions.Transport
+					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo); ok {
+						transport := fileDownloadTransport(ctx, deps)
 						if transport == nil {
 							transport = downloadTransport
 						}

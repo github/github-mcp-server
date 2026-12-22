@@ -20,11 +20,11 @@ import (
 
 type fileDownloadTestDeps struct {
 	BaseDeps
-	options FileDownloadOptions
+	transport http.RoundTripper
 }
 
-func (d fileDownloadTestDeps) GetFileDownloadOptions(context.Context) FileDownloadOptions {
-	return d.options
+func (d fileDownloadTestDeps) GetFileDownloadTransport(context.Context) http.RoundTripper {
+	return d.transport
 }
 
 type fileDownloadTestTransport func(*http.Request) (*http.Response, error)
@@ -210,7 +210,7 @@ func TestFilesExtensionDownloads(t *testing.T) {
 	}
 }
 
-func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
+func TestFilesExtensionDownloadTransport(t *testing.T) {
 	content := []byte("public file\n")
 	sha := gitBlobSHA(content)
 	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -218,7 +218,6 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 	cases := []struct {
 		name        string
 		baseURL     string
-		options     FileDownloadOptions
 		visibility  string
 		redirect    bool
 		wantLookup  int
@@ -227,7 +226,7 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 		wantRawCall int
 	}{
 		{
-			name:        "standard GitHub.com route",
+			name:        "canonical GitHub.com API with instrumented transport",
 			baseURL:     "https://api.github.com/",
 			visibility:  "public",
 			wantLookup:  1,
@@ -235,50 +234,30 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 			wantRawCall: 1,
 		},
 		{
-			name:        "trusted GitHub.com CUS route off",
-			baseURL:     "https://cus.internal/api/v3/",
-			options:     FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
-			visibility:  "public",
-			wantLookup:  1,
-			wantTarget:  true,
-			wantRawCall: 1,
-		},
-		{
-			name:       "CUS route on",
-			baseURL:    "https://cus.internal/api/v3/",
-			options:    FileDownloadOptions{GitHubDotCom: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			name:       "noncanonical API host rejected",
+			baseURL:    "https://api.internal/api/v3/",
 			visibility: "public",
 		},
 		{
-			name:       "unknown route rejected even when CUS is trusted",
-			baseURL:    "https://custom.internal/api/v3/",
-			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
-			visibility: "public",
-		},
-		{
-			name:       "enterprise route rejected even when CUS route-off is set",
+			name:       "enterprise API host rejected",
 			baseURL:    "https://ghe.example/api/v3/",
-			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
 			visibility: "public",
 		},
 		{
 			name:       "private repository rejected",
-			baseURL:    "https://cus.internal/api/v3/",
-			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			baseURL:    "https://api.github.com/",
 			visibility: "private",
 			wantLookup: 1,
 		},
 		{
 			name:       "unknown visibility rejected",
-			baseURL:    "https://cus.internal/api/v3/",
-			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			baseURL:    "https://api.github.com/",
 			visibility: "unknown",
 			wantLookup: 1,
 		},
 		{
-			name:        "redirect is rejected on injected transport",
-			baseURL:     "https://cus.internal/api/v3/",
-			options:     FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			name:        "redirect is rejected",
+			baseURL:     "https://api.github.com/",
 			visibility:  "public",
 			redirect:    true,
 			wantLookup:  1,
@@ -345,12 +324,11 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 					Request:    req,
 				}, nil
 			})
-			tc.options.Transport = rawTransport
 			flags := featureCheckerFor(FeatureFlagFilesExtension)
 			deps := fileDownloadTestDeps{
 				Client:         client,
 				featureChecker: flags,
-				options:        tc.options,
+				transport:      rawTransport,
 			}
 			request := createMCPRequest(map[string]any{
 				"owner": "owner", "repo": "repo", "path": path, "sha": commit,
@@ -431,9 +409,6 @@ func TestFilesExtensionServerCapability(t *testing.T) {
 	}
 	assert.NotContains(t, InsidersFeatureFlags, FeatureFlagFilesExtension)
 	assert.Contains(t, AllowedFeatureFlags, FeatureFlagFilesExtension)
-	assert.NotContains(t, AllowedFeatureFlags, FeatureFlagPrivateFilesExtension)
-	assert.NotContains(t, InsidersFeatureFlags, FeatureFlagPrivateFilesExtension)
-	assert.False(t, ResolveFeatureFlags([]string{FeatureFlagPrivateFilesExtension}, true)[FeatureFlagPrivateFilesExtension])
 }
 
 func TestFilesExtensionOverMCP(t *testing.T) {

@@ -62,12 +62,6 @@ const FeatureFlagSkillsExtension = "skills"
 // FeatureFlagFilesExtension enables experimental public file download targets.
 const FeatureFlagFilesExtension = "files_extension"
 
-// FeatureFlagPrivateFilesExtension is reserved for a server-controlled,
-// per-request private file download pilot. It is intentionally absent from
-// AllowedFeatureFlags and InsidersFeatureFlags so user configuration cannot
-// enable private downloads.
-const FeatureFlagPrivateFilesExtension = "private_files_extension"
-
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
