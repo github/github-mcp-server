@@ -60,11 +60,11 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		Required: []string{"owner", "repo", "sha"},
 	})
-	return NewToolWithSchemaOptions[GetCommitInput, MinimalCommit](
+	return NewToolWithSchemaOptions[GetCommitInput, GetCommitResult](
 		ToolsetMetadataRepos,
 		mcp.Tool{
 			Name:        "get_commit",
-			Description: t("TOOL_GET_COMMITS_DESCRIPTION", "Get details for a commit from a GitHub repository"),
+			Description: t("TOOL_GET_COMMITS_DESCRIPTION", "Get details for a commit from a GitHub repository. Changed files are paginated: when has_more_files is true, call again with page set to next_files_page to get the rest."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_GET_COMMITS_USER_TITLE", "Get commit details"),
 				ReadOnlyHint: true,
@@ -73,19 +73,19 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		scopes.PublicRead(scopes.Repo),
 		inventory.TypedSchemaOptions{ValidationInputSchema: relaxedPaginationValidationSchema(schema)},
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetCommitInput) (*mcp.CallToolResult, MinimalCommit, error) {
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetCommitInput) (*mcp.CallToolResult, GetCommitResult, error) {
 			if input.Owner == "" {
-				return utils.NewToolResultError("missing required parameter: owner"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: owner"), GetCommitResult{}, nil
 			}
 			if input.Repo == "" {
-				return utils.NewToolResultError("missing required parameter: repo"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: repo"), GetCommitResult{}, nil
 			}
 			if input.SHA == "" {
-				return utils.NewToolResultError("missing required parameter: sha"), MinimalCommit{}, nil
+				return utils.NewToolResultError("missing required parameter: sha"), GetCommitResult{}, nil
 			}
 			detail, err := parseCommitDetail(input.Detail)
 			if err != nil {
-				return utils.NewToolResultError(err.Error()), MinimalCommit{}, nil
+				return utils.NewToolResultError(err.Error()), GetCommitResult{}, nil
 			}
 			pagination := PaginationParams{Page: 1, PerPage: 30}
 			if input.Page != nil {
@@ -102,7 +102,7 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			client, err := deps.GetClient(ctx)
 			if err != nil {
-				return nil, MinimalCommit{}, fmt.Errorf("failed to get GitHub client: %w", err)
+				return nil, GetCommitResult{}, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
 			commit, resp, err := client.Repositories.GetCommit(ctx, input.Owner, input.Repo, input.SHA, opts)
 			if err != nil {
@@ -110,24 +110,28 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 					fmt.Sprintf("failed to get commit: %s", input.SHA),
 					resp,
 					err,
-				), MinimalCommit{}, nil
+				), GetCommitResult{}, nil
 			}
 			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode != 200 {
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {
-					return nil, MinimalCommit{}, fmt.Errorf("failed to read response body: %w", err)
+					return nil, GetCommitResult{}, fmt.Errorf("failed to read response body: %w", err)
 				}
-				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), MinimalCommit{}, nil
+				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), GetCommitResult{}, nil
 			}
 
 			// Convert to minimal commit
-			minimalCommit := convertToMinimalCommit(commit, detail)
+			minimalCommit := GetCommitResult{MinimalCommit: convertToMinimalCommit(commit, detail)}
+			if detail != commitDetailNone && resp.NextPage > 0 {
+				minimalCommit.HasMoreFiles = true
+				minimalCommit.NextFilesPage = resp.NextPage
+			}
 
 			r, err := json.Marshal(minimalCommit)
 			if err != nil {
-				return nil, MinimalCommit{}, fmt.Errorf("failed to marshal response: %w", err)
+				return nil, GetCommitResult{}, fmt.Errorf("failed to marshal response: %w", err)
 			}
 
 			result := utils.NewToolResultText(string(r))
@@ -979,6 +983,10 @@ func FetchRepoIsPrivate(ctx context.Context, client *github.Client, owner, repo 
 // GetFileContents creates a tool to get the contents of a file or directory from
 // a GitHub repository.
 func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool {
+	return getFileContents(t, http.DefaultTransport)
+}
+
+func getFileContents(t translations.TranslationHelperFunc, downloadTransport http.RoundTripper) inventory.ServerTool {
 	schema := &jsonschema.Schema{
 		Type: "object",
 		Properties: map[string]*jsonschema.Schema{
@@ -1024,7 +1032,7 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 			InputSchema: schema,
 		},
 		scopes.PublicRead(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input GetFileContentsInput) (*mcp.CallToolResult, *RepositoryContentsOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, input GetFileContentsInput) (*mcp.CallToolResult, *RepositoryContentsOutput, error) {
 			owner := input.Owner
 			if owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), nil, nil
@@ -1115,6 +1123,17 @@ func GetFileContents(t translations.TranslationHelperFunc) inventory.ServerTool 
 				}
 				if read.Metadata != nil && fileContent.GetType() == "symlink" && !read.ContentAvailable {
 					return repositoryContentResult(attachIFC(utils.NewToolResultText(marshalRepositoryPathMetadata(read.Metadata, "not_returned", successNote))))
+				}
+
+				if read.Metadata == nil && deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req) {
+					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo); ok {
+						transport := fileDownloadTransport(ctx, deps)
+						if transport == nil {
+							transport = downloadTransport
+						}
+						result := publicFileDownload(ctx, client, transport, canonical, path, rawOpts, fileContent, successNote)
+						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
+					}
 				}
 
 				// Empty files (0 bytes) have no content to decode; return
@@ -2676,7 +2695,7 @@ func decodeBlameCursor(cursor string) (int, error) {
 // BlameAuthor describes the author of a commit referenced by a BlameRange.
 type BlameAuthor struct {
 	Name  string  `json:"name"`
-	Email string  `json:"email"`
+	Email string  `json:"-"`
 	Login *string `json:"login,omitempty"`
 	URL   *string `json:"url,omitempty"`
 }
@@ -2691,13 +2710,13 @@ type BlameCommit struct {
 
 // BlameRange is a contiguous run of lines attributed to a single commit.
 //
-// Age is the relative position of this range's commit among distinct commits
-// touching the file (0 = newest), not an absolute time delta. See:
+// Age is GitHub's relative recency score for this range's commit, from 1
+// (newest) to 10 (oldest), not an absolute time delta; ties are possible. See:
 // https://docs.github.com/en/graphql/reference/objects#blamerange
 type BlameRange struct {
 	StartingLine int    `json:"starting_line" jsonschema:"First line of the inclusive, one-based range."`
 	EndingLine   int    `json:"ending_line" jsonschema:"Last line of the inclusive, one-based range."`
-	Age          int    `json:"age" jsonschema:"Relative commit age among commits touching this file; 0 is newest."`
+	Age          int    `json:"age" jsonschema:"Relative commit age score from 1 (newest) to 10 (oldest); ties are possible. For chronological ordering use commits[commit_sha].committed_date."`
 	CommitSHA    string `json:"commit_sha"`
 }
 
@@ -2728,9 +2747,8 @@ type blameCommitFragment struct {
 				Message       githubv4.String
 				CommittedDate githubv4.DateTime
 				Author        struct {
-					Name  githubv4.String
-					Email githubv4.String
-					User  *struct {
+					Name githubv4.String
+					User *struct {
 						Login githubv4.String
 						URL   githubv4.String
 					}
@@ -2761,7 +2779,7 @@ func validateBlamePath(p string) error {
 }
 
 func GetFileBlame(t translations.TranslationHelperFunc) inventory.ServerTool {
-	st := NewTool[GetFileBlameInput, *RepositoryBlameOutput](
+	return NewTool[GetFileBlameInput, *RepositoryBlameOutput](
 		ToolsetMetadataRepos,
 		mcp.Tool{
 			Name:         "get_file_blame",
@@ -3001,8 +3019,7 @@ func GetFileBlame(t translations.TranslationHelperFunc) inventory.ServerTool {
 					MessageHeadline: sanitize.PlainText(headline),
 					CommittedDate:   r.Commit.CommittedDate.Format("2006-01-02T15:04:05Z"),
 					Author: BlameAuthor{
-						Name:  string(r.Commit.Author.Name),
-						Email: string(r.Commit.Author.Email),
+						Name: string(r.Commit.Author.Name),
 					},
 				}
 				if r.Commit.Author.User != nil {
@@ -3050,8 +3067,6 @@ func GetFileBlame(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		normalizeRepositoryBlameArguments,
 	)
-	st.FeatureRule = featureEnabledRule(FeatureFlagFileBlame)
-	return st
 }
 
 // ListRepositoryCollaborators creates a tool to list collaborators of a GitHub repository.

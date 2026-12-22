@@ -124,6 +124,10 @@ func ListDependabotAlerts(t translations.TranslationHelperFunc) inventory.Server
 		},
 		Required: []string{"owner", "repo"},
 	}
+	schema.Properties["fields"] = fieldsSchemaProperty(
+		"Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data.",
+		dependabotAlertItemFieldEnum,
+	)
 	WithCursorPagination(schema)
 
 	return NewToolWithSchemaOptions[ListDependabotAlertsInput, DependabotAlertsOutput](
@@ -141,7 +145,7 @@ func ListDependabotAlerts(t translations.TranslationHelperFunc) inventory.Server
 		inventory.TypedSchemaOptions{
 			ValidationInputSchema: inventory.CloneSchemaWithoutDefaults(schema),
 		},
-		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, args ListDependabotAlertsInput) (*mcp.CallToolResult, DependabotAlertsOutput, error) {
+		func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, args ListDependabotAlertsInput) (*mcp.CallToolResult, DependabotAlertsOutput, error) {
 			if args.Owner == "" {
 				return utils.NewToolResultError("missing required parameter: owner"), DependabotAlertsOutput{}, nil
 			}
@@ -193,10 +197,39 @@ func ListDependabotAlerts(t translations.TranslationHelperFunc) inventory.Server
 				Alerts:   alerts,
 				PageInfo: apiPageInfo,
 			}
-			r, err := json.Marshal(response)
+			filtered := false
+			modern := securityAlertsUseTypedText(req)
+			var payload any = response
+			var full any = response
+			if modern {
+				payload = output
+				full = output
+			}
+			if len(args.Fields) > 0 {
+				projected, err := filterSecurityAlertOutputs(output.Alerts, args.Fields)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to filter alerts", err), DependabotAlertsOutput{}, nil
+				}
+				output.Alerts = projected
+				filtered = true
+				if modern {
+					payload = output
+				} else {
+					filteredAlerts, err := filterEachField(alerts, args.Fields)
+					if err != nil {
+						return utils.NewToolResultErrorFromErr("failed to filter alerts", err), DependabotAlertsOutput{}, nil
+					}
+					payload = map[string]any{
+						"alerts":   filteredAlerts,
+						"pageInfo": apiPageInfo,
+					}
+				}
+			}
+			r, err := json.Marshal(payload)
 			if err != nil {
 				return utils.NewToolResultErrorFromErr("failed to marshal alerts", err), DependabotAlertsOutput{}, err
 			}
+			recordFieldsUsageFor(ctx, deps, "list_dependabot_alerts", full, filtered, len(r))
 
 			result := utils.NewToolResultText(string(r))
 			// Dependabot alerts are access-restricted regardless of repo
