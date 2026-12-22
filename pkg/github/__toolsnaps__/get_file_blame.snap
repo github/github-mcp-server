@@ -157,7 +157,7 @@
               "additionalProperties": false,
               "properties": {
                 "age": {
-                  "description": "Relative commit age among commits touching this file; 0 is newest.",
+                  "description": "Relative commit age score from 1 (newest) to 10 (oldest); ties are possible. For chronological ordering use commits[commit_sha].committed_date.",
                   "type": "integer"
                 },
                 "commit_sha": {

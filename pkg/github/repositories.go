@@ -2695,13 +2695,13 @@ type BlameCommit struct {
 
 // BlameRange is a contiguous run of lines attributed to a single commit.
 //
-// Age is the relative position of this range's commit among distinct commits
-// touching the file (0 = newest), not an absolute time delta. See:
+// Age is GitHub's relative recency score for this range's commit, from 1
+// (newest) to 10 (oldest), not an absolute time delta; ties are possible. See:
 // https://docs.github.com/en/graphql/reference/objects#blamerange
 type BlameRange struct {
 	StartingLine int    `json:"starting_line" jsonschema:"First line of the inclusive, one-based range."`
 	EndingLine   int    `json:"ending_line" jsonschema:"Last line of the inclusive, one-based range."`
-	Age          int    `json:"age" jsonschema:"Relative commit age among commits touching this file; 0 is newest."`
+	Age          int    `json:"age" jsonschema:"Relative commit age score from 1 (newest) to 10 (oldest); ties are possible. For chronological ordering use commits[commit_sha].committed_date."`
 	CommitSHA    string `json:"commit_sha"`
 }
 
