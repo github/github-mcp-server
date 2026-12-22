@@ -349,6 +349,7 @@ func TestRepoAccessCacheIsSafeActorContent(t *testing.T) {
 		restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(restServer.URL+"/", restServer.URL+"/"))
 		require.NoError(t, err)
 		gqlClient, _ := newMockGQLClient(testUser, false)
+		t.Cleanup(cache2go.Cache(t.Name()).Flush)
 		return NewRepoAccessCache(gqlClient, restClient, WithCacheName(t.Name())), &requested
 	}
 
