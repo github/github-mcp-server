@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -29,9 +30,11 @@ const (
 	defaultMaxTotalBytes = 32 << 20 // 32 MiB
 )
 
-// rateLimitHeaders are copied from the live 304 response onto a cache-served
-// response so downstream rate-limit accounting observes the current state.
-var rateLimitHeaders = []string{
+// revalidatedHeaders are copied from a live 304 response onto both the
+// reconstructed response and (when storable) the cached entry so callers and
+// subsequent revalidations observe current rate-limit, timing, and cache-policy
+// headers.
+var revalidatedHeaders = []string{
 	"X-RateLimit-Limit",
 	"X-RateLimit-Remaining",
 	"X-RateLimit-Used",
@@ -39,36 +42,55 @@ var rateLimitHeaders = []string{
 	"X-RateLimit-Resource",
 	"Retry-After",
 	"Date",
+	headers.CacheControlHeader,
+	headers.VaryHeader,
 }
 
 // etagEntry is a cached response body and headers keyed by an ETag.
 type etagEntry struct {
+	gen    uint64
 	etag   string
 	status int
 	header http.Header
 	body   []byte
+	vary   http.Header
 }
 
-// response reconstructs an *http.Response from a cached entry, layering the
-// live 304 response's rate-limit and timing headers on top so the caller sees
-// the current rate-limit state while receiving the cached body.
-func (e etagEntry) response(live *http.Response) *http.Response {
-	h := e.header.Clone()
-	for _, name := range rateLimitHeaders {
-		if values := live.Header.Values(name); len(values) > 0 {
+// matchesVary reports whether req matches every request header value recorded
+// from the cached response's Vary header.
+func (e etagEntry) matchesVary(req *http.Request) bool {
+	for name, want := range e.vary {
+		if !slices.Equal(varyHeaderValues(req, name), want) {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeRevalidatedHeaders(base, live http.Header) http.Header {
+	h := base.Clone()
+	for _, name := range revalidatedHeaders {
+		if values := live.Values(name); len(values) > 0 {
 			h.Del(name)
 			for _, v := range values {
 				h.Add(name, v)
 			}
 		}
 	}
+	return h
+}
+
+// response reconstructs an *http.Response from a cached entry, layering the
+// live 304 response's rate-limit, timing, and cache-policy headers on top so
+// the caller sees the current state while receiving the cached body.
+func (e etagEntry) response(live *http.Response) *http.Response {
 	return &http.Response{
 		Status:        fmt.Sprintf("%d %s", e.status, http.StatusText(e.status)),
 		StatusCode:    e.status,
 		Proto:         live.Proto,
 		ProtoMajor:    live.ProtoMajor,
 		ProtoMinor:    live.ProtoMinor,
-		Header:        h,
+		Header:        mergeRevalidatedHeaders(e.header, live.Header),
 		Body:          io.NopCloser(bytes.NewReader(e.body)),
 		ContentLength: int64(len(e.body)),
 		Request:       live.Request,
@@ -91,11 +113,15 @@ type lruItem struct {
 // the GitHub REST API primary rate limit, so revalidated requests conserve
 // rate-limit budget and bandwidth.
 //
-// Cached entries are scoped by the request's Authorization header so responses
-// are never shared across tokens. Responses marked non-storable by HTTP cache
-// directives (request or response Cache-Control: no-store, or Vary: *) are never
-// retained. The cache is bounded both by entry count and by a total-byte budget
-// (LRU) and is safe for concurrent use.
+// Cached entries are scoped by the request's Authorization header and any
+// Vary-nominated request headers so responses are never shared across tokens
+// or representations. Header-modifying transports (such as BearerAuthTransport
+// and UserAgentTransport) must wrap outside ETagTransport so outgoing headers
+// are visible here; headers injected by an inner RoundTripper cannot be
+// observed. Responses marked non-storable by HTTP cache directives (request or
+// response Cache-Control: no-store, or Vary: *) are never retained. The cache is
+// bounded both by entry count and by a total-byte budget (LRU) and is safe for
+// concurrent use.
 //
 // This transport is intended for the long-lived local (stdio) server only. The
 // hosted, horizontally-scaled server constructs a fresh REST client per request
@@ -120,6 +146,7 @@ type ETagTransport struct {
 	ll       *list.List
 	items    map[string]*list.Element
 	curBytes int
+	nextGen  uint64
 }
 
 func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -128,21 +155,24 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		rt = http.DefaultTransport
 	}
 
-	// Only cache GET requests, never override a caller-supplied conditional
-	// header, and honor a client request to bypass the cache entirely.
-	if req.Method != http.MethodGet || req.Header.Get(headers.IfNoneMatchHeader) != "" || hasNoStore(req.Header) {
+	// Only cache GET requests, never override a caller-supplied conditional or
+	// Range header, and honor a client request to bypass the cache entirely.
+	if req.Method != http.MethodGet || req.Header.Get(headers.IfNoneMatchHeader) != "" || req.Header.Get("Range") != "" || hasNoStore(req.Header) {
 		return rt.RoundTrip(req)
 	}
 
 	key := cacheKey(req)
 	cached, ok := t.get(key)
-
-	req = req.Clone(req.Context())
-	if ok {
-		req.Header.Set(headers.IfNoneMatchHeader, cached.etag)
+	if ok && !cached.matchesVary(req) {
+		ok = false
 	}
 
-	resp, err := rt.RoundTrip(req)
+	cloned := req.Clone(req.Context())
+	if ok {
+		cloned.Header.Set(headers.IfNoneMatchHeader, cached.etag)
+	}
+
+	resp, err := rt.RoundTrip(cloned)
 	if err != nil {
 		return resp, err
 	}
@@ -152,6 +182,16 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if resp.Body != nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
+		}
+		if !storable(resp) {
+			t.removeIfGen(key, cached.gen)
+		} else {
+			hasVary := len(resp.Header.Values(headers.VaryHeader)) > 0
+			var vary http.Header
+			if hasVary {
+				vary = captureVary(req, resp.Header)
+			}
+			t.refreshOn304(key, cached.gen, resp.Header, vary, hasVary)
 		}
 		return cached.response(resp), nil
 	}
@@ -192,6 +232,7 @@ func (t *ETagTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			status: resp.StatusCode,
 			header: resp.Header.Clone(),
 			body:   body,
+			vary:   captureVary(req, resp.Header),
 		})
 	}
 
@@ -227,6 +268,52 @@ func storable(resp *http.Response) bool {
 	return true
 }
 
+// captureVary records the request header values nominated by respHeader's Vary
+// header, excluding Authorization which is already incorporated into cacheKey.
+func captureVary(req *http.Request, respHeader http.Header) http.Header {
+	var captured http.Header
+	for _, vary := range respHeader.Values(headers.VaryHeader) {
+		for rawField := range strings.SplitSeq(vary, ",") {
+			field := strings.TrimSpace(rawField)
+			if field == "" {
+				continue
+			}
+			canonical := http.CanonicalHeaderKey(field)
+			if canonical == headers.AuthorizationHeader {
+				continue
+			}
+			if captured == nil {
+				captured = make(http.Header)
+			}
+			captured[canonical] = varyHeaderValues(req, canonical)
+		}
+	}
+	return captured
+}
+
+// varyHeaderValues returns the request header values for a canonical Vary header
+// name, resolving Go's outgoing Host (req.Host falling back to req.URL.Host)
+// and preserving literal Accept-Encoding values so implicit and explicit gzip
+// modes stay isolated.
+func varyHeaderValues(req *http.Request, canonical string) []string {
+	if canonical == "Host" {
+		if h := effectiveHost(req); h != "" {
+			return []string{h}
+		}
+	}
+	return slices.Clone(req.Header.Values(canonical))
+}
+
+func effectiveHost(req *http.Request) string {
+	if req.Host != "" {
+		return req.Host
+	}
+	if req.URL != nil {
+		return req.URL.Host
+	}
+	return ""
+}
+
 func cacheKey(req *http.Request) string {
 	sum := sha256.Sum256([]byte(req.Header.Get(headers.AuthorizationHeader)))
 	return req.Method + " " + req.URL.String() + " " + hex.EncodeToString(sum[:8])
@@ -260,8 +347,9 @@ func (t *ETagTransport) maxTotalBytes() int {
 	return defaultMaxTotalBytes
 }
 
-// remove drops a cached entry if present, keeping the byte accounting in sync.
-func (t *ETagTransport) remove(key string) {
+// refreshOn304 updates the stored headers and (when supplied) Vary metadata for
+// the entry identified by gen, avoiding overwriting a concurrent replacement.
+func (t *ETagTransport) refreshOn304(key string, gen uint64, liveHeader, vary http.Header, hasVary bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.items == nil {
@@ -271,7 +359,43 @@ func (t *ETagTransport) remove(key string) {
 	if !ok {
 		return
 	}
-	t.curBytes -= len(el.Value.(*lruItem).entry.body)
+	item := el.Value.(*lruItem)
+	if item.entry.gen != gen {
+		return
+	}
+	item.entry.header = mergeRevalidatedHeaders(item.entry.header, liveHeader)
+	if hasVary {
+		item.entry.vary = vary
+	}
+}
+
+// removeIfGen drops the cached entry only if its generation matches gen.
+func (t *ETagTransport) removeIfGen(key string, gen uint64) {
+	t.removeWhere(key, func(entry etagEntry) bool {
+		return entry.gen == gen
+	})
+}
+
+// remove drops a cached entry if present, keeping the byte accounting in sync.
+func (t *ETagTransport) remove(key string) {
+	t.removeWhere(key, nil)
+}
+
+func (t *ETagTransport) removeWhere(key string, match func(etagEntry) bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.items == nil {
+		return
+	}
+	el, ok := t.items[key]
+	if !ok {
+		return
+	}
+	item := el.Value.(*lruItem)
+	if match != nil && !match(item.entry) {
+		return
+	}
+	t.curBytes -= len(item.entry.body)
 	t.ll.Remove(el)
 	delete(t.items, key)
 }
@@ -283,6 +407,8 @@ func (t *ETagTransport) add(key string, entry etagEntry) {
 		t.items = make(map[string]*list.Element)
 		t.ll = list.New()
 	}
+	t.nextGen++
+	entry.gen = t.nextGen
 	if el, ok := t.items[key]; ok {
 		item := el.Value.(*lruItem)
 		t.curBytes += len(entry.body) - len(item.entry.body)
