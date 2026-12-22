@@ -340,9 +340,9 @@ type fakeAuthenticator struct {
 	hasToken      bool
 	hasTokenCalls int
 	outcome       *oauth.Outcome
-	err          error
-	authCalls    int
-	lastPrompter oauth.Prompter
+	err           error
+	authCalls     int
+	lastPrompter  oauth.Prompter
 
 	// awaitOutcome/awaitErr are returned by AwaitToken; tokenAfterAwait flips
 	// HasToken to true once AwaitToken is called, simulating a flow that
