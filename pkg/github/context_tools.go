@@ -354,7 +354,7 @@ func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultError(fmt.Sprintf("team '%s' not found in organization '%s', or not visible with current credentials", args.TeamSlug, args.Org)), nil, nil
 			}
 
-			members := []string{}
+			var members []string
 			for _, member := range q.Organization.Team.Members.Nodes {
 				members = append(members, string(member.Login))
 			}
@@ -364,6 +364,9 @@ func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 			// outside contributors (trusted). A team's member roster is visible
 			// only to org members, so confidentiality is private.
 			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelTeam())
+			if members == nil {
+				members = []string{}
+			}
 			return result, members, nil
 		},
 		normalizeGetTeamMembersInput,
