@@ -1157,8 +1157,12 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						Title: fmt.Sprintf("File: %s", path),
 						Size:  &size,
 					}
-					message := fmt.Sprintf("File %s is too large to display (%d bytes). Use the download URL to fetch the content: %s (SHA: %s)%s",
-						path, fileSize, fileContent.GetDownloadURL(), fileSHA, successNote)
+					message := fmt.Sprintf("File %s is too large to display (%d bytes). (SHA: %s)%s",
+						path, fileSize, fileSHA, successNote)
+					if downloadURL := safeRepositoryDownloadURL(fileContent.GetDownloadURL()); downloadURL != "" {
+						message = fmt.Sprintf("File %s is too large to display (%d bytes). Use the download URL to fetch the content: %s (SHA: %s)%s",
+							path, fileSize, downloadURL, fileSHA, successNote)
+					}
 					if read.Metadata != nil {
 						resourceLink.Title = fmt.Sprintf("Dereferenced target %s via symlink %s", read.Metadata.ResolvedTargetPath, path)
 					}

@@ -406,7 +406,7 @@ func Test_GetFileContents(t *testing.T) {
 						SHA:         new(strings.Repeat("a", 40)),
 						Type:        new("file"),
 						Size:        new(2 * 1024 * 1024), // 2MB
-						DownloadURL: new("https://raw.githubusercontent.com/owner/repo/main/large-file.bin"),
+						DownloadURL: new("https://raw.githubusercontent.com/owner/repo/main/large-file.bin?token=synthetic-signed-token"),
 					}
 					contentBytes, _ := json.Marshal(fileContent)
 					_, _ = w.Write(contentBytes)
@@ -510,6 +510,17 @@ func Test_GetFileContents(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			if tc.name == "large file returns ResourceLink" {
+				wire, marshalErr := json.Marshal(result)
+				require.NoError(t, marshalErr)
+				assert.NotContains(t, string(wire), "synthetic-signed-token")
+				assert.Contains(t, string(wire), "File large-file.bin is too large to display")
+				typedOutput, outputErr := repositoryContentOutput(result)
+				require.NoError(t, outputErr)
+				typedWire, marshalErr := json.Marshal(typedOutput)
+				require.NoError(t, marshalErr)
+				assert.NotContains(t, string(typedWire), "synthetic-signed-token")
+			}
 			// Use the correct result helper based on the expected type
 			switch expected := tc.expectedResult.(type) {
 			case mcp.ResourceContents:
@@ -579,6 +590,24 @@ func Test_GetFileContents(t *testing.T) {
 				textContent := getErrorResult(t, result)
 				require.Equal(t, textContent, expected)
 			}
+		})
+	}
+}
+
+func TestSafeRepositoryDownloadURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "stable https URL", url: "https://raw.githubusercontent.com/owner/repo/main/file.bin", want: "https://raw.githubusercontent.com/owner/repo/main/file.bin"},
+		{name: "query token", url: "https://raw.githubusercontent.com/owner/repo/main/file.bin?token=synthetic", want: ""},
+		{name: "userinfo", url: "https://credential@raw.githubusercontent.com/owner/repo/main/file.bin", want: ""},
+		{name: "fragment", url: "https://raw.githubusercontent.com/owner/repo/main/file.bin#synthetic", want: ""},
+		{name: "non-https scheme", url: "http://raw.githubusercontent.com/owner/repo/main/file.bin", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, safeRepositoryDownloadURL(tc.url))
 		})
 	}
 }

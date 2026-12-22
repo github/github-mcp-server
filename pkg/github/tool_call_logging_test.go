@@ -28,7 +28,7 @@ func TestToolCallLoggingMiddlewareLogsOnlySafeMetadata(t *testing.T) {
 	}{
 		{
 			name:        "success",
-			result:      &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "RESPONSE_SENTINEL"}}},
+			result:      &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "https://raw.example/file?token=SIGNED_URL_SENTINEL"}}},
 			wantOutcome: "success",
 		},
 		{
@@ -75,6 +75,7 @@ func TestToolCallLoggingMiddlewareLogsOnlySafeMetadata(t *testing.T) {
 			for _, secret := range []string{
 				"ARGUMENT_SENTINEL",
 				"RESPONSE_SENTINEL",
+				"SIGNED_URL_SENTINEL",
 				"ERROR_SENTINEL",
 				"RESULT_ERROR_SENTINEL",
 			} {

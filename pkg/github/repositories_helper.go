@@ -298,6 +298,15 @@ func repositoryReadMessage(read *repositoryFileRead, fallback, note string) stri
 	return marshalRepositoryPathMetadata(read.Metadata, content, note)
 }
 
+func safeRepositoryDownloadURL(downloadURL string) string {
+	parsed, err := url.Parse(downloadURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Opaque != "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return ""
+	}
+	return downloadURL
+}
+
 func symlinkTargetAtPath(ctx context.Context, client *github.Client, owner, repo, treeish, path string) (string, bool, *github.Response, error) {
 	entry, resp, err := getTreeEntry(ctx, client, owner, repo, treeish, path)
 	if err != nil {
