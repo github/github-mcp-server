@@ -59,6 +59,9 @@ const FeatureFlagDuplicateDetection = "duplicate_detection"
 // FeatureFlagSkillsExtension replaces server instructions with MCP-served skills.
 const FeatureFlagSkillsExtension = "skills"
 
+// FeatureFlagFilesExtension enables experimental public file download targets.
+const FeatureFlagFilesExtension = "files_extension"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -80,6 +83,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
+	FeatureFlagFilesExtension,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.
