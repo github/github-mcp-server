@@ -44,6 +44,9 @@ tool call. For public github.com repositories, `get_file_contents` can return
 a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
 repositories, GitHub Enterprise, and clients without the capability retain the
 existing behavior. Uploads and authenticated private downloads are not supported.
+Library integrations may provide a separate credential-free transport for the
+anonymous raw-content request; it must not reuse the authenticated GitHub
+transport. The download rejects redirects.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
