@@ -1,8 +1,11 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -584,6 +587,42 @@ func describeActionsOutput(schema *jsonschema.Schema) {
 	}
 }
 
+// Normalize integer-valued decimals and exponents without rounding a write
+// target through float64. Only run_id also accepts numeric strings.
+func normalizeDeploymentReviewIDs(args map[string]any) error {
+	if run, ok := args["run_id"].(string); ok {
+		args["run_id"] = json.Number(run)
+	}
+	id, err := deploymentID(args["run_id"])
+	if err != nil {
+		return fmt.Errorf("invalid run_id: %w", err)
+	}
+	args["run_id"] = id
+	ids, _ := args["environment_ids"].([]any)
+	for i, value := range ids {
+		id, err := deploymentID(value)
+		if err != nil {
+			return fmt.Errorf("invalid environment_ids[%d]: %w", i, err)
+		}
+		ids[i] = id
+	}
+	return nil
+}
+
+func deploymentID(value any) (int64, error) {
+	n, _ := value.(json.Number)
+	if id, err := n.Int64(); err == nil && id > 0 {
+		return id, nil
+	}
+	// Restrict the rational parser to JSON numbers (no fractions like "2/1").
+	if json.Valid([]byte(n)) {
+		if r, ok := new(big.Rat).SetString(n.String()); ok && r.IsInt() && r.Sign() > 0 && r.Num().IsInt64() {
+			return r.Num().Int64(), nil
+		}
+	}
+	return 0, fmt.Errorf("expected a positive 64-bit integer")
+}
+
 // Normalize only fields inspected by each legacy method. Ignored optional
 // trigger values and non-string filter values retain their legacy defaults.
 func normalizeActionsArguments(kind string) inventory.InputNormalizer {
@@ -595,10 +634,13 @@ func normalizeActionsArguments(kind string) inventory.InputNormalizer {
 		if args == nil {
 			return nil, &inventory.ToolInputError{Message: "invalid arguments: arguments must be a JSON object"}
 		}
-		// Deployment reviews need the original integer IDs, before the legacy
-		// normalizer round-trips arguments through float64.
 		if kind == "trigger" && args["method"] == actionsMethodReviewPendingDeployments {
-			return raw, nil
+			// Retain the original decimal digits for review targets.
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&args); err != nil {
+				return nil, &inventory.ToolInputError{Message: err.Error()}
+			}
 		}
 		if err := normalizeActionsFields(args, kind); err != nil {
 			return nil, &inventory.ToolInputError{Message: err.Error()}
@@ -655,6 +697,9 @@ func normalizeActionsFields(args map[string]any, kind string) error {
 			}
 		}
 	case "trigger":
+		if args["method"] == actionsMethodReviewPendingDeployments {
+			return normalizeDeploymentReviewIDs(args)
+		}
 		delete(args, "environment_ids")
 		delete(args, "state")
 		delete(args, "comment")

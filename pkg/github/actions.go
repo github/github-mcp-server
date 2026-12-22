@@ -550,12 +550,12 @@ func ActionsRunTrigger(t translations.TranslationHelperFunc) inventory.ServerToo
 			},
 		},
 		scopes.RequireAll(scopes.Repo),
-		func(ctx context.Context, deps ToolDependencies, call *mcp.CallToolRequest, args ActionsRunTriggerInput) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {
-			// SDK schema validation uses float64. Read the exact IDs for writes.
-			if args.Method == actionsMethodReviewPendingDeployments {
-				if _, err := sdkjson.Parse(call.Params.Arguments, &args, sdkjson.DontMatchCaseInsensitiveStructFields); err != nil {
-					return utils.NewToolResultErrorFromErr("invalid deployment review", err), nil, nil
-				}
+		func(ctx context.Context, deps ToolDependencies, call *mcp.CallToolRequest, _ json.RawMessage) (*mcp.CallToolResult, *ActionsRunTriggerOutput, error) {
+			// Decode the normalized request directly. The SDK's float64 copy
+			// can overflow int64 before the handler sees the original IDs.
+			var args ActionsRunTriggerInput
+			if _, err := sdkjson.Parse(call.Params.Arguments, &args, sdkjson.DontMatchCaseInsensitiveStructFields); err != nil {
+				return utils.NewToolResultErrorFromErr("invalid workflow action", err), nil, nil
 			}
 			owner, repo, method := args.Owner, args.Repo, args.Method
 			workflowID, ref, runID, inputs := args.WorkflowID, args.Ref, args.RunID, args.Inputs
@@ -876,10 +876,18 @@ func pendingDeployments(ctx context.Context, client *github.Client, owner, repo 
 	}
 	var data json.RawMessage
 	resp, err := client.Do(req, &data)
+	const uncertainReview = "The deployment review may already have been applied. Check the run's deployment review before retrying"
 	if err != nil {
-		return ghErrors.NewGitHubAPIErrorResponse(ctx, "pending deployments request failed", resp, err), nil
+		message := "pending deployments request failed"
+		if review != nil && (resp == nil || resp.StatusCode < http.StatusBadRequest || resp.StatusCode >= http.StatusInternalServerError) {
+			message = uncertainReview
+		}
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, message, resp, err), nil
 	}
 	if len(data) == 0 || data[0] != '[' {
+		if review != nil {
+			return utils.NewToolResultError(uncertainReview), nil
+		}
 		return utils.NewToolResultError("expected an array of deployments"), nil
 	}
 	return utils.NewToolResultText(string(data)), data
