@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"sync/atomic"
@@ -743,6 +744,204 @@ func Test_ProjectsList_ListProjectViews(t *testing.T) {
 		require.True(t, result.IsError)
 		assert.Contains(t, getTextResult(t, result).Text, "provide either 'after' or 'before'")
 	})
+
+	t.Run("falls back without configuration on GHES for org projects", func(t *testing.T) {
+		first := githubv4.Int(2)
+		vars := map[string]any{
+			"owner":         githubv4.String("octo-org"),
+			"projectNumber": githubv4.Int(7),
+			"first":         &first,
+			"after":         (*githubv4.String)(nil),
+			"last":          (*githubv4.Int)(nil),
+			"before":        (*githubv4.String)(nil),
+		}
+		primary := githubv4mock.NewQueryMatcher(
+			projectViewsOrgQuery{},
+			maps.Clone(vars),
+			githubv4mock.ErrorResponse("Field 'configuration' doesn't exist on type 'ProjectV2View'"),
+		)
+		primary.Variables["first"] = first
+		fallback := githubv4mock.NewQueryMatcher(
+			projectViewsOrgQueryWithoutConfiguration{},
+			maps.Clone(vars),
+			githubv4mock.DataResponse(map[string]any{
+				"organization": map[string]any{
+					"projectV2": map[string]any{
+						"id":     "PVT_project7",
+						"public": false,
+						"views": map[string]any{
+							"nodes": []map[string]any{
+								{
+									"id":     "PVTV_view1",
+									"number": 1,
+									"name":   "Ready work",
+									"layout": "TABLE_LAYOUT",
+									"filter": "status:Ready",
+								},
+							},
+							"pageInfo": map[string]any{
+								"hasNextPage":     false,
+								"hasPreviousPage": false,
+								"startCursor":     "start-cursor",
+								"endCursor":       "end-cursor",
+							},
+						},
+					},
+				},
+			}),
+		)
+		fallback.Variables["first"] = first
+
+		gqlClient := githubv4mock.NewMockedHTTPClient(primary, fallback)
+		deps := BaseDeps{
+			Client:         mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{})),
+			GQLClient:      githubv4.NewClient(gqlClient),
+			featureChecker: featureCheckerFor(FeatureFlagIFCLabels),
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "list_project_views",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(7),
+			"per_page":       float64(2),
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.False(t, result.IsError, getTextResult(t, result).Text)
+
+		var response struct {
+			Views    []MinimalProjectView `json:"views"`
+			PageInfo map[string]any       `json:"pageInfo"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &response))
+		require.Len(t, response.Views, 1)
+		assert.Equal(t, MinimalProjectView{
+			ID:            "PVTV_view1",
+			Number:        1,
+			Name:          "Ready work",
+			Layout:        "table",
+			Filter:        "status:Ready",
+			VisibleFields: []int64{},
+		}, response.Views[0])
+		assert.Equal(t, "end-cursor", response.PageInfo["nextCursor"])
+		require.NotNil(t, result.Meta)
+		ifcMap := unmarshalIFC(t, result.Meta["ifc"])
+		assert.Equal(t, "private", ifcMap["confidentiality"])
+	})
+
+	t.Run("falls back without configuration on GHES for user projects", func(t *testing.T) {
+		first := githubv4.Int(50)
+		vars := map[string]any{
+			"owner":         githubv4.String("octocat"),
+			"projectNumber": githubv4.Int(8),
+			"first":         &first,
+			"after":         (*githubv4.String)(nil),
+			"last":          (*githubv4.Int)(nil),
+			"before":        (*githubv4.String)(nil),
+		}
+		primary := githubv4mock.NewQueryMatcher(
+			projectViewsUserQuery{},
+			maps.Clone(vars),
+			githubv4mock.ErrorResponse("Field 'configuration' doesn't exist on type 'ProjectV2View'"),
+		)
+		primary.Variables["first"] = first
+		fallback := githubv4mock.NewQueryMatcher(
+			projectViewsUserQueryWithoutConfiguration{},
+			maps.Clone(vars),
+			githubv4mock.DataResponse(map[string]any{
+				"user": map[string]any{
+					"projectV2": map[string]any{
+						"id":     "PVT_project8",
+						"public": true,
+						"views": map[string]any{
+							"nodes": []map[string]any{
+								{
+									"id":     "PVTV_view2",
+									"number": 2,
+									"name":   "Board",
+									"layout": "BOARD_LAYOUT",
+									"filter": nil,
+								},
+							},
+							"pageInfo": map[string]any{
+								"hasNextPage":     false,
+								"hasPreviousPage": false,
+								"startCursor":     "",
+								"endCursor":       "",
+							},
+						},
+					},
+				},
+			}),
+		)
+		fallback.Variables["first"] = first
+
+		gqlClient := githubv4mock.NewMockedHTTPClient(primary, fallback)
+		deps := BaseDeps{
+			Client:    mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{})),
+			GQLClient: githubv4.NewClient(gqlClient),
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "list_project_views",
+			"owner":          "octocat",
+			"owner_type":     "user",
+			"project_number": float64(8),
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.False(t, result.IsError, getTextResult(t, result).Text)
+
+		var response struct {
+			Views []MinimalProjectView `json:"views"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &response))
+		require.Len(t, response.Views, 1)
+		assert.Equal(t, MinimalProjectView{
+			ID:            "PVTV_view2",
+			Number:        2,
+			Name:          "Board",
+			Layout:        "board",
+			Filter:        "",
+			VisibleFields: []int64{},
+		}, response.Views[0])
+	})
+
+	t.Run("does not fall back on unrelated GraphQL errors", func(t *testing.T) {
+		first := githubv4.Int(50)
+		matcher := githubv4mock.NewQueryMatcher(
+			projectViewsOrgQuery{},
+			map[string]any{
+				"owner":         githubv4.String("octo-org"),
+				"projectNumber": githubv4.Int(7),
+				"first":         &first,
+				"after":         (*githubv4.String)(nil),
+				"last":          (*githubv4.Int)(nil),
+				"before":        (*githubv4.String)(nil),
+			},
+			githubv4mock.ErrorResponse("Resource not accessible by integration"),
+		)
+		matcher.Variables["first"] = first
+		deps := BaseDeps{
+			Client:    mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{})),
+			GQLClient: githubv4.NewClient(githubv4mock.NewMockedHTTPClient(matcher)),
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "list_project_views",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(7),
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		assert.Contains(t, getTextResult(t, result).Text, "Resource not accessible by integration")
+	})
 }
 
 func Test_ProjectsGet_GetProjectView(t *testing.T) {
@@ -813,6 +1012,69 @@ func Test_ProjectsGet_GetProjectView(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, result.IsError)
 		assert.Contains(t, getTextResult(t, result).Text, "node is not a ProjectV2View or was not found")
+	})
+
+	t.Run("falls back without configuration on GHES", func(t *testing.T) {
+		gqlClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				projectViewNodeQuery{},
+				map[string]any{"id": githubv4.ID("PVTV_view1")},
+				githubv4mock.ErrorResponse("Field 'configuration' doesn't exist on type 'ProjectV2View'"),
+			),
+			githubv4mock.NewQueryMatcher(
+				projectViewNodeQueryWithoutConfiguration{},
+				map[string]any{"id": githubv4.ID("PVTV_view1")},
+				githubv4mock.DataResponse(map[string]any{
+					"node": map[string]any{
+						"id":      "PVTV_view1",
+						"number":  1,
+						"name":    "Ready work",
+						"layout":  "BOARD_LAYOUT",
+						"filter":  "status:Ready",
+						"project": map[string]any{"public": false},
+					},
+				}),
+			),
+		)
+		deps := BaseDeps{
+			GQLClient:      githubv4.NewClient(gqlClient),
+			featureChecker: featureCheckerFor(FeatureFlagIFCLabels),
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":  "get_project_view",
+			"view_id": "PVTV_view1",
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.False(t, result.IsError, getTextResult(t, result).Text)
+
+		assert.JSONEq(t, `{"id":"PVTV_view1","number":1,"name":"Ready work","layout":"board","filter":"status:Ready","visible_fields":[]}`, getTextResult(t, result).Text)
+		require.NotNil(t, result.Meta)
+		ifcMap := unmarshalIFC(t, result.Meta["ifc"])
+		assert.Equal(t, "private", ifcMap["confidentiality"])
+	})
+
+	t.Run("does not fall back on unrelated GraphQL errors", func(t *testing.T) {
+		gqlClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				projectViewNodeQuery{},
+				map[string]any{"id": githubv4.ID("PVTV_view1")},
+				githubv4mock.ErrorResponse("Field 'configuration' doesn't exist on type 'ProjectV2'"),
+			),
+		)
+		deps := BaseDeps{GQLClient: githubv4.NewClient(gqlClient)}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":  "get_project_view",
+			"view_id": "PVTV_view1",
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		assert.Contains(t, getTextResult(t, result).Text, "Field 'configuration' doesn't exist on type 'ProjectV2'")
 	})
 }
 
@@ -1782,5 +2044,160 @@ func Test_ProjectsWrite_DeleteProjectView(t *testing.T) {
 		require.True(t, result.IsError)
 		assert.Contains(t, getTextResult(t, result).Text, ProjectViewDeleteFailedError)
 		assert.Contains(t, getTextResult(t, result).Text, "failed to resolve project view: lookup failed")
+	})
+
+	t.Run("returns an actionable availability error when GHES lacks deleteProjectV2View", func(t *testing.T) {
+		gqlClient := githubv4mock.NewMockedHTTPClient(
+			resolveProjectNodeIDOrgMatcher("octo-org", 7, "PVT_project7"),
+			projectViewParentMatcher("PVTV_view1", "PVT_project7"),
+			githubv4mock.NewMutationMatcher(
+				struct {
+					DeleteProjectV2View struct {
+						ProjectV2View struct {
+							ID githubv4.ID
+						} `graphql:"projectV2View"`
+					} `graphql:"deleteProjectV2View(input: $input)"`
+				}{},
+				DeleteProjectV2ViewInput{ViewID: githubv4.ID("PVTV_view1")},
+				nil,
+				githubv4mock.ErrorResponse("InputObject 'DeleteProjectV2ViewInput' doesn't exist"),
+			),
+		)
+		deps := BaseDeps{
+			Client:    mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{})),
+			GQLClient: githubv4.NewClient(gqlClient),
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "delete_project_view",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(7),
+			"view_id":        "PVTV_view1",
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		text := getTextResult(t, result).Text
+		assert.Contains(t, text, ProjectViewDeleteFailedError)
+		assert.Contains(t, text, "deleting project views is not supported by this GitHub host's GraphQL schema")
+		assert.Contains(t, text, "DeleteProjectV2ViewInput")
+	})
+}
+
+func Test_ProjectsWrite_ProjectViewUnsupportedOnGHES(t *testing.T) {
+	toolDef := ProjectsWrite(translations.NullTranslationHelper)
+	emptyRESTClient := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}))
+
+	t.Run("create_project_view returns an actionable error when schema lacks CreateProjectV2ViewInput", func(t *testing.T) {
+		gqlClient := githubv4mock.NewMockedHTTPClient(
+			resolveProjectNodeIDOrgMatcher("octo-org", 7, "PVT_project7"),
+			githubv4mock.NewMutationMatcher(
+				createProjectV2ViewMutation{},
+				CreateProjectV2ViewInput{
+					ProjectID: githubv4.ID("PVT_project7"),
+					Name:      githubv4.String("Board"),
+					Layout:    githubv4.ProjectV2ViewLayoutBoardLayout,
+				},
+				nil,
+				githubv4mock.ErrorResponse("InputObject 'CreateProjectV2ViewInput' doesn't exist"),
+			),
+		)
+		deps := BaseDeps{Client: emptyRESTClient, GQLClient: githubv4.NewClient(gqlClient)}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "create_project_view",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(7),
+			"name":           "Board",
+			"layout":         "board",
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		text := getTextResult(t, result).Text
+		assert.Contains(t, text, ProjectViewCreateFailedError)
+		assert.Contains(t, text, "creating project views is not supported by this GitHub host's GraphQL schema")
+		assert.Contains(t, text, "CreateProjectV2ViewInput")
+	})
+
+	t.Run("update_project_view returns an actionable error when schema lacks updateProjectV2View", func(t *testing.T) {
+		name := githubv4.String("Renamed")
+		gqlClient := githubv4mock.NewMockedHTTPClient(
+			resolveProjectNodeIDOrgMatcher("octo-org", 7, "PVT_project7"),
+			projectViewParentMatcher("PVTV_view1", "PVT_project7"),
+			githubv4mock.NewMutationMatcher(
+				updateProjectV2ViewMutation{},
+				UpdateProjectV2ViewInput{
+					ViewID: githubv4.ID("PVTV_view1"),
+					Name:   &name,
+				},
+				nil,
+				githubv4mock.ErrorResponse("Field 'updateProjectV2View' doesn't exist on type 'Mutation'"),
+			),
+		)
+		deps := BaseDeps{Client: emptyRESTClient, GQLClient: githubv4.NewClient(gqlClient)}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "update_project_view",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(7),
+			"view_id":        "PVTV_view1",
+			"name":           "Renamed",
+		})
+
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		text := getTextResult(t, result).Text
+		assert.Contains(t, text, ProjectViewUpdateFailedError)
+		assert.Contains(t, text, "updating project views is not supported by this GitHub host's GraphQL schema")
+		assert.Contains(t, text, "updateProjectV2View")
+	})
+}
+
+func Test_ProjectViewSchemaErrorMatchers(t *testing.T) {
+	t.Run("configuration schema errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+			want bool
+		}{
+			{name: "nil error", err: nil, want: false},
+			{name: "GHES 3.21 configuration error", err: errors.New("Field 'configuration' doesn't exist on type 'ProjectV2View'"), want: true},
+			{name: "GraphQL cannot query configuration", err: errors.New(`Cannot query field "configuration" on type "ProjectV2View"`), want: true},
+			{name: "missing visibleFields on configuration", err: errors.New("Field 'visibleFields' doesn't exist on type 'ProjectV2ViewConfiguration'"), want: true},
+			{name: "wrong type for configuration", err: errors.New("Field 'configuration' doesn't exist on type 'ProjectV2'"), want: false},
+			{name: "unrelated field on ProjectV2View", err: errors.New("Field 'filter' doesn't exist on type 'ProjectV2View'"), want: false},
+			{name: "authorization failure", err: errors.New("Resource not accessible by integration"), want: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Equal(t, tc.want, isUnsupportedProjectViewConfigurationSchemaError(tc.err))
+			})
+		}
+	})
+
+	t.Run("mutation schema errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			mutationName  string
+			inputTypeName string
+			err           error
+			want          bool
+		}{
+			{name: "missing input object", mutationName: "createProjectV2View", inputTypeName: "CreateProjectV2ViewInput", err: errors.New("InputObject 'CreateProjectV2ViewInput' doesn't exist"), want: true},
+			{name: "undefined input type", mutationName: "updateProjectV2View", inputTypeName: "UpdateProjectV2ViewInput", err: errors.New("UpdateProjectV2ViewInput isn't a defined input type"), want: true},
+			{name: "missing mutation field", mutationName: "deleteProjectV2View", inputTypeName: "DeleteProjectV2ViewInput", err: errors.New("Field 'deleteProjectV2View' doesn't exist on type 'Mutation'"), want: true},
+			{name: "unrelated mutation error", mutationName: "createProjectV2View", inputTypeName: "CreateProjectV2ViewInput", err: errors.New("Field 'deleteProjectV2View' doesn't exist on type 'Mutation'"), want: false},
+			{name: "permission error", mutationName: "deleteProjectV2View", inputTypeName: "DeleteProjectV2ViewInput", err: errors.New("Resource not accessible by integration"), want: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Equal(t, tc.want, isUnsupportedProjectViewMutationSchemaError(tc.err, tc.mutationName, tc.inputTypeName))
+			})
+		}
 	})
 }
