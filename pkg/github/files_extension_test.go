@@ -403,8 +403,13 @@ func TestFilesExtensionServerCapability(t *testing.T) {
 			cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = cs.Close() })
-			_, ok := cs.InitializeResult().Capabilities.Extensions[filesExtensionID]
+			value, ok := cs.InitializeResult().Capabilities.Extensions[filesExtensionID]
 			assert.Equal(t, enabled, ok)
+			if ok {
+				encoded, err := json.Marshal(value)
+				require.NoError(t, err)
+				assert.NotContains(t, string(encoded), `"upload"`)
+			}
 		})
 	}
 	assert.NotContains(t, InsidersFeatureFlags, FeatureFlagFilesExtension)
