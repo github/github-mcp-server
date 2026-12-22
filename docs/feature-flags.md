@@ -45,6 +45,15 @@ enabled automatically in Insiders Mode. Opt in explicitly with
 `X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
 parameter) on remote servers.
 
+## `search_code` timeout retry
+
+The `search_code_retry_408` flag enables one retry of a code search after an
+HTTP 408 response, with a 100 ms delay. It is off by default and is not enabled
+automatically in Insiders Mode. Opt in explicitly with
+`--features=search_code_retry_408` or `GITHUB_FEATURES=search_code_retry_408`
+locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
+query parameter) on remote servers. Other status codes are not retried.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills

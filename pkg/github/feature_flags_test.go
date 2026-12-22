@@ -149,7 +149,7 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "no features, no insiders",
 			enabledFeatures: nil,
 			expectedFlags:   nil,
-			unexpectedFlags: []string{FeatureFlagCSVOutput},
+			unexpectedFlags: []string{FeatureFlagCSVOutput, FeatureFlagSearchCode408Retry},
 		},
 		{
 			name:            "explicit feature enabled",
@@ -228,6 +228,16 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "copilot assignment approval can be explicitly enabled",
 			enabledFeatures: []string{FeatureFlagCopilotAssignmentApproval},
 			expectedFlags:   []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "search code retry can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagSearchCode408Retry},
+			expectedFlags:   []string{FeatureFlagSearchCode408Retry},
+		},
+		{
+			name:            "insiders does not enable search code retry",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagSearchCode408Retry},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",

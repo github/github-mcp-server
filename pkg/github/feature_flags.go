@@ -43,6 +43,10 @@ const FeatureFlagAgentAutomations = "agent_automations"
 // AssignCodingAgent prompt.
 const FeatureFlagCopilotAssignmentApproval = "copilot_assignment_approval"
 
+// FeatureFlagSearchCode408Retry enables one retry for search_code requests that
+// receive an HTTP 408 response.
+const FeatureFlagSearchCode408Retry = "search_code_retry_408"
+
 // FeatureFlagDuplicateDetection is the feature flag name for the find_duplicate
 // tool, which returns ranked duplicate candidates for an existing issue. It is
 // gated so the extra tool is not advertised by default, and is deliberately
@@ -70,6 +74,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagPullRequestArtifacts,
 	FeatureFlagAgentAutomations,
 	FeatureFlagCopilotAssignmentApproval,
+	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 }
