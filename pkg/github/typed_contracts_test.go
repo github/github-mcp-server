@@ -20,6 +20,8 @@ func TestActionsOutputMethodContracts(t *testing.T) {
 		value    string
 		optional bool
 	}{
+		{"list/pending", actionsListOutputSchema(), "list_pending_deployments", "pending_deployments", "workflows", `[]`, false},
+		{"trigger/review", actionsRunTriggerOutputSchema(), "review_pending_deployments", "deployments", "cancel", `[]`, false},
 		{"list/workflows", actionsListOutputSchema(), "list_workflows", "workflows", "artifacts", `{}`, true},
 		{"list/runs", actionsListOutputSchema(), "list_workflow_runs", "workflow_runs", "workflows", `{"total_count":0,"workflow_runs":[]}`, false},
 		{"list/jobs", actionsListOutputSchema(), "list_workflow_jobs", "workflow_jobs", "workflows", `{"total_count":0,"jobs":[]}`, false},

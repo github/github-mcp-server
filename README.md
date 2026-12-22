@@ -677,6 +677,8 @@ The issue metadata (`list_issue_types`, `list_issue_fields`), comment (`add_issu
 
 For negotiated supported protocol versions `2026-07-28` or newer, the consolidated Actions tools (`actions_list`, `actions_get`, `actions_run_trigger`) return structured objects with a `method` discriminant and a method-specific typed field; JSON text contains the same compact projection. Workflow, job, and artifact projections omit API/hypermedia URLs while retaining browser links and useful identifiers, states, timestamps, and usage durations. Run usage lists billable runner environments in deterministic name order. Older and unknown-protocol text responses remain unchanged; `get_job_logs` retains its typed content, URL, or failed-job collection variants.
 
+Use `actions_list` with `method: list_pending_deployments` and the workflow run ID as `resource_id` to see pending environments and their reviewers, including in read-only mode. With writes enabled, use `actions_run_trigger` with `method: review_pending_deployments`, `run_id`, `environment_ids`, `state` (`approved` or `rejected`) and `comment`. These methods preserve GitHub's response arrays under `pending_deployments` and `deployments` respectively in structured results. Legacy clients receive the arrays directly.
+
 <!-- START AUTOMATED TOOLS -->
 <details>
 
@@ -704,19 +706,22 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `resource_id`: The unique identifier of the resource. This will vary based on the "method" provided, so ensure you provide the correct ID:
     - Do not provide any resource ID for 'list_workflows' method.
     - Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'list_workflow_runs' method, or omit to list all workflow runs in the repository.
-    - Provide a workflow run ID for 'list_workflow_jobs' and 'list_workflow_run_artifacts' methods.
+    - Provide a workflow run ID for 'list_workflow_jobs', 'list_workflow_run_artifacts', and 'list_pending_deployments' methods.
      (string, optional)
   - `workflow_jobs_filter`: Filters for workflow jobs. **ONLY** used when method is 'list_workflow_jobs' (object, optional)
   - `workflow_runs_filter`: Filters for workflow runs. **ONLY** used when method is 'list_workflow_runs' (object, optional)
 
 - **actions_run_trigger** - Trigger GitHub Actions workflow actions
   - **OAuth Challenge Scopes**: `repo`
+  - `comment`: Comment accompanying the decision. Required for review_pending_deployments. (string, optional)
+  - `environment_ids`: Environment IDs from list_pending_deployments to approve or reject. Required for review_pending_deployments. (integer[], optional)
   - `inputs`: Inputs the workflow accepts. Only used for 'run_workflow' method. (object, optional)
   - `method`: The method to execute (string, required)
   - `owner`: Repository owner (string, required)
   - `ref`: The git reference for the workflow. The reference can be a branch or tag name. Required for 'run_workflow' method. (string, optional)
   - `repo`: Repository name (string, required)
   - `run_id`: The ID of the workflow run. Required for all methods except 'run_workflow'. (number, optional)
+  - `state`: Decision for the specified environments. Required for review_pending_deployments. (string, optional)
   - `workflow_id`: The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method. (string, optional)
 
 - **get_job_logs** - Get GitHub Actions workflow job logs
