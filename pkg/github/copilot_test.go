@@ -915,6 +915,9 @@ func Test_RequestCopilotReview(t *testing.T) {
 		User: &github.User{
 			Login: new("testuser"),
 		},
+		RequestedReviewers: []*github.User{
+			{Login: new("copilot-pull-request-reviewer[bot]")},
+		},
 	}
 
 	tests := []struct {
@@ -943,6 +946,30 @@ func Test_RequestCopilotReview(t *testing.T) {
 				"pullNumber": float64(1),
 			},
 			expectError: false,
+		},
+		{
+			name: "successful API response without Copilot reviewer",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposPullsRequestedReviewersByOwnerByRepoByPullNumber: expect(t, expectations{
+					path: "/repos/owner/repo/pulls/1/requested_reviewers",
+					requestBody: map[string]any{
+						"reviewers": []any{"copilot-pull-request-reviewer[bot]"},
+					},
+				}).andThen(
+					mockResponse(t, http.StatusCreated, &github.PullRequest{
+						RequestedReviewers: []*github.User{
+							{Login: new("some-other-reviewer")},
+						},
+					}),
+				),
+			}),
+			requestArgs: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(1),
+			},
+			expectError:    true,
+			expectedErrMsg: "Copilot code review was not added to the pull request's requested reviewers",
 		},
 		{
 			name: "request fails",
