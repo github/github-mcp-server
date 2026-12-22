@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -255,6 +256,69 @@ func actionsProjectedEnvelope(t *testing.T, method, projected string) string {
 	return mustMarshalJSON(t, envelope)
 }
 
+func TestDeploymentReviewIDs(t *testing.T) {
+	for _, tc := range []struct{ run, ids, wantRun, wantIDs string }{
+		{"9223372036854775807", "[9223372036854775807]", "9223372036854775807", "[9223372036854775807]"},
+		{"7.0", "[11.0,1.2e1]", "7", "[11,12]"},
+		{`"9007199254740993"`, "[11]", "9007199254740993", "[11]"},
+		{`"7e0"`, "[9.007199254740993e15]", "7", "[9007199254740993]"},
+	} {
+		t.Run(tc.run, func(t *testing.T) {
+			client := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/actions/runs/"+tc.wantRun+"/pending_deployments", r.URL.Path)
+				var review github.PendingDeploymentsRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&review))
+				assert.Equal(t, tc.wantIDs, mustMarshalJSON(t, review.EnvironmentIDs))
+				_, _ = io.WriteString(w, "[]")
+			})
+			session, _ := actionsTypedSession(t, BaseDeps{Client: mustNewGHClient(t, client)}, inventory.ProtocolVersionMultiRoundTrip)
+			raw := json.RawMessage(`{"owner":"owner","repo":"repo","method":"review_pending_deployments","state":"approved","comment":"ok","run_id":` + tc.run + `,"environment_ids":` + tc.ids + `}`)
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_trigger", Arguments: raw})
+			require.NoError(t, err)
+			require.False(t, result.IsError, getTextResult(t, result).Text)
+		})
+	}
+}
+
+func TestDeploymentReviewUncertainOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"connection lost", 0, ""},
+		{"truncated", 200, `[{"id":`},
+		{"not an array", 200, `{}`},
+		{"empty", 204, ""},
+		{"gateway timeout", 504, `{}`},
+		{"denied", 403, `{"message":"Forbidden"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := MockHTTPClientWithHandler(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			if tc.status == 0 {
+				client.Transport = &errorTransport{err: io.ErrUnexpectedEOF}
+			}
+			session, _ := actionsTypedSession(t, BaseDeps{Client: mustNewGHClient(t, client)}, inventory.ProtocolVersionMultiRoundTrip)
+			args := map[string]any{"owner": "owner", "repo": "repo", "method": "review_pending_deployments", "run_id": 7, "environment_ids": []int{11}, "state": "rejected", "comment": "Hold"}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_trigger", Arguments: args})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Nil(t, result.StructuredContent)
+			text := getTextResult(t, result).Text
+			if tc.status == http.StatusForbidden {
+				assert.Contains(t, text, "Forbidden")
+				assert.NotContains(t, text, "may already have been applied")
+				return
+			}
+			assert.Contains(t, text, "may already have been applied")
+			assert.Contains(t, text, "before retrying")
+		})
+	}
+}
+
 func TestInvalidDeploymentReview(t *testing.T) {
 	// No request should reach the transport.
 	var current *actionsWireCase
@@ -262,6 +326,9 @@ func TestInvalidDeploymentReview(t *testing.T) {
 	for _, invalid := range []map[string]any{
 		{"environment_ids": []int{}}, {"environment_ids": []int{11, 0}},
 		{"state": "approve"}, {"run_id": -1},
+		{"run_id": "1/1"}, {"run_id": "9223372036854775808"},
+		{"environment_ids": json.RawMessage(`[11.000000000000000001]`)},
+		{"environment_ids": json.RawMessage(`[9223372036854775808]`)},
 	} {
 		args := map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo",
 			"run_id": 7, "environment_ids": []int{11}, "state": "approved", "comment": "Ship it"}
