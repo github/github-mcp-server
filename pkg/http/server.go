@@ -5,27 +5,31 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
-	"github.com/github/github-mcp-server/pkg/github"
-	"github.com/github/github-mcp-server/pkg/http/oauth"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/lockdown"
-	"github.com/github/github-mcp-server/pkg/scopes"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	"github.com/github/github-mcp-server/v2/internal/requeststate"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
+	"github.com/github/github-mcp-server/v2/pkg/http/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/lockdown"
+	"github.com/github/github-mcp-server/v2/pkg/observability"
+	"github.com/github/github-mcp-server/v2/pkg/observability/metrics"
+	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/go-chi/chi/v5"
 )
 
-// knownFeatureFlags are the feature flags that can be enabled via X-MCP-Features header.
-// Only these flags are accepted from headers.
-var knownFeatureFlags = []string{}
+// MRTRStateKeyEnv is the environment variable used to configure HTTP request-state encryption.
+const MRTRStateKeyEnv = "GITHUB_MCP_SERVER_MRTR_STATE_KEY"
 
 type ServerConfig struct {
 	// Version of the server
@@ -34,16 +38,34 @@ type ServerConfig struct {
 	// GitHub Host to target for API requests (e.g. github.com or github.enterprise.com)
 	Host string
 
-	// Port to listen on (default: 8082)
+	// Port to listen on (default: 8082).
 	Port int
 
-	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata.
+	// ListenHost is the host the HTTP server binds to (e.g. "127.0.0.1").
+	// When empty, the server binds to all interfaces. Combined with Port.
+	ListenHost string
+
+	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata and icons.
 	// If not set, the server will derive the URL from incoming request headers.
 	BaseURL string
 
 	// ResourcePath is the externally visible base path for this server (e.g., "/mcp").
 	// This is used to restore the original path when a proxy strips a base path before forwarding.
 	ResourcePath string
+
+	// AuthorizationServer overrides the authorization server URL advertised in the
+	// OAuth Protected Resource Metadata (/.well-known/oauth-protected-resource).
+	// When set, this URL is used instead of the one derived from the GitHub host.
+	// Useful when deploying behind an OAuth proxy (e.g. for GHES, which does not
+	// natively support RFC 8414 / RFC 7591 / PKCE).
+	AuthorizationServer string
+
+	// TrustProxyHeaders indicates whether X-Forwarded-Host and X-Forwarded-Proto
+	// should be honored when constructing OAuth resource metadata and icon URLs. Only
+	// enable this when the server is deployed behind a trusted proxy that sets
+	// these headers. When BaseURL is set, it always wins and this setting has
+	// no effect.
+	TrustProxyHeaders bool
 
 	// ExportTranslations indicates if we should export translations
 	// See: https://github.com/github/github-mcp-server?tab=readme-ov-file#i18n--overriding-descriptions
@@ -54,6 +76,9 @@ type ServerConfig struct {
 
 	// Path to the log file if not stderr
 	LogFilePath string
+
+	// LogLevel sets the minimum level for HTTP server logs.
+	LogLevel string
 
 	// Content window size
 	ContentWindowSize int
@@ -67,6 +92,38 @@ type ServerConfig struct {
 	// ScopeChallenge indicates if we should return OAuth scope challenges, and if we should perform
 	// tool filtering based on token scopes.
 	ScopeChallenge bool
+
+	// ReadOnly indicates if we should only register read-only tools.
+	// When set via CLI flag, this acts as an upper bound — per-request headers
+	// cannot re-enable write tools.
+	ReadOnly bool
+
+	// EnabledToolsets is a list of toolsets to enable.
+	// When set via CLI flag, per-request headers can only narrow within these toolsets.
+	EnabledToolsets []string
+
+	// EnabledTools is a list of specific tools to enable (additive to toolsets).
+	EnabledTools []string
+
+	// ExcludeTools is a list of tool names to disable regardless of other settings.
+	// When set via CLI flag, per-request headers cannot re-include these tools.
+	ExcludeTools []string
+
+	// EnabledFeatures is a list of feature flags that are enabled.
+	EnabledFeatures []string
+
+	// InsidersMode expands to the curated set of feature flags enabled for insiders.
+	InsidersMode bool
+
+	// MRTRStateKey is a Base64-encoded 32-byte key used to protect multi-round-trip request state.
+	MRTRStateKey string
+
+	// MaxRequestBodyBytes bounds the size of HTTP request bodies accepted by
+	// the MCP endpoints. When zero, middleware.DefaultMaxRequestBodyBytes is used.
+	MaxRequestBodyBytes int64
+
+	disableDeleteRepository bool
+	disableDeleteAutomation bool
 }
 
 func RunHTTPServer(cfg ServerConfig) error {
@@ -76,6 +133,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 
 	t, dumpTranslations := translations.TranslationHelper()
 
+	logLevel, err := httpLogLevel(cfg.LogLevel, cfg.LogFilePath)
+	if err != nil {
+		return err
+	}
+
 	var slogHandler slog.Handler
 	var logOutput io.Writer
 	if cfg.LogFilePath != "" {
@@ -84,17 +146,25 @@ func RunHTTPServer(cfg ServerConfig) error {
 			return fmt.Errorf("failed to open log file: %w", err)
 		}
 		logOutput = file
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelDebug})
 	} else {
 		logOutput = os.Stderr
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelInfo})
 	}
+	slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: logLevel})
 	logger := slog.New(slogHandler)
-	logger.Info("starting server", "version", cfg.Version, "host", cfg.Host, "lockdownEnabled", cfg.LockdownMode)
+	logger.Info("starting server", "version", cfg.Version, "host", cfg.Host, "lockdownEnabled", cfg.LockdownMode, "readOnly", cfg.ReadOnly, "insidersMode", cfg.InsidersMode)
+
+	stateSealer, err := configureRequestState(&cfg, logger)
+	if err != nil {
+		return err
+	}
 
 	apiHost, err := utils.NewAPIHost(cfg.Host)
 	if err != nil {
 		return fmt.Errorf("failed to parse API host: %w", err)
+	}
+	hostType, err := utils.ParseHostType(cfg.Host)
+	if err != nil {
+		return fmt.Errorf("failed to classify API host: %w", err)
 	}
 
 	repoAccessOpts := []lockdown.RepoAccessOption{
@@ -104,7 +174,17 @@ func RunHTTPServer(cfg ServerConfig) error {
 		repoAccessOpts = append(repoAccessOpts, lockdown.WithTTL(*cfg.RepoAccessCacheTTL))
 	}
 
-	featureChecker := createHTTPFeatureChecker()
+	featureChecker := createHTTPFeatureChecker(cfg.EnabledFeatures, cfg.InsidersMode)
+	scopeFetcher := scopes.NewFetcher(apiHost, scopes.FetcherOptions{})
+	inventoryFactory, err := NewDefaultInventoryFactory(&cfg, t, featureChecker, scopeFetcher)
+	if err != nil {
+		return fmt.Errorf("failed to build inventory: %w", err)
+	}
+
+	obs, err := observability.NewExporters(logger, metrics.NewNoopMetrics())
+	if err != nil {
+		return fmt.Errorf("failed to create observability exporters: %w", err)
+	}
 
 	deps := github.NewRequestDeps(
 		apiHost,
@@ -114,49 +194,46 @@ func RunHTTPServer(cfg ServerConfig) error {
 		t,
 		cfg.ContentWindowSize,
 		featureChecker,
+		obs,
 	)
+	deps.StateSealer = stateSealer
 
 	// Initialize the global tool scope map
-	err = initGlobalToolScopeMap(t)
+	err = initGlobalToolScopeMap(t, hostType)
 	if err != nil {
 		return fmt.Errorf("failed to initialize tool scope map: %w", err)
 	}
 
 	// Register OAuth protected resource metadata endpoints
-	oauthCfg := &oauth.Config{
-		BaseURL:      cfg.BaseURL,
-		ResourcePath: cfg.ResourcePath,
+	oauthCfg := newOAuthConfig(cfg)
+
+	serverOptions := []HandlerOption{
+		WithInventoryFactory(inventoryFactory),
+		WithScopeFetcher(scopeFetcher),
 	}
 
-	serverOptions := []HandlerOption{}
-	if cfg.ScopeChallenge {
-		scopeFetcher := scopes.NewFetcher(apiHost, scopes.FetcherOptions{})
-		serverOptions = append(serverOptions, WithScopeFetcher(scopeFetcher))
-	}
-
-	r := chi.NewRouter()
 	handler := NewHTTPMcpHandler(ctx, &cfg, deps, t, logger, apiHost, append(serverOptions, WithFeatureChecker(featureChecker), WithOAuthConfig(oauthCfg))...)
 	oauthHandler, err := oauth.NewAuthHandler(oauthCfg, apiHost)
 	if err != nil {
 		return fmt.Errorf("failed to create OAuth handler: %w", err)
 	}
 
-	r.Group(func(r chi.Router) {
-		// Register Middleware First, needs to be before route registration
-		handler.RegisterMiddleware(r)
-
-		// Register MCP server routes
-		handler.RegisterRoutes(r)
-	})
+	r := newHTTPRouter(
+		func(r chi.Router) {
+			// Register Middleware First, needs to be before route registration
+			handler.RegisterMiddleware(r)
+			// Register MCP server routes
+			handler.RegisterRoutes(r)
+		},
+		func(r chi.Router) {
+			oauthHandler.RegisterRoutes(r)
+			handler.RegisterIconRoutes(r)
+		},
+	)
 	logger.Info("MCP endpoints registered", "baseURL", cfg.BaseURL)
-
-	r.Group(func(r chi.Router) {
-		// Register OAuth protected resource metadata endpoints
-		oauthHandler.RegisterRoutes(r)
-	})
 	logger.Info("OAuth protected resource endpoints registered", "baseURL", cfg.BaseURL)
 
-	addr := fmt.Sprintf(":%d", cfg.Port)
+	addr := resolveListenAddress(cfg.ListenHost, cfg.Port)
 	httpSvr := http.Server{
 		Addr:              addr,
 		Handler:           r,
@@ -187,10 +264,73 @@ func RunHTTPServer(cfg ServerConfig) error {
 	return nil
 }
 
-func initGlobalToolScopeMap(t translations.TranslationHelperFunc) error {
+func httpLogLevel(configuredLevel, logFilePath string) (slog.Level, error) {
+	if configuredLevel == "" {
+		if logFilePath != "" {
+			return slog.LevelDebug, nil
+		}
+		return slog.LevelInfo, nil
+	}
+
+	switch configuredLevel {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid log level %q: must be debug, info, warn, or error", configuredLevel)
+	}
+}
+
+func newHTTPRouter(registerMCPRoutes, registerPublicRoutes func(chi.Router)) chi.Router {
+	r := chi.NewRouter()
+	r.Use(middleware.SetCorsHeaders)
+	r.Group(registerMCPRoutes)
+	r.Group(registerPublicRoutes)
+	return r
+}
+
+func newOAuthConfig(cfg ServerConfig) *oauth.Config {
+	return &oauth.Config{
+		BaseURL:             cfg.BaseURL,
+		ResourcePath:        cfg.ResourcePath,
+		TrustProxyHeaders:   cfg.TrustProxyHeaders,
+		AuthorizationServer: cfg.AuthorizationServer,
+	}
+}
+
+// resolveListenAddress returns the address string passed to http.Server.
+// When host is empty the server binds to all interfaces on the given port;
+// otherwise host and port are joined into a single address.
+func resolveListenAddress(host string, port int) string {
+	if host == "" {
+		return fmt.Sprintf(":%d", port)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func configureRequestState(cfg *ServerConfig, logger *slog.Logger) (github.RequestStateSealer, error) {
+	if cfg.MRTRStateKey == "" {
+		cfg.disableDeleteRepository = true
+		cfg.disableDeleteAutomation = true
+		logger.Warn("multi-round-trip mutation tools disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
+		return nil, nil
+	}
+	sealer, err := requeststate.New(cfg.MRTRStateKey)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", MRTRStateKeyEnv, err)
+	}
+	return sealer, nil
+}
+
+func initGlobalToolScopeMap(t translations.TranslationHelperFunc, hostType utils.HostType) error {
 	// Build inventory with all tools to extract scope information
 	inv, err := inventory.NewBuilder().
-		SetTools(github.AllTools(t)).
+		SetTools(github.AllTools(t, github.WithHost(hostType))).
 		Build()
 
 	if err != nil {
@@ -203,19 +343,16 @@ func initGlobalToolScopeMap(t translations.TranslationHelperFunc) error {
 	return nil
 }
 
-// createHTTPFeatureChecker creates a feature checker that reads header features from context
-// and validates them against the knownFeatureFlags whitelist
-func createHTTPFeatureChecker() inventory.FeatureFlagChecker {
-	// Pre-compute whitelist as set for O(1) lookup
-	knownSet := make(map[string]bool, len(knownFeatureFlags))
-	for _, f := range knownFeatureFlags {
-		knownSet[f] = true
-	}
-
+// createHTTPFeatureChecker creates a feature checker that resolves static CLI
+// features plus per-request features and insiders mode.
+func createHTTPFeatureChecker(enabledFeatures []string, insidersMode bool) inventory.FeatureFlagChecker {
 	return func(ctx context.Context, flag string) (bool, error) {
-		if knownSet[flag] && slices.Contains(ghcontext.GetHeaderFeatures(ctx), flag) {
-			return true, nil
-		}
-		return false, nil
+		requestFeatures := ghcontext.GetHeaderFeatures(ctx)
+		features := make([]string, 0, len(enabledFeatures)+len(requestFeatures))
+		features = append(features, enabledFeatures...)
+		features = append(features, requestFeatures...)
+
+		effective := github.ResolveFeatureFlags(features, insidersMode || ghcontext.IsInsidersMode(ctx))
+		return effective[flag], nil
 	}
 }

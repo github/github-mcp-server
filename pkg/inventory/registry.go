@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/octicons"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -23,7 +25,6 @@ import (
 //   - Filtered access to tools/resources/prompts via Available* methods
 //   - Deterministic ordering for documentation generation
 //   - Lazy dependency injection during registration via RegisterAll()
-//   - Runtime toolset enabling for dynamic toolsets mode
 type Inventory struct {
 	// tools holds all tools in this group (ordered for iteration)
 	tools []ServerTool
@@ -60,6 +61,8 @@ type Inventory struct {
 	unrecognizedToolsets []string
 	// server instructions hold high-level instructions for agents to use the server effectively
 	instructions string
+	// configuration preserves tool availability before per-method registration narrowing.
+	configuration *Inventory
 }
 
 // UnrecognizedToolsets returns toolset IDs that were passed to WithToolsets but don't
@@ -71,6 +74,7 @@ func (r *Inventory) UnrecognizedToolsets() []string {
 // MCP method constants for use with ForMCPRequest.
 const (
 	MCPMethodInitialize             = "initialize"
+	MCPMethodDiscover               = "server/discover"
 	MCPMethodToolsList              = "tools/list"
 	MCPMethodToolsCall              = "tools/call"
 	MCPMethodResourcesList          = "resources/list"
@@ -89,7 +93,7 @@ const (
 //   - itemName: Name of specific item for call/get methods (tool name, resource URI, or prompt name)
 //
 // Returns a new Registry containing only the items relevant to the request:
-//   - MCPMethodInitialize: Empty (capabilities are set via ServerOptions, not registration)
+//   - MCPMethodInitialize / MCPMethodDiscover: Empty items (capabilities from ServerOptions; instructions preserved)
 //   - MCPMethodToolsList: All available tools (no resources/prompts)
 //   - MCPMethodToolsCall: Only the named tool
 //   - MCPMethodResourcesList, MCPMethodResourcesTemplatesList: All available resources (no tools/prompts)
@@ -104,6 +108,7 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 	// Note: lazy-init maps (toolsByName, etc.) are NOT copied - the new Registry
 	// will initialize its own maps on first use if needed
 	result := &Inventory{
+		configuration:        r,
 		tools:                r.tools,
 		resourceTemplates:    r.resourceTemplates,
 		prompts:              r.prompts,
@@ -114,6 +119,7 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 		featureChecker:       r.featureChecker,
 		filters:              r.filters, // shared, not modified
 		unrecognizedToolsets: r.unrecognizedToolsets,
+		instructions:         r.instructions, // server identity; preserved for all methods
 	}
 
 	// Helper to clear all item types
@@ -124,7 +130,10 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 	}
 
 	switch method {
-	case MCPMethodInitialize:
+	case MCPMethodInitialize, MCPMethodDiscover:
+		// Both handshakes register no items; capabilities come from ServerOptions
+		// and instructions are preserved via the copy above (SEP-2575 discover
+		// must surface the same server identity as initialize).
 		clearAll()
 	case MCPMethodToolsList:
 		result.resourceTemplates, result.prompts = nil, nil
@@ -168,25 +177,144 @@ func (r *Inventory) ToolsetDescriptions() map[ToolsetID]string {
 	return r.toolsetDescriptions
 }
 
-// RegisterTools registers all available tools with the server using the provided dependencies.
-// The context is used for feature flag evaluation.
-func (r *Inventory) RegisterTools(ctx context.Context, s *mcp.Server, deps any) {
-	for _, tool := range r.AvailableTools(ctx) {
-		tool.RegisterFunc(s, deps)
+// ToolsForRegistration returns AvailableTools(ctx) post-processed exactly as
+// RegisterTools would expose them: with MCP Apps UI metadata stripped when
+// the client cannot consume it. Useful for documentation generators and
+// diagnostics that need the same view of the tool surface the server would
+// register.
+//
+// MCP Apps UI metadata is stripped only when the client explicitly did not
+// advertise the io.modelcontextprotocol/ui extension capability (per the
+// 2026-01-26 MCP Apps spec, servers SHOULD check client capabilities before
+// exposing UI-enabled tools). In that case app-only tools (whose
+// _meta.ui.visibility excludes "model") are omitted entirely. When the
+// capability is unknown (e.g. stdio paths that do not populate the context
+// flag) the metadata is kept.
+func (r *Inventory) ToolsForRegistration(ctx context.Context) []ServerTool {
+	ctx = WithFeatureState(ctx, r.featureChecker)
+	tools := r.availableTools(ctx)
+	if shouldStripMCPAppsMetadata(ctx) {
+		tools = stripMCPAppsMetadata(tools)
 	}
+	return tools
+}
+
+// ConfiguredTools returns the tools available under the configured filters,
+// independently of ForMCPRequest's registration optimization. Extensions that
+// depend on tools must use this view even on resource and discovery requests.
+func (r *Inventory) ConfiguredTools(ctx context.Context) []ServerTool {
+	if r.configuration != nil {
+		return r.configuration.ConfiguredTools(ctx)
+	}
+	return r.ToolsForRegistration(ctx)
+}
+
+// RequiredFeatures returns the deduplicated feature flags used to expose the
+// inventory's current tools, resources, and prompts.
+func (r *Inventory) RequiredFeatures() []FeatureFlag {
+	var features []FeatureFlag
+	for i := range r.tools {
+		features = appendFeatureDeclaration(features, r.tools[i].FeatureRule)
+	}
+	for i := range r.resourceTemplates {
+		features = appendFeatureDeclaration(features, r.resourceTemplates[i].FeatureRule)
+	}
+	for i := range r.prompts {
+		features = appendFeatureDeclaration(features, r.prompts[i].FeatureRule)
+	}
+	slices.Sort(features)
+	return features
+}
+
+// WithFeatureState installs request-owned feature state without resolving any
+// flags up front. Handler-only checks are resolved lazily and cached.
+func (r *Inventory) WithFeatureState(ctx context.Context) context.Context {
+	return WithFeatureState(ctx, r.featureChecker)
+}
+
+func appendFeatureDeclaration(features []FeatureFlag, rule FeatureRule) []FeatureFlag {
+	for _, feature := range rule.features {
+		features = appendUniqueFeature(features, feature)
+	}
+	return features
+}
+
+// shouldStripMCPAppsMetadata centralises the strip decision so the same logic
+// is exercised by tests and by RegisterTools. Metadata is stripped only when
+// the client is known not to support MCP Apps UI.
+func shouldStripMCPAppsMetadata(ctx context.Context) bool {
+	supported, ok := ghcontext.HasUISupport(ctx)
+	return ok && !supported
+}
+
+// RegisterTools registers all available tools with the server using the provided dependencies.
+// The context is used for feature flag evaluation and client capability checks.
+//
+// MCP Apps UI metadata (`_meta.ui`) is stripped from the registered tools when
+// the client did not advertise the io.modelcontextprotocol/ui extension. The
+// strip happens here (rather than at Build() time) so the per-request
+// context, which carries the client capability, is in scope.
+//
+// Schema definitions must remain immutable and be reused across registrations.
+// Their encodings are retained process-wide, keyed by source schema identity.
+func (r *Inventory) RegisterTools(ctx context.Context, s *mcp.Server, deps any, middleware ...ToolHandlerMiddleware) {
+	r.registerTools(ctx, s, deps, ProtocolEraDynamic, middleware...)
+}
+
+// RegisterToolsForProtocolEra registers a preselected protocol-compatible
+// variant. Remote stateless servers should use this to select schemas before
+// registering their request-scoped server.
+func (r *Inventory) RegisterToolsForProtocolEra(ctx context.Context, s *mcp.Server, deps any, era ProtocolEra, middleware ...ToolHandlerMiddleware) {
+	r.registerTools(ctx, s, deps, era, middleware...)
+}
+
+func (r *Inventory) registerTools(ctx context.Context, s *mcp.Server, deps any, era ProtocolEra, middleware ...ToolHandlerMiddleware) {
+	tools := r.ToolsForRegistration(ctx)
+	addToolAvailabilityMiddleware(s, tools)
+	schemas := make(map[string]listedToolSchemas, len(tools))
+	registrations := make(map[string]*typedToolRegistration, len(tools))
+	for _, tool := range tools {
+		toolCopy := tool.Tool
+		if len(toolCopy.Icons) == 0 {
+			toolCopy.Icons = tool.Toolset.Icons()
+		}
+		toolCopy.Icons = octicons.Resolve(ctx, toolCopy.Icons)
+		AnnotateHeaderParams(&toolCopy)
+		registration := tool.typedRegistration(&toolCopy)
+		registration.fixedEra = era
+		registrations[tool.Tool.Name] = registration
+	}
+	if len(tools) > 0 {
+		s.AddReceivingMiddleware(typedOutputMiddleware(&typedToolRegistrationSet{byName: registrations}))
+	}
+	for _, tool := range tools {
+		registered := tool.register(s, deps, era, registrations[tool.Tool.Name], middleware...)
+		sourceSchema := tool.Tool.InputSchema
+		if sourceSchema == nil {
+			sourceSchema = registered.InputSchema
+		}
+		schemas[registered.Name] = listedToolSchemas{
+			source:       sourceSchema,
+			outputSource: tool.Tool.OutputSchema,
+			registered:   registered,
+		}
+	}
+	s.AddReceivingMiddleware(encodedToolSchemasMiddleware(schemas))
 }
 
 // RegisterResourceTemplates registers all available resource templates with the server.
 // The context is used for feature flag evaluation.
 // Icons are automatically applied from the toolset metadata if not already set.
 func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server, deps any) {
-	for _, res := range r.AvailableResourceTemplates(ctx) {
+	ctx = WithFeatureState(ctx, r.featureChecker)
+	for _, res := range r.availableResourceTemplates(ctx) {
 		// Make a shallow copy to avoid mutating the original
 		templateCopy := res.Template
 		// Apply icons from toolset metadata if not already set
 		if len(templateCopy.Icons) == 0 {
 			templateCopy.Icons = res.Toolset.Icons()
 		}
+		templateCopy.Icons = octicons.Resolve(ctx, templateCopy.Icons)
 		s.AddResourceTemplate(&templateCopy, res.Handler(deps))
 	}
 }
@@ -195,21 +323,24 @@ func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server
 // The context is used for feature flag evaluation.
 // Icons are automatically applied from the toolset metadata if not already set.
 func (r *Inventory) RegisterPrompts(ctx context.Context, s *mcp.Server) {
-	for _, prompt := range r.AvailablePrompts(ctx) {
+	ctx = WithFeatureState(ctx, r.featureChecker)
+	for _, prompt := range r.availablePrompts(ctx) {
 		// Make a shallow copy to avoid mutating the original
 		promptCopy := prompt.Prompt
 		// Apply icons from toolset metadata if not already set
 		if len(promptCopy.Icons) == 0 {
 			promptCopy.Icons = prompt.Toolset.Icons()
 		}
+		promptCopy.Icons = octicons.Resolve(ctx, promptCopy.Icons)
 		s.AddPrompt(&promptCopy, prompt.Handler)
 	}
 }
 
 // RegisterAll registers all available tools, resources, and prompts with the server.
 // The context is used for feature flag evaluation.
-func (r *Inventory) RegisterAll(ctx context.Context, s *mcp.Server, deps any) {
-	r.RegisterTools(ctx, s, deps)
+func (r *Inventory) RegisterAll(ctx context.Context, s *mcp.Server, deps any, middleware ...ToolHandlerMiddleware) {
+	ctx = r.WithFeatureState(ctx)
+	r.RegisterTools(ctx, s, deps, middleware...)
 	r.RegisterResourceTemplates(ctx, s, deps)
 	r.RegisterPrompts(ctx, s)
 }
