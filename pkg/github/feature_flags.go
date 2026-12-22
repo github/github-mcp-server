@@ -16,11 +16,6 @@ const FeatureFlagCSVOutput = "csv_output"
 // FeatureFlagIFCLabels is the feature flag name for IFC security labels in tool results.
 const FeatureFlagIFCLabels = "ifc_labels"
 
-// FeatureFlagFileBlame is the feature flag name for the get_file_blame tool,
-// which exposes git blame information for a file. It is gated so the extra tool
-// is not advertised by default, keeping the tool surface small unless opted in.
-const FeatureFlagFileBlame = "file_blame"
-
 // FeatureFlagIssueDependencies is the feature flag name for the issue dependency
 // tools (issue_dependency_read / issue_dependency_write), which read and edit an
 // issue's blocked-by / blocking relationships. It is gated so these tools are not
@@ -36,12 +31,23 @@ const FeatureFlagIssueArtifacts = "issue_artifacts"
 // separately enforces pull_request_artifacts_api for the target repository.
 const FeatureFlagPullRequestArtifacts = "pull_request_artifacts"
 
+// FeatureFlagGetFilesRawPatch returns pull request file patches as raw text
+// instead of embedding them in the JSON file list.
+const FeatureFlagGetFilesRawPatch = "get_files_raw_patch"
+
 // FeatureFlagAgentAutomations explicitly opts into the repository automation tools.
 const FeatureFlagAgentAutomations = "agent_automations"
+
+// FeatureFlagIssueToFixReview requires review in the issue-to-fix prompt.
+const FeatureFlagIssueToFixReview = "issue_to_fix_review"
 
 // FeatureFlagCopilotAssignmentApproval enables the approval-required
 // AssignCodingAgent prompt.
 const FeatureFlagCopilotAssignmentApproval = "copilot_assignment_approval"
+
+// FeatureFlagSearchCode408Retry enables one retry for search_code requests that
+// receive an HTTP 408 response.
+const FeatureFlagSearchCode408Retry = "search_code_retry_408"
 
 // FeatureFlagDuplicateDetection is the feature flag name for the find_duplicate
 // tool, which returns ranked duplicate candidates for an existing issue. It is
@@ -52,6 +58,9 @@ const FeatureFlagDuplicateDetection = "duplicate_detection"
 
 // FeatureFlagSkillsExtension replaces server instructions with MCP-served skills.
 const FeatureFlagSkillsExtension = "skills"
+
+// FeatureFlagFilesExtension enables experimental public file download targets.
+const FeatureFlagFilesExtension = "files_extension"
 
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
@@ -64,14 +73,17 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIFCLabels,
 	FeatureFlagIssuesGranular,
 	FeatureFlagPullRequestsGranular,
-	FeatureFlagFileBlame,
 	FeatureFlagIssueDependencies,
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
+	FeatureFlagGetFilesRawPatch,
 	FeatureFlagAgentAutomations,
+	FeatureFlagIssueToFixReview,
 	FeatureFlagCopilotAssignmentApproval,
+	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
+	FeatureFlagFilesExtension,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.
@@ -80,7 +92,6 @@ var AllowedFeatureFlags = []string{
 // feature flag expansion.
 var InsidersFeatureFlags = []string{
 	FeatureFlagCSVOutput,
-	FeatureFlagFileBlame,
 	FeatureFlagIssueDependencies,
 	FeatureFlagSkillsExtension,
 }
