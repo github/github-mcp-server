@@ -36,12 +36,23 @@ const FeatureFlagIssueArtifacts = "issue_artifacts"
 // separately enforces pull_request_artifacts_api for the target repository.
 const FeatureFlagPullRequestArtifacts = "pull_request_artifacts"
 
+// FeatureFlagGetFilesRawPatch returns pull request file patches as raw text
+// instead of embedding them in the JSON file list.
+const FeatureFlagGetFilesRawPatch = "get_files_raw_patch"
+
 // FeatureFlagAgentAutomations explicitly opts into the repository automation tools.
 const FeatureFlagAgentAutomations = "agent_automations"
+
+// FeatureFlagIssueToFixReview requires review in the issue-to-fix prompt.
+const FeatureFlagIssueToFixReview = "issue_to_fix_review"
 
 // FeatureFlagCopilotAssignmentApproval enables the approval-required
 // AssignCodingAgent prompt.
 const FeatureFlagCopilotAssignmentApproval = "copilot_assignment_approval"
+
+// FeatureFlagSearchCode408Retry enables one retry for search_code requests that
+// receive an HTTP 408 response.
+const FeatureFlagSearchCode408Retry = "search_code_retry_408"
 
 // FeatureFlagDuplicateDetection is the feature flag name for the find_duplicate
 // tool, which returns ranked duplicate candidates for an existing issue. It is
@@ -71,8 +82,11 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIssueDependencies,
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
+	FeatureFlagGetFilesRawPatch,
 	FeatureFlagAgentAutomations,
+	FeatureFlagIssueToFixReview,
 	FeatureFlagCopilotAssignmentApproval,
+	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 	FeatureFlagFilesExtension,

@@ -98,7 +98,9 @@ type ToolDependencies interface {
 
 	// Logger returns the structured logger, optionally enriched with
 	// request-scoped data from ctx. Integrators provide their own slog.Handler
-	// to control where logs are sent.
+	// to control where logs are sent. Implementations can use
+	// observability.LoggerFromContext(ctx) to retrieve the request-scoped
+	// logger when present, falling back to their configured logger otherwise.
 	Logger(ctx context.Context) *slog.Logger
 
 	// Metrics returns the metrics client
@@ -188,7 +190,10 @@ func (d BaseDeps) GetFlags(_ context.Context) FeatureFlags { return d.Flags }
 func (d BaseDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d BaseDeps) Logger(_ context.Context) *slog.Logger {
+func (d BaseDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.Obsv.Logger()
 }
 
@@ -506,7 +511,10 @@ func (d *RequestDeps) GetFlags(ctx context.Context) FeatureFlags {
 func (d *RequestDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d *RequestDeps) Logger(_ context.Context) *slog.Logger {
+func (d *RequestDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.obsv.Logger()
 }
 
