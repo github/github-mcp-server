@@ -72,6 +72,15 @@ jobs:
             GITHUB_PERSONAL_ACCESS_TOKEN=test-token
           configurations: ${{ steps.configs.outputs.configurations }}
 
+      - name: Upload MCP Diff JSON report (stdio)
+        if: always() && github.event_name == 'pull_request' && steps.diff.outputs.json_report_path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-diff-pr-${{ github.event.pull_request.number }}-head-${{ github.event.pull_request.head.sha }}-base-${{ github.event.pull_request.base.sha }}-stdio
+          path: ${{ steps.diff.outputs.json_report_path }}
+          if-no-files-found: warn
+
       - name: Add interpretation note
         if: always()
         run: |
@@ -161,6 +170,15 @@ jobs:
             exit 1
           }
           jq -r '.results[] | "\(.configName): base=\(.baseProtocolVersion) head=\(.branchProtocolVersion) tools base=\(.baseCounts.tools) head=\(.branchCounts.tools)"' "$REPORT"
+
+      - name: Upload MCP Diff JSON report (streamable-http)
+        if: always() && github.event_name == 'pull_request' && steps.diff.outputs.json_report_path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-diff-pr-${{ github.event.pull_request.number }}-head-${{ github.event.pull_request.head.sha }}-base-${{ github.event.pull_request.base.sha }}-http
+          path: ${{ steps.diff.outputs.json_report_path }}
+          if-no-files-found: warn
 
       - name: Add interpretation note
         if: always()
