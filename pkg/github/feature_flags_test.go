@@ -149,7 +149,7 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "no features, no insiders",
 			enabledFeatures: nil,
 			expectedFlags:   nil,
-			unexpectedFlags: []string{FeatureFlagCSVOutput, FeatureFlagGetFilesRawPatch},
+			unexpectedFlags: []string{FeatureFlagCSVOutput, FeatureFlagGetFilesRawPatch, FeatureFlagSearchCode408Retry},
 		},
 		{
 			name:            "explicit feature enabled",
@@ -230,6 +230,20 @@ func TestResolveFeatureFlags(t *testing.T) {
 			unexpectedFlags: []string{FeatureFlagGetFilesRawPatch},
 		},
 		{
+			name:            "issue-to-fix review is not enabled by default",
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "insiders does not enable issue-to-fix review",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "issue-to-fix review can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagIssueToFixReview},
+			expectedFlags:   []string{FeatureFlagIssueToFixReview},
+		},
+		{
 			name:            "insiders mode does not enable copilot assignment approval",
 			enabledFeatures: nil,
 			insidersMode:    true,
@@ -239,6 +253,16 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "copilot assignment approval can be explicitly enabled",
 			enabledFeatures: []string{FeatureFlagCopilotAssignmentApproval},
 			expectedFlags:   []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "search code retry can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagSearchCode408Retry},
+			expectedFlags:   []string{FeatureFlagSearchCode408Retry},
+		},
+		{
+			name:            "insiders does not enable search code retry",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagSearchCode408Retry},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",

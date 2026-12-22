@@ -35,6 +35,14 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Issue-to-fix review
+
+The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
+request agreement on the final issue and Copilot launch details before creation
+and assignment. It is off by default, including in Insiders Mode. Opt in with
+`--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
+the remote header or URL query parameter described above.
+
 ## Copilot assignment approval
 
 The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
@@ -60,6 +68,15 @@ for a file with a patch. Filenames are quoted and escaped so control characters
 cannot add lines to the header. In modern protocol responses,
 `structuredContent` remains a JSON array of the complete file objects, including
 their patches. With the flag disabled, the existing response is unchanged.
+
+## `search_code` timeout retry
+
+The `search_code_retry_408` flag enables one retry of a code search after an
+HTTP 408 response, with a 100 ms delay. It is off by default and is not enabled
+automatically in Insiders Mode. Opt in explicitly with
+`--features=search_code_retry_408` or `GITHUB_FEATURES=search_code_retry_408`
+locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
+query parameter) on remote servers. Other status codes are not retried.
 
 ## MCP skills
 
