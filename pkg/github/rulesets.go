@@ -601,23 +601,17 @@ func GetEnterpriseRepositoryRuleset(ctx context.Context, client *github.Client, 
 }
 
 type enterpriseRepositoryRulesetsResponse struct {
-	TotalCount int                         `json:"total_count"`
+	TotalCount *int                        `json:"total_count,omitempty"`
 	Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
 }
 
-// UnmarshalJSON accepts both response shapes used to list enterprise
-// repository rulesets: GitHub.com returns a paginated object, while GHES
-// returns a top-level array. The array form has no total count, so report the
-// number of rulesets in the returned page.
+// UnmarshalJSON accepts both a top-level array of repository rulesets and an
+// object containing rulesets and a total count. The array form does not
+// provide a total count, so leave it unset.
 func (r *enterpriseRepositoryRulesetsResponse) UnmarshalJSON(data []byte) error {
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
-		var rulesets []*github.RepositoryRuleset
-		if err := json.Unmarshal(trimmed, &rulesets); err != nil {
-			return err
-		}
-		r.TotalCount = len(rulesets)
-		r.Rulesets = rulesets
-		return nil
+		r.TotalCount = nil
+		return json.Unmarshal(trimmed, &r.Rulesets)
 	}
 
 	type enterpriseRepositoryRulesetsResponseObject enterpriseRepositoryRulesetsResponse

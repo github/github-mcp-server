@@ -415,7 +415,7 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			assert.Equal(t, "enterprise rs", returned.Rulesets[0].Name)
 		})
 
-		t.Run("accepts GHES array response with pagination", func(t *testing.T) {
+		t.Run("accepts array response with pagination", func(t *testing.T) {
 			var capturedQuery url.Values
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				"GET /enterprises/{enterprise}/rulesets": func(w http.ResponseWriter, r *http.Request) {
@@ -440,11 +440,11 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			assert.Equal(t, "2", capturedQuery.Get("per_page"))
 
 			var returned struct {
-				TotalCount int                         `json:"total_count"`
+				TotalCount json.RawMessage             `json:"total_count"`
 				Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &returned))
-			assert.Equal(t, 2, returned.TotalCount)
+			assert.Nil(t, returned.TotalCount)
 			require.Len(t, returned.Rulesets, 2)
 			assert.Equal(t, int64(1), returned.Rulesets[0].GetID())
 			assert.Equal(t, "first", returned.Rulesets[0].GetName())
@@ -452,7 +452,7 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			assert.Equal(t, "second", returned.Rulesets[1].GetName())
 		})
 
-		t.Run("empty GHES array response preserves object shape", func(t *testing.T) {
+		t.Run("empty array response preserves object shape", func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				"GET /enterprises/{enterprise}/rulesets": mockResponse(t, http.StatusOK, "[]"),
 			}))
@@ -463,7 +463,7 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
 			require.NoError(t, err)
 			require.False(t, result.IsError, getTextResult(t, result).Text)
-			assert.JSONEq(t, `{"total_count":0,"rulesets":[]}`, getTextResult(t, result).Text)
+			assert.JSONEq(t, `{"rulesets":[]}`, getTextResult(t, result).Text)
 		})
 
 		t.Run("empty response preserves object shape", func(t *testing.T) {
@@ -482,11 +482,12 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			require.False(t, result.IsError)
 
 			var returned struct {
-				TotalCount int                         `json:"total_count"`
+				TotalCount *int                        `json:"total_count"`
 				Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &returned))
-			assert.Zero(t, returned.TotalCount)
+			require.NotNil(t, returned.TotalCount)
+			assert.Zero(t, *returned.TotalCount)
 			assert.Empty(t, returned.Rulesets)
 		})
 
@@ -504,7 +505,7 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			assert.Contains(t, getErrorResult(t, result).Text, "failed to list enterprise repository rulesets")
 		})
 
-		t.Run("malformed GHES array response returns wrapped error", func(t *testing.T) {
+		t.Run("malformed array response returns wrapped error", func(t *testing.T) {
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				"GET /enterprises/{enterprise}/rulesets": mockResponse(t, http.StatusOK, `[{"id":1`),
 			}))
