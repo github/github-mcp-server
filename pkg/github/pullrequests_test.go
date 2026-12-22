@@ -5032,3 +5032,247 @@ func TestResolveReviewThread(t *testing.T) {
 		})
 	}
 }
+
+func Test_GetPullRequestReviewThreadComments(t *testing.T) {
+	tests := []struct {
+		name             string
+		repository       string
+		pullNumber       int
+		missingThread    bool
+		lockdown         bool
+		hasNextPage      bool
+		after            string
+		expectedComments int
+		expectError      bool
+	}{
+		{
+			name:             "first comment page",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			hasNextPage:      true,
+			expectedComments: 2,
+		},
+		{
+			name:             "subsequent comment page",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			after:            "cursor1",
+			expectedComments: 2,
+		},
+		{
+			name:        "repository mismatch",
+			repository:  "other/repo",
+			pullNumber:  42,
+			expectError: true,
+		},
+		{
+			name:        "pull request mismatch",
+			repository:  "owner/repo",
+			pullNumber:  99,
+			expectError: true,
+		},
+		{
+			name:          "missing review thread",
+			missingThread: true,
+			expectError:   true,
+		},
+		{
+			name:             "lockdown filters external comments",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			lockdown:         true,
+			hasNextPage:      true,
+			expectedComments: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vars := map[string]any{
+				"threadID": githubv4.ID("T_1"),
+				"first":    githubv4.Int(2),
+				"after":    (*githubv4.String)(nil),
+			}
+
+			if tc.after != "" {
+				vars["after"] = githubv4.String(tc.after)
+			}
+
+			var node any
+
+			if !tc.missingThread {
+				node = map[string]any{
+					"id":          "T_1",
+					"isResolved":  false,
+					"isOutdated":  false,
+					"isCollapsed": false,
+					"pullRequest": map[string]any{
+						"number": tc.pullNumber,
+						"repository": map[string]any{
+							"nameWithOwner": tc.repository,
+						},
+					},
+					"comments": map[string]any{
+						"totalCount": 4,
+						"pageInfo": map[string]any{
+							"hasNextPage":     tc.hasNextPage,
+							"hasPreviousPage": tc.after != "",
+							"startCursor":     "start",
+							"endCursor":       "cursor2",
+						},
+						"nodes": []map[string]any{
+							{
+								"id":   "C_1",
+								"body": "Maintainer comment",
+								"path": "file.go",
+								"author": map[string]any{
+									"login": "maintainer",
+								},
+								"createdAt": "2026-01-01T00:00:00Z",
+								"updatedAt": "2026-01-01T00:00:00Z",
+								"url":       "https://github.com/owner/repo/pull/42#discussion_r1",
+							},
+							{
+								"id":   "C_2",
+								"body": "External comment",
+								"path": "file.go",
+								"author": map[string]any{
+									"login": "external-user",
+								},
+								"createdAt": "2026-01-01T00:00:00Z",
+								"updatedAt": "2026-01-01T00:00:00Z",
+								"url":       "https://github.com/owner/repo/pull/42#discussion_r2",
+							},
+						},
+					},
+				}
+			}
+
+			gqlHTTPClient := githubv4mock.NewMockedHTTPClient(
+				githubv4mock.NewQueryMatcher(
+					reviewThreadCommentsQuery{},
+					vars,
+					githubv4mock.DataResponse(map[string]any{
+						"node": node,
+					}),
+				),
+			)
+
+			var restClient *github.Client
+
+			if tc.lockdown {
+				restClient = mockRESTPermissionServer(t, "read", map[string]string{
+					"maintainer":    "write",
+					"external-user": "read",
+				})
+			}
+
+			deps := BaseDeps{
+				Client:          mustNewGHClient(t, nil),
+				GQLClient:       githubv4.NewClient(gqlHTTPClient),
+				RepoAccessCache: stubRepoAccessCache(restClient, 5*time.Minute),
+				Flags: stubFeatureFlags(map[string]bool{
+					"lockdown-mode": tc.lockdown,
+				}),
+			}
+
+			args := map[string]any{
+				"method":     "get_review_thread_comments",
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"threadId":   "T_1",
+				"perPage":    float64(2),
+			}
+
+			if tc.after != "" {
+				args["after"] = tc.after
+			}
+
+			tool := PullRequestRead(translations.NullTranslationHelper)
+			handler := tool.Handler(deps)
+			request := createMCPRequest(args)
+
+			result, err := handler(
+				ContextWithDeps(context.Background(), deps),
+				&request,
+			)
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+
+			if tc.expectError {
+				require.True(t, result.IsError)
+				assert.Contains(t, getErrorResult(t, result).Text,
+					"review thread does not belong")
+				return
+			}
+
+			require.False(t, result.IsError)
+
+			var thread MinimalReviewThread
+			require.NoError(t, json.Unmarshal(
+				[]byte(getTextResult(t, result).Text),
+				&thread,
+			))
+
+			assert.Equal(t, "T_1", thread.ID)
+			assert.Len(t, thread.Comments, tc.expectedComments)
+			assert.Equal(t, tc.hasNextPage, thread.PageInfo.HasNextPage)
+			assert.Equal(t, tc.after != "", thread.PageInfo.HasPreviousPage)
+			assert.Equal(t, "cursor2", thread.PageInfo.EndCursor)
+
+			if tc.lockdown {
+				assert.Equal(t, 1, thread.TotalCount)
+				assert.Equal(t, "maintainer", thread.Comments[0].Author)
+			} else {
+				assert.Equal(t, 4, thread.TotalCount)
+			}
+		})
+	}
+}
+
+func Test_ReviewThreadCommentsInvalidPagination(t *testing.T) {
+	tests := []struct {
+		name          string
+		perPage       int
+		threadID      string
+		expectedError string
+	}{
+		{"zero page size", 0, "T_1", "greater than 0"},
+		{"negative page size", -1, "T_1", "cannot be negative"},
+		{"excessive page size", 101, "T_1", "exceeds maximum"},
+		{"empty thread ID", 30, "", "threadId must not be empty"},
+		{"whitespace thread ID", 30, "   ", "threadId must not be empty"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := BaseDeps{
+				Client:          mustNewGHClient(t, nil),
+				RepoAccessCache: stubRepoAccessCache(nil, 5*time.Minute),
+				Flags:           stubFeatureFlags(map[string]bool{}),
+			}
+
+			result, output, err := getPullRequestReviewThreadComments(
+				ContextWithDeps(context.Background(), deps),
+				nil,
+				deps,
+				"owner",
+				"repo",
+				42,
+				tc.threadID,
+				CursorPaginationParams{
+					PerPage: tc.perPage,
+				},
+			)
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.True(t, result.IsError)
+			require.Nil(t, output)
+			assert.Contains(t, getErrorResult(t, result).Text,
+				tc.expectedError)
+		})
+	}
+}

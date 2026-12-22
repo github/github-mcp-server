@@ -21,6 +21,7 @@ type PullRequestReadInput struct {
 	Page       *int    `json:"page,omitempty"`
 	PerPage    *int    `json:"perPage,omitempty"`
 	After      *string `json:"after,omitempty"`
+	ThreadID   string  `json:"threadId,omitempty"`
 }
 
 type CreatePullRequestInput struct {
@@ -115,6 +116,7 @@ type PullRequestReadOutput struct {
 	Files         *[]MinimalPRFile
 	Commits       *[]MinimalPullRequestCommit
 	ReviewThreads *MinimalReviewThreadsResponse
+	ReviewThread  *MinimalReviewThread
 	Reviews       *[]MinimalPullRequestReview
 	Comments      *[]IssueReadCommentOutput
 	CheckRuns     *MinimalCheckRunsResult
@@ -151,6 +153,8 @@ func (out PullRequestReadOutput) MarshalJSON() ([]byte, error) {
 		return json.Marshal(out.Commits)
 	case out.ReviewThreads != nil:
 		return json.Marshal(out.ReviewThreads)
+	case out.ReviewThread != nil:
+		return json.Marshal(out.ReviewThread)
 	case out.Reviews != nil:
 		return json.Marshal(out.Reviews)
 	case out.Comments != nil:
@@ -197,6 +201,7 @@ func pullRequestReadOutputSchema() *jsonschema.Schema {
 		pullRequestOutputSchema[PullRequestDiffOutput](),
 		pullRequestOutputSchema[MinimalCombinedStatus](),
 		pullRequestOutputSchema[MinimalReviewThreadsResponse](),
+		pullRequestOutputSchema[MinimalReviewThread](),
 		pullRequestOutputSchema[MinimalCheckRunsResult](),
 		&jsonschema.Schema{Type: "array", AnyOf: arrays},
 	)
@@ -436,7 +441,7 @@ var pullRequestArgumentSpecs = map[string]pullRequestArgumentSpec{
 	"read": {
 		required: []string{"method", "owner", "repo"}, requiredInts: []string{"pullNumber"},
 		ints:    []string{"page", "perPage"},
-		methods: []string{"get", "get_diff", "get_status", "get_files", "get_commits", "get_review_comments", "get_reviews", "get_comments", "get_check_runs"},
+		methods: []string{"get", "get_diff", "get_status", "get_files", "get_commits", "get_review_comments", "get_review_thread_comments", "get_reviews", "get_comments", "get_check_runs"},
 	},
 	"create": {
 		required: []string{"owner", "repo"}, deferred: []string{"title", "head", "base"},
@@ -564,7 +569,7 @@ func normalizePullRequestArguments(kind string) func(json.RawMessage) (json.RawM
 			return nil, fmt.Errorf("unknown method: %s", args["method"])
 		}
 		if kind == "read" {
-			if args["method"] != "get_review_comments" {
+			if args["method"] != "get_review_comments" && args["method"] != "get_review_thread_comments" {
 				delete(args, "after")
 			} else if _, err := OptionalParam[string](args, "after"); err != nil {
 				return nil, err

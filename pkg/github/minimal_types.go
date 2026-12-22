@@ -2046,6 +2046,7 @@ type MinimalReviewThread struct {
 	IsCollapsed bool                   `json:"is_collapsed"`
 	Comments    []MinimalReviewComment `json:"comments"`
 	TotalCount  int                    `json:"total_count"`
+	PageInfo    MinimalPageInfo        `json:"pageInfo"`
 }
 
 // MinimalReviewThreadsResponse is the trimmed output for a paginated list of PR review threads.
@@ -2359,6 +2360,12 @@ func convertToMinimalReviewThread(thread reviewThreadNode) MinimalReviewThread {
 		IsCollapsed: bool(thread.IsCollapsed),
 		Comments:    comments,
 		TotalCount:  int(thread.Comments.TotalCount),
+		PageInfo: MinimalPageInfo{
+			HasNextPage:     bool(thread.Comments.PageInfo.HasNextPage),
+			HasPreviousPage: bool(thread.Comments.PageInfo.HasPreviousPage),
+			StartCursor:     string(thread.Comments.PageInfo.StartCursor),
+			EndCursor:       string(thread.Comments.PageInfo.EndCursor),
+		},
 	}
 }
 
