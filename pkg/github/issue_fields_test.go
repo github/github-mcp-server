@@ -307,3 +307,42 @@ func Test_ListIssueFields(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchOrganizationIssueFieldsWithoutDatabaseIDs(t *testing.T) {
+	vars := map[string]any{"login": githubv4.String("octo-org")}
+	// GHES 3.21 exposes the field node IDs but not fullDatabaseId.
+	const compatibleQuery = "query($login:String!){organization(login: $login){issueFields(first: 100){nodes{" +
+		"... on Node{id},... on IssueFieldCommon{name,description,dataType,visibility}," +
+		"... on IssueFieldSingleSelect{options{id,name,description,color,priority}}}}}}"
+	compat := githubv4mock.NewQueryMatcher(compatibleQuery, vars, githubv4mock.DataResponse(map[string]any{
+		"organization": map[string]any{"issueFields": map[string]any{"nodes": []any{
+			map[string]any{"id": "IFT_1", "name": "DRI", "dataType": "TEXT", "visibility": "ORG_ONLY"},
+			map[string]any{
+				"id": "IFS_2", "name": "Status", "dataType": "SINGLE_SELECT", "visibility": "ALL",
+				"options": []any{map[string]any{"id": "O_1", "name": "Done", "color": "GREEN", "priority": 1}},
+			},
+		}}},
+	}))
+	for _, typ := range []string{"IssueFieldText", "IssueFieldDate", "IssueFieldNumber", "IssueFieldSingleSelect"} {
+		t.Run(typ, func(t *testing.T) {
+			unsupported := githubv4mock.ErrorResponse("Field 'fullDatabaseId' doesn't exist on type '" + typ + "'")
+			client := githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
+				githubv4mock.NewQueryMatcher(issueFieldsOrgQuery{}, vars, unsupported), compat,
+			))
+			fields, err := fetchIssueFields(t.Context(), client, "octo-org", "")
+			require.NoError(t, err)
+			require.Equal(t, []IssueField{
+				{ID: "IFT_1", Name: "DRI", DataType: "TEXT", Visibility: "ORG_ONLY"},
+				{ID: "IFS_2", Name: "Status", DataType: "SINGLE_SELECT", Visibility: "ALL",
+					Options: []IssueSingleSelectFieldOption{{ID: "O_1", Name: "Done", Color: "GREEN", Priority: githubv4mock.Ptr(1)}}},
+			}, fields)
+		})
+	}
+	t.Run("permission error", func(t *testing.T) {
+		client := githubv4.NewClient(githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(issueFieldsOrgQuery{}, vars, githubv4mock.ErrorResponse("Forbidden")), compat,
+		))
+		_, err := fetchIssueFields(t.Context(), client, "octo-org", "")
+		require.EqualError(t, err, "Forbidden")
+	})
+}
