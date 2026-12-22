@@ -39,6 +39,9 @@ const FeatureFlagPullRequestArtifacts = "pull_request_artifacts"
 // FeatureFlagAgentAutomations explicitly opts into the repository automation tools.
 const FeatureFlagAgentAutomations = "agent_automations"
 
+// FeatureFlagIssueToFixReview requires review in the issue-to-fix prompt.
+const FeatureFlagIssueToFixReview = "issue_to_fix_review"
+
 // FeatureFlagCopilotAssignmentApproval enables the approval-required
 // AssignCodingAgent prompt.
 const FeatureFlagCopilotAssignmentApproval = "copilot_assignment_approval"
@@ -73,6 +76,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
 	FeatureFlagAgentAutomations,
+	FeatureFlagIssueToFixReview,
 	FeatureFlagCopilotAssignmentApproval,
 	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,

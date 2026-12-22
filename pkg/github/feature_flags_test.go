@@ -219,6 +219,20 @@ func TestResolveFeatureFlags(t *testing.T) {
 			unexpectedFlags: []string{FeatureFlagAgentAutomations},
 		},
 		{
+			name:            "issue-to-fix review is not enabled by default",
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "insiders does not enable issue-to-fix review",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "issue-to-fix review can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagIssueToFixReview},
+			expectedFlags:   []string{FeatureFlagIssueToFixReview},
+		},
+		{
 			name:            "insiders mode does not enable copilot assignment approval",
 			enabledFeatures: nil,
 			insidersMode:    true,
