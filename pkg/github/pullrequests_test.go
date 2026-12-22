@@ -5040,6 +5040,7 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 		pullNumber       int
 		missingThread    bool
 		lockdown         bool
+		allFiltered      bool
 		hasNextPage      bool
 		after            string
 		expectedComments int
@@ -5084,6 +5085,29 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 			hasNextPage:      true,
 			expectedComments: 1,
 		},
+		{
+			name:             "lockdown final page",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			lockdown:         true,
+			after:            "cursor1",
+			expectedComments: 1,
+		},
+		{
+			name:             "lockdown complete thread",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			lockdown:         true,
+			expectedComments: 1,
+		},
+		{
+			name:             "lockdown complete thread with no visible comments",
+			repository:       "owner/repo",
+			pullNumber:       42,
+			lockdown:         true,
+			allFiltered:      true,
+			expectedComments: 0,
+		},
 	}
 
 	for _, tc := range tests {
@@ -5096,6 +5120,11 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 
 			if tc.after != "" {
 				vars["after"] = githubv4.String(tc.after)
+			}
+
+			totalCount := 4
+			if tc.after == "" && !tc.hasNextPage {
+				totalCount = 2
 			}
 
 			var node any
@@ -5113,7 +5142,7 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 						},
 					},
 					"comments": map[string]any{
-						"totalCount": 4,
+						"totalCount": totalCount,
 						"pageInfo": map[string]any{
 							"hasNextPage":     tc.hasNextPage,
 							"hasPreviousPage": tc.after != "",
@@ -5161,8 +5190,13 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 			var restClient *github.Client
 
 			if tc.lockdown {
+				maintainerPermission := "write"
+				if tc.allFiltered {
+					maintainerPermission = "read"
+				}
+
 				restClient = mockRESTPermissionServer(t, "read", map[string]string{
-					"maintainer":    "write",
+					"maintainer":    maintainerPermission,
 					"external-user": "read",
 				})
 			}
@@ -5210,7 +5244,7 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 
 			require.False(t, result.IsError)
 
-			var thread MinimalReviewThread
+			var thread MinimalReviewThreadCommentsResponse
 			require.NoError(t, json.Unmarshal(
 				[]byte(getTextResult(t, result).Text),
 				&thread,
@@ -5222,11 +5256,29 @@ func Test_GetPullRequestReviewThreadComments(t *testing.T) {
 			assert.Equal(t, tc.after != "", thread.PageInfo.HasPreviousPage)
 			assert.Equal(t, "cursor2", thread.PageInfo.EndCursor)
 
+			var payload map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(
+				[]byte(getTextResult(t, result).Text),
+				&payload,
+			))
+
 			if tc.lockdown {
-				assert.Equal(t, 1, thread.TotalCount)
-				assert.Equal(t, "maintainer", thread.Comments[0].Author)
+				if tc.hasNextPage || tc.after != "" {
+					assert.Nil(t, thread.TotalCount)
+					assert.NotContains(t, payload, "total_count")
+				} else {
+					require.NotNil(t, thread.TotalCount)
+					assert.Equal(t, tc.expectedComments, *thread.TotalCount)
+					assert.Contains(t, payload, "total_count")
+				}
+
+				if tc.expectedComments > 0 {
+					assert.Equal(t, "maintainer", thread.Comments[0].Author)
+				}
 			} else {
-				assert.Equal(t, 4, thread.TotalCount)
+				require.NotNil(t, thread.TotalCount)
+				assert.Equal(t, totalCount, *thread.TotalCount)
+				assert.Contains(t, payload, "total_count")
 			}
 		})
 	}

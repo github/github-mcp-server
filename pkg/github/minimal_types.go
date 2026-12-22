@@ -2049,6 +2049,19 @@ type MinimalReviewThread struct {
 	PageInfo    MinimalPageInfo        `json:"pageInfo"`
 }
 
+// MinimalReviewThreadCommentsResponse represents a page of comments
+// within a review thread. TotalCount is omitted when the total number
+// of visible comments cannot be determined under lockdown mode.
+type MinimalReviewThreadCommentsResponse struct {
+	ID          string                 `json:"id"`
+	IsResolved  bool                   `json:"is_resolved"`
+	IsOutdated  bool                   `json:"is_outdated"`
+	IsCollapsed bool                   `json:"is_collapsed"`
+	Comments    []MinimalReviewComment `json:"comments"`
+	TotalCount  *int                   `json:"total_count,omitempty"`
+	PageInfo    MinimalPageInfo        `json:"pageInfo"`
+}
+
 // MinimalReviewThreadsResponse is the trimmed output for a paginated list of PR review threads.
 type MinimalReviewThreadsResponse struct {
 	ReviewThreads []MinimalReviewThread `json:"review_threads"`

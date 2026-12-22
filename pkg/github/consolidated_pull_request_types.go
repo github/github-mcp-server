@@ -116,7 +116,7 @@ type PullRequestReadOutput struct {
 	Files         *[]MinimalPRFile
 	Commits       *[]MinimalPullRequestCommit
 	ReviewThreads *MinimalReviewThreadsResponse
-	ReviewThread  *MinimalReviewThread
+	ReviewThread  *MinimalReviewThreadCommentsResponse
 	Reviews       *[]MinimalPullRequestReview
 	Comments      *[]IssueReadCommentOutput
 	CheckRuns     *MinimalCheckRunsResult
@@ -201,7 +201,7 @@ func pullRequestReadOutputSchema() *jsonschema.Schema {
 		pullRequestOutputSchema[PullRequestDiffOutput](),
 		pullRequestOutputSchema[MinimalCombinedStatus](),
 		pullRequestOutputSchema[MinimalReviewThreadsResponse](),
-		pullRequestOutputSchema[MinimalReviewThread](),
+		pullRequestOutputSchema[MinimalReviewThreadCommentsResponse](),
 		pullRequestOutputSchema[MinimalCheckRunsResult](),
 		&jsonschema.Schema{Type: "array", AnyOf: arrays},
 	)

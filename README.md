@@ -1404,7 +1404,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
      7. get_reviews - Get the reviews on a pull request. When asked for review comments, use get_review_comments method. Use with pagination parameters to control the number of results returned.
      8. get_comments - Get comments on a pull request. Use this if user doesn't specifically want review comments. Use with pagination parameters to control the number of results returned.
      9. get_check_runs - Get check runs for the head commit of a pull request. Check runs are the individual CI/CD jobs and checks that run on the PR.
-     10. get_review_thread_comments - Get a page of comments within an individual pull request review thread. Requires threadId. Use perPage and after for cursor-based pagination.
+     10. get_review_thread_comments - Get a page of comments within an individual pull request review thread. Requires threadId. Use perPage and after for cursor-based pagination. Under lockdown mode, total_count is omitted when the full visible comment count is unknown.
      (string, required)
   - `owner`: Repository owner (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
