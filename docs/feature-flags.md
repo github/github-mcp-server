@@ -45,6 +45,12 @@ a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
 repositories, GitHub Enterprise, and clients without the capability retain the
 existing behavior. Uploads and authenticated private downloads are not supported.
 
+A separate `private_files_extension` feature name is reserved for future
+server-controlled pilots. It is not accepted from client, CLI, query, or
+Insiders configuration and must remain off until a deployment supplies an
+authorized issuer contract. No private target is available merely because this
+name is known.
+
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
 

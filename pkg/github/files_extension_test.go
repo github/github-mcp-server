@@ -3,9 +3,9 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -31,6 +31,16 @@ type fileDownloadTestTransport func(*http.Request) (*http.Response, error)
 
 func (f fileDownloadTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+type trackedDownloadBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackedDownloadBody) Close() error {
+	b.closed = true
+	return nil
 }
 
 func TestFilesExtensionDownloads(t *testing.T) {
@@ -308,6 +318,7 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 			require.NoError(t, err)
 
 			rawCalls := 0
+			var responseBody *trackedDownloadBody
 			rawTransport := fileDownloadTestTransport(func(req *http.Request) (*http.Response, error) {
 				rawCalls++
 				assert.Equal(t, "raw.githubusercontent.com", req.URL.Host)
@@ -317,19 +328,29 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 				req.Header.Set("X-Download-Trace", "instrumented")
 				assert.Equal(t, "instrumented", req.Header.Get("X-Download-Trace"))
 
-				recorder := httptest.NewRecorder()
 				if tc.redirect {
-					http.Redirect(recorder, req, "https://example.com/redirect", http.StatusFound)
-				} else {
-					_, _ = recorder.Write(content)
+					responseBody = &trackedDownloadBody{Reader: strings.NewReader("")}
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": []string{"https://example.com/redirect"}},
+						Body:       responseBody,
+						Request:    req,
+					}, nil
 				}
-				return recorder.Result(), nil
+				responseBody = &trackedDownloadBody{Reader: strings.NewReader(string(content))}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       responseBody,
+					Request:    req,
+				}, nil
 			})
 			tc.options.Transport = rawTransport
 			flags := featureCheckerFor(FeatureFlagFilesExtension)
 			deps := fileDownloadTestDeps{
-				BaseDeps: BaseDeps{Client: client, featureChecker: flags},
-				options:  tc.options,
+				Client:         client,
+				featureChecker: flags,
+				options:        tc.options,
 			}
 			request := createMCPRequest(map[string]any{
 				"owner": "owner", "repo": "repo", "path": path, "sha": commit,
@@ -350,6 +371,9 @@ func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
 			assert.Equal(t, tc.wantLookup, lookups)
 			assert.Equal(t, tc.wantRawCall, rawCalls)
 			assert.Equal(t, tc.wantError, result.IsError)
+			if responseBody != nil {
+				assert.True(t, responseBody.closed)
+			}
 			if tc.wantTarget {
 				assert.Contains(t, result.Meta, filesExtensionID)
 			} else {
@@ -407,6 +431,9 @@ func TestFilesExtensionServerCapability(t *testing.T) {
 	}
 	assert.NotContains(t, InsidersFeatureFlags, FeatureFlagFilesExtension)
 	assert.Contains(t, AllowedFeatureFlags, FeatureFlagFilesExtension)
+	assert.NotContains(t, AllowedFeatureFlags, FeatureFlagPrivateFilesExtension)
+	assert.NotContains(t, InsidersFeatureFlags, FeatureFlagPrivateFilesExtension)
+	assert.False(t, ResolveFeatureFlags([]string{FeatureFlagPrivateFilesExtension}, true)[FeatureFlagPrivateFilesExtension])
 }
 
 func TestFilesExtensionOverMCP(t *testing.T) {
