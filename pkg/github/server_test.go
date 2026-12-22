@@ -300,6 +300,50 @@ func advertisedServerCapabilities(t *testing.T, server *mcp.Server) *mcp.ServerC
 	return result.Capabilities
 }
 
+func TestNewMCPServerExcludesDeprecatedAliasFromToolsList(t *testing.T) {
+	listToolNames := func(t *testing.T, excluded []string) []string {
+		t.Helper()
+		translator := translations.NullTranslationHelper
+		inv, err := NewInventory(translator).
+			WithDeprecatedAliases(DeprecatedToolAliases).
+			WithToolsets([]string{"actions"}).
+			WithExcludeTools(excluded).
+			Build()
+		require.NoError(t, err)
+
+		deps := stubDeps{t: translator, obsv: stubExporters()}
+		cfg := MCPServerConfig{
+			Version:           "test",
+			Translator:        translator,
+			Logger:            slog.New(slog.DiscardHandler),
+			ContentWindowSize: 5000,
+		}
+		server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+		require.NoError(t, err)
+
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = serverSession.Close() })
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.1"}, nil)
+		clientSession, err := client.Connect(context.Background(), clientTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = clientSession.Close() })
+
+		list, err := clientSession.ListTools(context.Background(), nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(list.Tools))
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	require.Contains(t, listToolNames(t, nil), "actions_run_trigger")
+	require.NotContains(t, listToolNames(t, []string{"run_workflow"}), "actions_run_trigger")
+}
+
 // TestNewMCPServer_AdvertisedCapabilities locks in the capability contract set by
 // NewMCPServer: tools, prompts, and resources are advertised without list-changed
 // notifications (the server has a static item set and never emits list_changed),
