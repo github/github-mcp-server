@@ -24,6 +24,21 @@ import (
 
 const filesExtensionID = "io.modelcontextprotocol/files"
 
+// FileDownloadTransportProvider is an optional dependency extension for
+// deployments that need to instrument anonymous public download requests.
+// The transport must be credential-free and must not reuse the authenticated
+// GitHub transport.
+type FileDownloadTransportProvider interface {
+	GetFileDownloadTransport(context.Context) http.RoundTripper
+}
+
+func fileDownloadTransport(ctx context.Context, deps ToolDependencies) http.RoundTripper {
+	if provider, ok := deps.(FileDownloadTransportProvider); ok {
+		return provider.GetFileDownloadTransport(ctx)
+	}
+	return nil
+}
+
 func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	if req == nil || req.Params == nil || req.ProtocolVersion() < inventory.ProtocolVersionMultiRoundTrip ||
 		req.Params.Meta[mcp.MetaKeyClientCapabilities] == nil {
@@ -103,6 +118,9 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 		commit = resolved
 	}
 	target := url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: "/" + owner + "/" + repo + "/" + strings.ToLower(commit) + "/" + path}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return fail()
