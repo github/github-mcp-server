@@ -648,7 +648,7 @@ func getPullRequestReviewThreadComments(
 		}
 
 		node.Comments.Nodes = filtered
-		node.Comments.TotalCount = githubv4.Int(int32(len(filtered)))
+		node.Comments.TotalCount = githubv4.Int(int32(len(filtered))) //nolint:gosec // comment count is bounded by API limits
 	}
 
 	result := convertToMinimalReviewThread(node)
