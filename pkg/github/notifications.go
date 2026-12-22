@@ -329,6 +329,12 @@ func MarkAllNotificationsRead(t translations.TranslationHelperFunc) inventory.Se
 				resp, err = client.Activity.MarkNotificationsRead(ctx, markReadOptions)
 			}
 			if err != nil {
+				// GitHub answers 202 when there are too many notifications to mark in one request.
+				if resp != nil && resp.StatusCode == http.StatusAccepted && isAcceptedError(err) {
+					message := "Notifications are being marked as read in the background"
+					inventory.PreserveToolHandlerContent(ctx)
+					return utils.NewToolResultText(message), &NotificationStatusOutput{Message: message}, nil
+				}
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					"failed to mark all notifications as read",
 					resp,
