@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -16,6 +17,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type fileDownloadTestDeps struct {
+	BaseDeps
+	options FileDownloadOptions
+}
+
+func (d fileDownloadTestDeps) GetFileDownloadOptions(context.Context) FileDownloadOptions {
+	return d.options
+}
+
+type fileDownloadTestTransport func(*http.Request) (*http.Response, error)
+
+func (f fileDownloadTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestFilesExtensionDownloads(t *testing.T) {
 	content := []byte("public file\n")
@@ -179,6 +195,165 @@ func TestFilesExtensionDownloads(t *testing.T) {
 			if !tc.wantTarget && !tc.wantError {
 				assert.Equal(t, baseline, string(encoded))
 				assert.Zero(t, anonymousCalls)
+			}
+		})
+	}
+}
+
+func TestFilesExtensionTrustedCUSRouteAndTransport(t *testing.T) {
+	content := []byte("public file\n")
+	sha := gitBlobSHA(content)
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const path = "docs/file.txt"
+	cases := []struct {
+		name        string
+		baseURL     string
+		options     FileDownloadOptions
+		visibility  string
+		redirect    bool
+		wantLookup  int
+		wantTarget  bool
+		wantError   bool
+		wantRawCall int
+	}{
+		{
+			name:        "standard GitHub.com route",
+			baseURL:     "https://api.github.com/",
+			visibility:  "public",
+			wantLookup:  1,
+			wantTarget:  true,
+			wantRawCall: 1,
+		},
+		{
+			name:        "trusted GitHub.com CUS route off",
+			baseURL:     "https://cus.internal/api/v3/",
+			options:     FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility:  "public",
+			wantLookup:  1,
+			wantTarget:  true,
+			wantRawCall: 1,
+		},
+		{
+			name:       "CUS route on",
+			baseURL:    "https://cus.internal/api/v3/",
+			options:    FileDownloadOptions{GitHubDotCom: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility: "public",
+		},
+		{
+			name:       "unknown route rejected even when CUS is trusted",
+			baseURL:    "https://custom.internal/api/v3/",
+			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility: "public",
+		},
+		{
+			name:       "enterprise route rejected even when CUS route-off is set",
+			baseURL:    "https://ghe.example/api/v3/",
+			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility: "public",
+		},
+		{
+			name:       "private repository rejected",
+			baseURL:    "https://cus.internal/api/v3/",
+			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility: "private",
+			wantLookup: 1,
+		},
+		{
+			name:       "unknown visibility rejected",
+			baseURL:    "https://cus.internal/api/v3/",
+			options:    FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility: "unknown",
+			wantLookup: 1,
+		},
+		{
+			name:        "redirect is rejected on injected transport",
+			baseURL:     "https://cus.internal/api/v3/",
+			options:     FileDownloadOptions{GitHubDotCom: true, CUSRouteOff: true, CUSBaseURL: "https://cus.internal/api/v3/"},
+			visibility:  "public",
+			redirect:    true,
+			wantLookup:  1,
+			wantError:   true,
+			wantRawCall: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/repos/owner/repo/contents/"+path):
+					mockResponse(t, http.StatusOK, &github.RepositoryContent{
+						Name: new("file.txt"), Type: new("file"), SHA: &sha,
+						Size: new(len(content)), Content: new(string(content)),
+					})(w, r)
+				case strings.HasSuffix(r.URL.Path, "/repos/owner/repo"):
+					lookups++
+					switch tc.visibility {
+					case "public":
+						mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public","full_name":"owner/repo"}`)(w, r)
+					case "private":
+						mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private"}`)(w, r)
+					default:
+						mockResponse(t, http.StatusOK, `{"private":false,"visibility":"unknown","full_name":"owner/repo"}`)(w, r)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			client, err := github.NewClient(
+				github.WithHTTPClient(api),
+				github.WithEnterpriseURLs(tc.baseURL, tc.baseURL),
+			)
+			require.NoError(t, err)
+
+			rawCalls := 0
+			rawTransport := fileDownloadTestTransport(func(req *http.Request) (*http.Response, error) {
+				rawCalls++
+				assert.Equal(t, "raw.githubusercontent.com", req.URL.Host)
+				assert.Empty(t, req.Header.Get("Authorization"))
+				assert.Empty(t, req.Header.Get("Cookie"))
+				assert.Empty(t, req.Header.Get("Accept"))
+				req.Header.Set("X-Download-Trace", "instrumented")
+				assert.Equal(t, "instrumented", req.Header.Get("X-Download-Trace"))
+
+				recorder := httptest.NewRecorder()
+				if tc.redirect {
+					http.Redirect(recorder, req, "https://example.com/redirect", http.StatusFound)
+				} else {
+					_, _ = recorder.Write(content)
+				}
+				return recorder.Result(), nil
+			})
+			tc.options.Transport = rawTransport
+			flags := featureCheckerFor(FeatureFlagFilesExtension)
+			deps := fileDownloadTestDeps{
+				BaseDeps: BaseDeps{Client: client, featureChecker: flags},
+				options:  tc.options,
+			}
+			request := createMCPRequest(map[string]any{
+				"owner": "owner", "repo": "repo", "path": path, "sha": commit,
+			})
+			request.Params.Meta = mcp.Meta{
+				mcp.MetaKeyProtocolVersion: inventory.ProtocolVersionMultiRoundTrip,
+				mcp.MetaKeyClientCapabilities: map[string]any{
+					"extensions": map[string]any{
+						filesExtensionID: map[string]any{"download": map[string]any{}},
+					},
+				},
+			}
+
+			tool := getFileContents(translations.NullTranslationHelper, http.DefaultTransport)
+			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.wantLookup, lookups)
+			assert.Equal(t, tc.wantRawCall, rawCalls)
+			assert.Equal(t, tc.wantError, result.IsError)
+			if tc.wantTarget {
+				assert.Contains(t, result.Meta, filesExtensionID)
+			} else {
+				assert.NotContains(t, result.Meta, filesExtensionID)
 			}
 		})
 	}

@@ -24,6 +24,32 @@ import (
 
 const filesExtensionID = "io.modelcontextprotocol/files"
 
+// FileDownloadOptions configures the public files-extension download path for a
+// trusted deployment. A non-standard REST base URL is allowed only when the
+// deployment identifies GitHub.com with CUS route-off enabled and the URL
+// exactly matches its configured CUS base URL.
+type FileDownloadOptions struct {
+	GitHubDotCom bool
+	CUSRouteOff  bool
+	CUSBaseURL   string
+	Transport    http.RoundTripper
+}
+
+// FileDownloadOptionsProvider is an optional dependency extension for
+// deployments that need to opt into trusted CUS routing or instrument anonymous
+// public download requests. Transport must be a separate, credential-free
+// transport and must not reuse the authenticated GitHub transport.
+type FileDownloadOptionsProvider interface {
+	GetFileDownloadOptions(context.Context) FileDownloadOptions
+}
+
+func fileDownloadOptions(ctx context.Context, deps ToolDependencies) FileDownloadOptions {
+	if provider, ok := deps.(FileDownloadOptionsProvider); ok {
+		return provider.GetFileDownloadOptions(ctx)
+	}
+	return FileDownloadOptions{}
+}
+
 func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	if req == nil || req.Params == nil || req.ProtocolVersion() < inventory.ProtocolVersionMultiRoundTrip ||
 		req.Params.Meta[mcp.MetaKeyClientCapabilities] == nil {
@@ -50,8 +76,11 @@ func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	return json.Unmarshal(value.Download, &download) == nil && download != nil
 }
 
-func publicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string) (string, bool) {
-	if client.BaseURL() != "https://api.github.com/" {
+func publicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string, options FileDownloadOptions) (string, bool) {
+	standardGitHubAPI := client.BaseURL() == "https://api.github.com/"
+	trustedGitHubCUSRoute := options.GitHubDotCom && options.CUSRouteOff &&
+		options.CUSBaseURL != "" && client.BaseURL() == options.CUSBaseURL
+	if !standardGitHubAPI && !trustedGitHubCUSRoute {
 		return "", false
 	}
 	r, resp, err := client.Repositories.Get(ctx, owner, repo)
@@ -103,6 +132,9 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 		commit = resolved
 	}
 	target := url.URL{Scheme: "https", Host: "raw.githubusercontent.com", Path: "/" + owner + "/" + repo + "/" + strings.ToLower(commit) + "/" + path}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return fail()

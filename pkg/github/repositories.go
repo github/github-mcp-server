@@ -1126,8 +1126,13 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				}
 
 				if read.Metadata == nil && deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req) {
-					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo); ok {
-						result := publicFileDownload(ctx, client, downloadTransport, canonical, path, rawOpts, fileContent, successNote)
+					downloadOptions := fileDownloadOptions(ctx, deps)
+					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo, downloadOptions); ok {
+						transport := downloadOptions.Transport
+						if transport == nil {
+							transport = downloadTransport
+						}
+						result := publicFileDownload(ctx, client, transport, canonical, path, rawOpts, fileContent, successNote)
 						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
 					}
 				}
