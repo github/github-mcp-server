@@ -74,8 +74,8 @@ func (r *Inventory) UnrecognizedToolsets() []string {
 }
 
 // UnrecognizedExcludeTools returns tool names that were passed to WithExcludeTools but
-// match no registered tool by exact name (deprecated aliases are not resolved by the
-// exclude filter). Such an entry excludes nothing, so this is useful for warning users about typos.
+// match no registered tool, either by name or through a deprecated alias. Such an
+// entry excludes nothing, so this is useful for warning users about typos.
 func (r *Inventory) UnrecognizedExcludeTools() []string {
 	return r.unrecognizedExcludeTools
 }

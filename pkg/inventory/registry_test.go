@@ -612,6 +612,45 @@ func TestWithToolsResolvesAliases(t *testing.T) {
 	}
 }
 
+func TestWithExcludeToolsResolvesAliases(t *testing.T) {
+	tools := []ServerTool{
+		mockTool("issue_read", "toolset1", true),
+		mockTool("issue_write", "toolset1", false),
+	}
+
+	baseline := mustBuild(t, NewBuilder().SetTools(tools).WithToolsets([]string{"all"}))
+	require.Contains(t, toolNames(baseline.AvailableTools(context.Background())), "issue_read")
+
+	for _, aliasBeforeExclude := range []bool{false, true} {
+		name := "aliases added after exclusion"
+		if aliasBeforeExclude {
+			name = "aliases added before exclusion"
+		}
+		t.Run(name, func(t *testing.T) {
+			builder := NewBuilder().SetTools(tools).WithToolsets([]string{"all"})
+			aliases := map[string]string{"get_issue": "issue_read"}
+			if aliasBeforeExclude {
+				builder = builder.WithDeprecatedAliases(aliases).WithExcludeTools([]string{"get_issue"})
+			} else {
+				builder = builder.WithExcludeTools([]string{"get_issue"}).WithDeprecatedAliases(aliases)
+			}
+
+			reg := mustBuild(t, builder)
+			available := toolNames(reg.AvailableTools(context.Background()))
+			require.NotContains(t, available, "issue_read")
+			require.Contains(t, available, "issue_write")
+		})
+	}
+}
+
+func toolNames(tools []ServerTool) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Tool.Name)
+	}
+	return names
+}
+
 func TestHasToolset(t *testing.T) {
 	tools := []ServerTool{
 		mockTool("tool1", "toolset1", true),
@@ -2565,7 +2604,7 @@ func TestUnrecognizedExcludeTools(t *testing.T) {
 		mockTool("tool1", "toolset1", true),
 		mockTool("tool2", "toolset1", true),
 	}
-	aliases := map[string]string{"old_tool": "tool1"}
+	aliases := map[string]string{"old_tool": "tool1", "stale_tool": "gone_tool"}
 
 	tests := []struct {
 		name     string
@@ -2574,7 +2613,8 @@ func TestUnrecognizedExcludeTools(t *testing.T) {
 	}{
 		{name: "nothing excluded", excluded: nil, expected: nil},
 		{name: "all known", excluded: []string{"tool1", "tool2"}, expected: nil},
-		{name: "deprecated alias is not resolved", excluded: []string{"old_tool"}, expected: []string{"old_tool"}},
+		{name: "deprecated alias is resolved", excluded: []string{"old_tool"}, expected: nil},
+		{name: "alias of unregistered tool reported", excluded: []string{"stale_tool"}, expected: []string{"stale_tool"}},
 		{name: "typo reported", excluded: []string{"tool1", "tool_2"}, expected: []string{"tool_2"}},
 		{name: "duplicates and whitespace cleaned", excluded: []string{" nope ", "nope", "tool1"}, expected: []string{"nope"}},
 	}
@@ -2595,13 +2635,13 @@ func TestUnrecognizedExcludeTools(t *testing.T) {
 					assert.NotEqual(t, strings.TrimSpace(name), tool.Tool.Name)
 				}
 			}
-			if tt.name == "deprecated alias is not resolved" {
-				// Excluding an alias does not exclude the canonical tool it points to.
+			if tt.name == "deprecated alias is resolved" {
+				// Excluding an alias also excludes the canonical tool it points to.
 				var names []string
 				for _, tool := range inv.AvailableTools(context.Background()) {
 					names = append(names, tool.Tool.Name)
 				}
-				assert.Contains(t, names, "tool1")
+				assert.NotContains(t, names, "tool1")
 			}
 		})
 	}

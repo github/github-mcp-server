@@ -75,6 +75,10 @@ type ServerConfig struct {
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
 
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	// Hosted integrations with existing MCP request logging should leave it off.
+	LogToolCalls bool
+
 	// Path to the log file if not stderr
 	LogFilePath string
 
@@ -182,7 +186,10 @@ func RunHTTPServer(cfg ServerConfig) error {
 	if len(cfg.ExcludeTools) > 0 {
 		// Check against the full tool universe: the per-request inventories are
 		// built from an already-filtered tool list and would report real tools.
-		universe, err := github.NewInventory(t).WithExcludeTools(cfg.ExcludeTools).Build()
+		universe, err := github.NewInventory(t).
+			WithDeprecatedAliases(github.DeprecatedToolAliases).
+			WithExcludeTools(cfg.ExcludeTools).
+			Build()
 		if err != nil {
 			return fmt.Errorf("failed to build inventory: %w", err)
 		}

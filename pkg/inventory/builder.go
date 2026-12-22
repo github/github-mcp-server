@@ -150,13 +150,14 @@ func (b *Builder) WithFilter(filter ToolFilter) *Builder {
 // WithExcludeTools specifies tools that should be disabled regardless of other settings.
 // These tools will be excluded even if their toolset is enabled or they are in the
 // additional tools list. This takes precedence over all other tool enablement settings.
-// Input is cleaned (trimmed, deduplicated) before applying.
+// Input is cleaned (trimmed, deduplicated) before applying. Deprecated tool
+// aliases are resolved to their canonical names, regardless of builder call order.
 // Returns self for chaining.
 func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
 	cleaned := cleanTools(toolNames)
 	if len(cleaned) > 0 {
 		b.excludeTools = append(b.excludeTools, cleaned...)
-		b.filters = append(b.filters, CreateExcludeToolsFilter(cleaned))
+		b.filters = append(b.filters, createExcludeToolsFilter(cleaned, b.deprecatedAliases))
 	}
 	return b
 }
@@ -165,13 +166,24 @@ func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
 // Any tool whose name appears in the excluded list will be filtered out.
 // The input slice should already be cleaned (trimmed, deduplicated).
 func CreateExcludeToolsFilter(excluded []string) ToolFilter {
+	return createExcludeToolsFilter(excluded, nil)
+}
+
+func createExcludeToolsFilter(excluded []string, aliases map[string]string) ToolFilter {
 	set := make(map[string]struct{}, len(excluded))
 	for _, name := range excluded {
 		set[name] = struct{}{}
 	}
 	return func(_ context.Context, tool *ServerTool) (bool, error) {
-		_, blocked := set[tool.Tool.Name]
-		return !blocked, nil
+		if _, blocked := set[tool.Tool.Name]; blocked {
+			return false, nil
+		}
+		for name := range set {
+			if canonical, isAlias := aliases[name]; isAlias && canonical == tool.Tool.Name {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 }
 
@@ -256,12 +268,11 @@ func (b *Builder) Build() (*Inventory, error) {
 	// typos. Unlike WithTools this is not an error: the exclusion is simply a no-op.
 	seenExcluded := make(map[string]bool, len(b.excludeTools))
 	for _, name := range b.excludeTools {
-		if seenExcluded[name] || validToolNames[name] {
+		// The exclude filter also honors deprecated aliases of registered tools.
+		if seenExcluded[name] || validToolNames[name] || validToolNames[b.deprecatedAliases[name]] {
 			continue
 		}
 		seenExcluded[name] = true
-		// Deprecated aliases are not exempt: the exclude filter compares exact
-		// tool names, so excluding an alias removes nothing.
 		r.unrecognizedExcludeTools = append(r.unrecognizedExcludeTools, name)
 	}
 
