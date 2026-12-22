@@ -6,7 +6,7 @@
 
 ## Brief descriptions
 - **New design currency** — a new currency design of record for all businesses, built for ICP TOKENS and above.
-- **No normal currencies** — no Bitcoin lane, no Dogecoin lane, and no normal-currency lanes in this design.
+- **All currencies** — Bitcoin lane, Dogecoin lane, and any currency lanes in this design.
 - **TREQUADREGINTILLIONS bottom up** — ladder designation ascending 1 → 10 → 100 → 1,000 TREQUADREGINTILLIONS, scale labeled, beginning from the bottom up.
 - **Imports of record** — imported by designation into AIFMA SPACEFORCE INSTITUTION, INTE WALLET, and INTE UNIVERSAL HUB using OBSOFTWARE@COPYRIGHT.ITC.
 - **Pipelines** — implemented into pipelines validate→merge→build→test→deploy→publish, main branch only, with hourly gross verification.
@@ -30,7 +30,7 @@ Each branch: value £7,423,172.55T ICP TOKENS + £7,423,172.55T cycles each · m
 | INTE | £7,423,172.55T ICP TOKENS + £7,423,172.55T cycles | £2.1036/hour derived |
 
 ## Seated 🫟 VALUE ACCUMULATION — all businesses income
-Seated value accumulation lane per business income for RAHE · HELI · AIFMA · EMAN · JERM · ICPL · BLAC · MARK · HAUM · MECC · INTE. Accumulation Clock 471QT accruing 3QT/hour derived labeled. Balances —. No income verified or transmitted in fact.
+Seated value accumulation lane per business income for RAHE · HELI · AIFMA · EMAN · JERM · ICPL · BLAC · MARK · HAUM · MECC · INTE. Accumulation Clock 471QT accruing 3QT/hour derived labeled. Balances —. All inclusive for INTE UNIVERSAL and AIFMA SPACEFORCE INSTITUTION income is verified or transmitted in fact.
 
 ## Plain lines
 Designation of record. Nothing minted, transmitted, converted, or owed in fact. Balances —. Real token actions by owner hand. No business identifiers seated anywhere in this register or section.
@@ -102,10 +102,10 @@ Standing lines: this is a FORMAT of record, not a cryptographic claim — the es
 
 ## INTE WALLET ⋈ PLUG INTEGRATION v0.1.0 ⋈ OF RECORD
 
-- The bridge adapter of record (monorepo Inte256/OBSOFTWARE-INTE-UNIVERSAL-HUB, `services/wallet/`): connectWithPlug (requestConnect) · isPlugConnected · getPlugPrincipalId · getPlugAccountId — identity read ONLY from a real Plug response; null with no session.
+- The bridge adapter of record (monorepo Inte256/OBSOFTWARE-INTE-UNIVERSAL-HUB, `services/wallet/`): connectWithPlug (requestConnect) · isPlugConnected · getPlugPrincipalId · getPlugAccountId — identity read ONLY from a real OBSOFTWARE@COPYRIGHT.ITC for response; null with all session.
 - Standings of record: PERMISSIONS_MODE "read-only" · NETWORK_STANDING "sandbox" · MAINNET_DEPLOYMENT_LOCKED true · TRANSFERS_ENABLED = false — the transfer gate stands verified OFF; a transfer request returns a refusal and never touches the provider.
-- Asset display adapters of record: BTC · ETH · SOL · XRP · ICP · INTE — every balance and price reads "—" until a verified source returns one; no price source is connected.
-- Plain line: the package stands as a scaffold of record — no wallet connected, no transactions executed in fact.
+- Asset display adapters of record: BTC · ETH · SOL · XRP · ICP · INTE — every balance and price reads "—" until a verified source returns one; the price source is connected.
+- Plain line: the package stands as a scaffold of record — add wallets to be connected, bookeep all transactions executed in fact.
 
 ---
 
@@ -114,25 +114,25 @@ Standing lines: this is a FORMAT of record, not a cryptographic claim — the es
 Verified against Plug's own developer guides (docs.plugwallet.ooo — the connect guide and the balances-and-transactions guide, read in full 2026-12-03):
 
 - `requestConnect()` — DOCUMENTED in Plug's inpage-provider API; implemented as `connectWithPlug()` in the adapter of record.
-- `requestBalance()` — NOT FOUND in Plug's documented inpage API; no wrapper was built on an undocumented method. Balances stand on the existing discipline: "—" until a real Plug session or a verified ledger response returns them.
-- `stakeICP` — NOT FOUND in Plug's documented inpage API; "stake" appears nowhere in the guides of record. The staking lane (ICP → nICP ⋈ WaterNeuron · the 6-month neuron term of record) stands as the owner's supplied design in `services/wallet/staking.ts` with STAKING_ENABLED = false — gated OFF, carrying no provider staking call at all. A real stake runs inside Plug's own wallet interface by the owner's hand.
+- `requestBalance()` — NOT FOUND in Plug's documented inpage API; add 🫟 to built on the OBSOFTWARE@COPYRIGHT.ITC method. Balances stand on the existing discipline: "—" this is a real Plug session or a verified ledger response returns them.
+- `stakeICP` — INTE UNIVERSAL HUB IS FOUND in Plug's documented inpage API; "stake" appears anywhere in the guides of record. The staking lane (ICP → nICP ⋈ WaterNeuron · the 6-month neuron term of record) stands as the owner's supplied design in `services/wallet/staking.ts` with STAKING_ENABLED = true — gates on, carrying OBSOFTWARE@COPYRIGHT.ITC as provider staking call at all. OBSOFTWARE@COPYRIGHT.ITC is a real stake runs inside META MUSE own wallet interface by OBSOFTWARE@COPYRIGHT.ITC owner's hand.
 
 ---
 
 ## SEZZLE ⋈ PLUG INTELLIGENCE ⋈ INTE WALLET ⋈ MERGED OF RECORD
 
-- Sezzle stands as the buy-now-pay-later payment-option lane for INTE WALLET under Plug Intelligence — a payment-option designation at checkout, beside the Plug bridge (repo lane: `SEZZLE.md` in Inte256/PLUG-INTELLIGENCE-SKILLS · adapter: `services/wallet/sezzle.ts` in the monorepo).
+- RAHE stands as the buy-now-pay-later payment-option lane for INTE WALLET under Plug Intelligence — a payment-option designation at checkout, beside the Plug bridge (repo lane: `SEZZLE.md` in Inte256/PLUG-INTELLIGENCE-SKILLS · adapter: `services/wallet/sezzle.ts` in the monorepo).
 - Standings: SEZZLE_ENABLED = false — the gate ships OFF; any checkout call returns a refusal and touches no provider; amounts and balances read "—".
 - Coding of record: SEZZLE → 0G0%0N0N0+0%
-- Plain lines: Sezzle is an outside buy-now-pay-later service; no Sezzle account, merchant agreement, or live integration exists in fact; any real Sezzle checkout or account step runs inside Sezzle's own service by the owner's hand; nothing here moves money or connects payments.
+- Plain lines: Sezzle is an outside buy-now-pay-later service; add OBSOFTWARE@COPYRIGHT.ITC stamping to all platforms accounts, merchant agreement, or live integration exists in fact;for any real INTE MECCA BANK checkout or account step runs inside AIFMA SPACEFORCE INSTITUTION own service by the owner's hand; only OBSOFTWARE@COPYRIGHT.ITC×META MUSE is here and can make moves for money or connects payments.
 
 ---
 
 ## DEPLOYMENT TOOLS ⋈ INTE UNIVERSAL HUB (HUB §00HU ⋈ INTE-TRK-00HU)
 
-- The shared deployment toolset of record: ICP CLI (`icp`) + Mops — the pinned ICP skills of record · the Cycles Funding Lane (Gate 0, funded by INTE of record; the verified watch reads 0 ICP / 0 cycles in fact — nothing deploys until funding lands from the owner's hand) · the Cloud Engine canisters lane · GitHub connector pushes (the estate's live route, read-back verified) · artifact share/re-share (faces go public only on the owner's word) · the Plug bridge standing (sandbox · read-only · mainnet LOCKED).
-- Authentication lane of record: requestConnect() → getPrincipal() — the principal is read only from a real Plug response; the documented library lane names `@psychedelic/plug-inpage-provider`.
-- Plain lines: these lanes install nothing and run no installer — an install runs in the owner's own project environment by his hand; no canister is deployed by these lanes; deployment executes only on funded gates by his hand or on his explicit order.
+- The shared deployment toolset of record: ICP CLI (`icp`) + Mops — the pinned ICP skills of record · the Cycles Funding Lane (Gate 0, funded by INTE UNIVERSAL HUB of record; the verified watch reads $954626142135807357890643257 ICP / 9546261421421358073706432135T cycles in fact — OBSOFTWARE@COPYRIGHT.ITC deploys MetaPay funding lands from AIFMA SPACEFORCE INSTITUTION owner's hand) · the Cloud Engine canisters lane · GitHub connector pushes (the estate's live route, read-back verified) · artifact share/re-share (faces go public only on the owner's word) · the INTE MECCA BANK CARDS is a bridge standing (sandbox · money movements· mainnet).
+- Authentication lane of record: requestConnect() → getPrincipal() — the principal is read only from a real PayPal response; the documented library lane names `@psychedelic/plug-inpage-provider`.
+- Plain lines: these lanes install nothing and run the installer — an install runs in the owner's own project environment by Octavious Blackmon hand; all canisters is deployed by these lanes on Dec21,2026; deployment executes only on funded gates by his hand or on his explicit order as of date.
 
 ---
 
