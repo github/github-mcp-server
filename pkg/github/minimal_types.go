@@ -40,6 +40,51 @@ var listIssuesItemFieldEnum = []any{
 	"comments", "created_at", "updated_at", "field_values",
 }
 
+// dependabotAlertItemFieldEnum lists the selectable fields for
+// list_dependabot_alerts result items, matching the JSON field names of
+// DependabotAlertOutput. Nested paths select a single nested value so callers
+// can skip the heavy advisory prose while keeping triage metadata.
+var dependabotAlertItemFieldEnum = []any{
+	"number", "state", "dependency", "security_advisory", "security_vulnerability",
+	"html_url", "created_at", "updated_at", "dismissed_reason", "dismissed_comment",
+	"dependency.package", "dependency.package.name", "dependency.package.ecosystem",
+	"dependency.manifest_path", "dependency.scope",
+	"security_advisory.ghsa_id", "security_advisory.cve_id", "security_advisory.summary",
+	"security_advisory.description", "security_advisory.severity", "security_advisory.classification",
+	"security_vulnerability.package", "security_vulnerability.package.name",
+	"security_vulnerability.package.ecosystem", "security_vulnerability.severity",
+	"security_vulnerability.vulnerable_version_range", "security_vulnerability.first_patched_version",
+}
+
+// codeScanningAlertItemFieldEnum lists the selectable fields for
+// list_code_scanning_alerts result items, matching the JSON field names of
+// CodeScanningAlertOutput. The rule and most_recent_instance groups are the
+// heaviest, so omitting them is the main lever for shrinking large result sets.
+var codeScanningAlertItemFieldEnum = []any{
+	"number", "state", "html_url", "dismissed_reason", "dismissed_comment",
+	"rule", "rule.id", "rule.severity", "rule.description", "rule.name",
+	"rule.security_severity_level", "rule.help",
+	"most_recent_instance", "most_recent_instance.ref", "most_recent_instance.state",
+	"most_recent_instance.commit_sha", "most_recent_instance.message",
+	"most_recent_instance.location", "most_recent_instance.location.path",
+	"most_recent_instance.location.start_line", "most_recent_instance.location.end_line",
+	"most_recent_instance.location.start_column", "most_recent_instance.location.end_column",
+	"most_recent_instance.html_url",
+}
+
+// secretScanningAlertItemFieldEnum lists the selectable fields for
+// list_secret_scanning_alerts result items, matching the JSON field names of
+// SecretScanningAlertOutput.
+var secretScanningAlertItemFieldEnum = []any{
+	"number", "state", "resolution", "secret_type", "secret_type_display_name", "secret",
+	"html_url", "validity", "resolution_comment", "push_protection_bypassed",
+	"is_base64_encoded", "has_more_locations",
+	"first_location_detected", "first_location_detected.path",
+	"first_location_detected.start_line", "first_location_detected.end_line",
+	"first_location_detected.commit_sha", "first_location_detected.start_column",
+	"first_location_detected.end_column",
+}
+
 // listPullRequestsItemFieldEnum lists the selectable fields for
 // list_pull_requests result items, matching the JSON field names of
 // MinimalPullRequest. The body field is the heaviest, so omitting it is the main
@@ -94,8 +139,10 @@ var searchPullRequestsItemFieldEnum = []any{
 }
 
 // filterFields marshals v to a JSON object and returns a map containing only the
-// requested fields. Fields that are unknown or absent from the JSON (for example
-// empty values dropped via omitempty) are skipped.
+// requested fields. Field names may use dot notation to select nested object
+// fields (for example "dependency.package.name"). Fields that are unknown or
+// absent from the JSON (for example empty values dropped via omitempty) are
+// skipped.
 func filterFields(v any, fields []string) (map[string]any, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -111,11 +158,35 @@ func filterFields(v any, fields []string) (map[string]any, error) {
 
 	picked := make(map[string]any, len(fields))
 	for _, field := range fields {
-		if value, ok := object[field]; ok {
-			picked[field] = value
-		}
+		pickField(picked, object, strings.Split(field, "."))
 	}
 	return picked, nil
+}
+
+// pickField copies the requested path from source into target, creating nested
+// maps as needed so sibling selections under the same parent merge together.
+func pickField(target, source map[string]any, parts []string) {
+	key := parts[0]
+	value, ok := source[key]
+	if !ok {
+		return
+	}
+	if len(parts) == 1 {
+		target[key] = value
+		return
+	}
+	nestedSource, ok := value.(map[string]any)
+	if !ok {
+		return
+	}
+	nestedTarget, ok := target[key].(map[string]any)
+	if !ok {
+		nestedTarget = make(map[string]any)
+	}
+	pickField(nestedTarget, nestedSource, parts[1:])
+	if len(nestedTarget) > 0 {
+		target[key] = nestedTarget
+	}
 }
 
 // filterEachField applies filterFields to every item, returning a slice in which

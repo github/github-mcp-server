@@ -968,7 +968,7 @@ func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.Server
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), CopilotReviewOutput{}, nil
 			}
 
-			_, resp, err := client.PullRequests.RequestReviewers(
+			pullRequest, resp, err := client.PullRequests.RequestReviewers(
 				ctx,
 				owner,
 				repo,
@@ -993,6 +993,19 @@ func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.Server
 					return utils.NewToolResultErrorFromErr("failed to read response body", err), CopilotReviewOutput{}, nil
 				}
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to request copilot review", resp, bodyBytes), CopilotReviewOutput{}, nil
+			}
+
+			copilotReviewerAdded := false
+			if pullRequest != nil {
+				for _, reviewer := range pullRequest.RequestedReviewers {
+					if reviewer.GetLogin() == "copilot-pull-request-reviewer[bot]" {
+						copilotReviewerAdded = true
+						break
+					}
+				}
+			}
+			if !copilotReviewerAdded {
+				return utils.NewToolResultError("Copilot code review was not added to the pull request's requested reviewers. This GitHub host may not support Copilot code review (for example, GitHub Enterprise Server); verify host support and try again on a supported host."), CopilotReviewOutput{}, nil
 			}
 
 			// Return nothing on success, as there's not much value in returning the Pull Request itself
