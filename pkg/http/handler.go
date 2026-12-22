@@ -318,6 +318,11 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 	for i := range staticTools {
 		validToolNames[staticTools[i].Tool.Name] = true
 	}
+	for alias, canonical := range github.DeprecatedToolAliases {
+		if validToolNames[canonical] {
+			validToolNames[alias] = true
+		}
+	}
 
 	return func(r *http.Request) (*inventory.Inventory, error) {
 		b := inventory.NewBuilder().
@@ -421,6 +426,7 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
 		SetPrompts(github.AllPrompts(t)).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 
