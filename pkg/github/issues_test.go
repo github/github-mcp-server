@@ -2279,6 +2279,123 @@ func TestIssueWriteReportsUnappliedLabels(t *testing.T) {
 	}
 }
 
+func TestIssueWriteReportsUnappliedAssigneesAndType(t *testing.T) {
+	const (
+		created = http.StatusCreated
+		updated = http.StatusOK
+	)
+	tests := []struct {
+		name     string
+		status   int
+		args     map[string]any
+		response string
+		// expected lists parts of the error text; empty means the write succeeds.
+		expected []string
+	}{
+		{
+			name:     "create reports dropped assignees",
+			status:   created,
+			args:     map[string]any{"assignees": []any{"octocat"}},
+			response: `"assignees":[]`,
+			expected: []string{"issue created but requested assignees were not fully applied", `missing=["octocat"]`, "push access"},
+		},
+		{
+			name:     "create reports dropped type",
+			status:   created,
+			args:     map[string]any{"type": "Bug"},
+			response: `"type":null`,
+			expected: []string{"issue created but requested type was not fully applied", `requested=["Bug"]`, "applied=[]"},
+		},
+		{
+			name:     "create reports every dropped field",
+			status:   created,
+			args:     map[string]any{"labels": []any{"help"}, "assignees": []any{"octocat"}, "type": "Bug"},
+			response: `"labels":[],"assignees":[],"type":null`,
+			expected: []string{"requested labels, assignees, type were not fully applied", `missing=["help"]`, `missing=["octocat"]`, `missing=["Bug"]`},
+		},
+		{
+			name:     "update reports assignees that were not cleared",
+			status:   updated,
+			args:     map[string]any{"assignees": []any{}},
+			response: `"assignees":[{"login":"octocat"}]`,
+			expected: []string{"issue updated but requested assignees were not fully applied", `unexpected=["octocat"]`},
+		},
+		{
+			name:     "update reports a type that was not changed",
+			status:   updated,
+			args:     map[string]any{"type": "Bug"},
+			response: `"type":{"name":"Task"}`,
+			expected: []string{"issue updated but requested type was not fully applied", `missing=["Bug"]`, `unexpected=["Task"]`},
+		},
+		{
+			name:     "update reports a type that was not cleared",
+			status:   updated,
+			args:     map[string]any{"type": nil},
+			response: `"type":{"name":"Bug"}`,
+			expected: []string{"issue updated but requested type was not fully applied", `unexpected=["Bug"]`},
+		},
+		{
+			name:     "names that differ only in case are applied",
+			status:   created,
+			args:     map[string]any{"assignees": []any{"OctoCat"}, "type": "bug"},
+			response: `"assignees":[{"login":"octocat"}],"type":{"name":"Bug"}`,
+		},
+		{
+			name:     "Copilot is reported under its display login",
+			status:   created,
+			args:     map[string]any{"assignees": []any{"copilot-swe-agent[bot]"}},
+			response: `"assignees":[{"login":"Copilot"}]`,
+		},
+		{
+			name:     "fields that were not requested are ignored",
+			status:   updated,
+			args:     map[string]any{"title": "New title"},
+			response: `"assignees":[{"login":"octocat"}],"type":{"name":"Bug"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint, args := PostReposIssuesByOwnerByRepo, map[string]any{"method": "create", "title": "Test issue"}
+			if tc.status == updated {
+				endpoint, args = PatchReposIssuesByOwnerByRepoByIssueNumber, map[string]any{"method": "update", "issue_number": float64(123)}
+			}
+			args["owner"], args["repo"] = "owner", "repo"
+			maps.Copy(args, tc.args)
+
+			restHTTPClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				endpoint: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"id":123,"html_url":"https://github.com/owner/repo/issues/123",` + tc.response + `}`))
+				},
+			})
+			restRequests := &requestCountingTransport{inner: restHTTPClient.Transport}
+			restHTTPClient.Transport = restRequests
+			deps := BaseDeps{
+				Client:    mustNewGHClient(t, restHTTPClient),
+				GQLClient: githubv4.NewClient(githubv4mock.NewMockedHTTPClient()),
+			}
+			serverTool := IssueWrite(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(args)
+
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			assert.Equal(t, 1, restRequests.count, "verification must use the write response without a readback")
+			if len(tc.expected) == 0 {
+				require.False(t, result.IsError)
+				return
+			}
+			require.True(t, result.IsError)
+			resultText := getErrorResult(t, result).Text
+			for _, expected := range tc.expected {
+				assert.Contains(t, resultText, expected)
+			}
+			assert.Contains(t, resultText, `issue_url="https://github.com/owner/repo/issues/123"`)
+		})
+	}
+}
+
 // Test_IssueWrite_MCPAppsFeature_UIGate verifies the MCP Apps feature UI gate
 // behavior: UI clients get a form message, non-UI clients execute directly.
 func Test_IssueWrite_MCPAppsFeature_UIGate(t *testing.T) {
@@ -4676,6 +4793,7 @@ func TestIssueWriteUpdatesIssueType(t *testing.T) {
 	tests := []struct {
 		name            string
 		args            map[string]any
+		responseType    string
 		wantRequestBody string
 	}{
 		{
@@ -4690,6 +4808,7 @@ func TestIssueWriteUpdatesIssueType(t *testing.T) {
 			args: map[string]any{
 				"type": "Bug",
 			},
+			responseType:    `,"type":{"name":"Bug"}`,
 			wantRequestBody: `{"type":"Bug"}`,
 		},
 		{
@@ -4709,7 +4828,7 @@ func TestIssueWriteUpdatesIssueType(t *testing.T) {
 				PatchReposIssuesByOwnerByRepoByIssueNumber: func(w http.ResponseWriter, r *http.Request) {
 					gotRequestBody, readErr = io.ReadAll(r.Body)
 					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`{"number":123,"html_url":"https://github.com/owner/repo/issues/123"}`))
+					_, _ = w.Write([]byte(`{"number":123,"html_url":"https://github.com/owner/repo/issues/123"` + tc.responseType + `}`))
 				},
 			}))
 			deps := BaseDeps{

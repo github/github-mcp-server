@@ -909,12 +909,20 @@ func TestTypedIssueWriteMutationOptionalityAndFields(t *testing.T) {
 					w.WriteHeader(http.StatusCreated)
 				}
 				var sent struct {
-					Labels []string `json:"labels"`
+					Labels    []string `json:"labels"`
+					Assignees []string `json:"assignees"`
+					Type      string   `json:"type"`
 				}
 				require.NoError(t, json.Unmarshal(body, &sent))
 				response := &github.Issue{ID: new(int64(123)), HTMLURL: new("https://github.com/owner/repo/issues/1")}
 				for _, label := range sent.Labels {
 					response.Labels = append(response.Labels, &github.Label{Name: label})
+				}
+				for _, login := range sent.Assignees {
+					response.Assignees = append(response.Assignees, &github.User{Login: new(login)})
+				}
+				if sent.Type != "" {
+					response.Type = &github.IssueType{Name: new(sent.Type)}
 				}
 				require.NoError(t, json.NewEncoder(w).Encode(response))
 			})}}

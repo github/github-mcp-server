@@ -3323,44 +3323,101 @@ func resolveIssueTypeID(ctx context.Context, client *github.Client, owner, repo,
 	return "", resp, fmt.Errorf("issue type %q was not found in %s/%s", issueTypeName, owner, repo)
 }
 
-func unappliedIssueLabelsError(requested []string, issue *github.Issue) error {
-	applied := make([]string, 0, len(issue.Labels))
-	for _, label := range issue.Labels {
-		if label != nil {
-			applied = append(applied, label.GetName())
+// unappliedIssueFieldsError compares the fields the caller provided with the write response,
+// because GitHub silently drops labels, assignees and type when the caller lacks access.
+// It returns a phrase naming the fields that differ and an error describing each difference.
+func unappliedIssueFieldsError(provided UpdateIssueOptions, labels, assignees []string, issueType string, issue *github.Issue) (string, error) {
+	var fields []string
+	var errs []error
+	check := func(field string, requested, applied []string, hint string) {
+		if err := unappliedIssueValuesError(requested, applied, issue.GetHTMLURL(), hint); err != nil {
+			fields = append(fields, field)
+			errs = append(errs, err)
 		}
 	}
 
-	missing := issueLabelDifference(requested, applied)
-	unexpected := issueLabelDifference(applied, requested)
+	if provided.LabelsProvided {
+		applied := make([]string, 0, len(issue.Labels))
+		for _, label := range issue.Labels {
+			if label != nil {
+				applied = append(applied, label.GetName())
+			}
+		}
+		check("labels", labels, applied, "the caller may lack AddLabelsToLabelable permission")
+	}
+
+	if provided.AssigneesProvided {
+		requested := make([]string, 0, len(assignees))
+		for _, login := range assignees {
+			requested = append(requested, displayedAssigneeLogin(login))
+		}
+		applied := make([]string, 0, len(issue.Assignees))
+		for _, assignee := range issue.Assignees {
+			if assignee != nil {
+				applied = append(applied, displayedAssigneeLogin(assignee.GetLogin()))
+			}
+		}
+		check("assignees", requested, applied, "the caller may lack push access to the repository")
+	}
+
+	if provided.IssueTypeProvided {
+		requested, applied := []string{}, []string{}
+		if issueType != "" {
+			requested = append(requested, issueType)
+		}
+		if name := issue.GetType().GetName(); name != "" {
+			applied = append(applied, name)
+		}
+		check("type", requested, applied, "the caller may lack push access to the repository")
+	}
+
+	verb := "were"
+	if len(fields) == 1 && fields[0] == "type" {
+		verb = "was"
+	}
+	return fmt.Sprintf("requested %s %s not fully applied", strings.Join(fields, ", "), verb), errors.Join(errs...)
+}
+
+// displayedAssigneeLogin maps the login used to assign Copilot to the one GitHub reports back.
+func displayedAssigneeLogin(login string) string {
+	if strings.EqualFold(strings.TrimSuffix(login, "[bot]"), "copilot-swe-agent") {
+		return "Copilot"
+	}
+	return login
+}
+
+func unappliedIssueValuesError(requested, applied []string, issueURL, hint string) error {
+	missing := issueValueDifference(requested, applied)
+	unexpected := issueValueDifference(applied, requested)
 	if len(missing) == 0 && len(unexpected) == 0 {
 		return nil
 	}
 
 	return fmt.Errorf(
-		"requested=%q, applied=%q, missing=%q, unexpected=%q, issue_url=%q; the caller may lack AddLabelsToLabelable permission",
+		"requested=%q, applied=%q, missing=%q, unexpected=%q, issue_url=%q; %s",
 		requested,
 		applied,
 		missing,
 		unexpected,
-		issue.GetHTMLURL(),
+		issueURL,
+		hint,
 	)
 }
 
-func issueLabelDifference(labels, other []string) []string {
+func issueValueDifference(values, other []string) []string {
 	var difference []string
-	for _, label := range labels {
-		if containsIssueLabel(other, label) || containsIssueLabel(difference, label) {
+	for _, value := range values {
+		if containsIssueValue(other, value) || containsIssueValue(difference, value) {
 			continue
 		}
-		difference = append(difference, label)
+		difference = append(difference, value)
 	}
 	return difference
 }
 
-func containsIssueLabel(labels []string, target string) bool {
-	for _, label := range labels {
-		if strings.EqualFold(label, target) {
+func containsIssueValue(values []string, target string) bool {
+	for _, value := range values {
+		if strings.EqualFold(value, target) {
 			return true
 		}
 	}
@@ -3411,10 +3468,13 @@ func createIssue(ctx context.Context, client *github.Client, owner string, repo 
 		return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to create issue", resp, body), nil, nil
 	}
 
-	if len(labels) > 0 {
-		if err := unappliedIssueLabelsError(labels, &issue.Issue); err != nil {
-			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested labels were not fully applied", resp, err), nil, nil
-		}
+	provided := UpdateIssueOptions{
+		AssigneesProvided: len(assignees) > 0,
+		LabelsProvided:    len(labels) > 0,
+		IssueTypeProvided: issueType != "",
+	}
+	if unapplied, err := unappliedIssueFieldsError(provided, labels, assignees, issueType, &issue.Issue); err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but "+unapplied, resp, err), nil, nil
 	}
 
 	applied := ""
@@ -3640,10 +3700,10 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 		}
 	}
 
-	if updateOptions.LabelsProvided {
-		if err := unappliedIssueLabelsError(labels, updatedIssue); err != nil {
-			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue updated but requested labels were not fully applied", resp, err), nil, nil
-		}
+	provided := updateOptions
+	provided.IssueTypeProvided = provided.IssueTypeProvided || issueType != ""
+	if unapplied, err := unappliedIssueFieldsError(provided, labels, assignees, issueType, updatedIssue); err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue updated but "+unapplied, resp, err), nil, nil
 	}
 
 	// Return minimal response with just essential information
