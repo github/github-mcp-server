@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/spf13/viper"
 )
@@ -16,8 +17,11 @@ func NullTranslationHelper(_ string, defaultValue string) string {
 	return defaultValue
 }
 
+// TranslationHelper returns a translation function and a function that dumps
+// every key looked up so far. Both are safe for concurrent use.
 func TranslationHelper() (TranslationHelperFunc, func()) {
 	var translationKeyMap = map[string]string{}
+	var mu sync.Mutex
 	v := viper.New()
 
 	// Load from JSON file
@@ -35,6 +39,8 @@ func TranslationHelper() (TranslationHelperFunc, func()) {
 	// create a function that takes both a key, and a default value and returns either the default value or an override value
 	return func(key string, defaultValue string) string {
 			key = strings.ToUpper(key)
+			mu.Lock()
+			defer mu.Unlock()
 			if value, exists := translationKeyMap[key]; exists {
 				return value
 			}
@@ -50,6 +56,8 @@ func TranslationHelper() (TranslationHelperFunc, func()) {
 			return translationKeyMap[key]
 		}, func() {
 			// dump the translationKeyMap to a json file
+			mu.Lock()
+			defer mu.Unlock()
 			if err := DumpTranslationKeyMap(translationKeyMap); err != nil {
 				log.Fatalf("Could not dump translation key map: %v", err)
 			}
