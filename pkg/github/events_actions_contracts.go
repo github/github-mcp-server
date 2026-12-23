@@ -2,6 +2,8 @@ package github
 
 import (
 	"cmp"
+	"fmt"
+	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -10,6 +12,7 @@ import (
 const (
 	EventWorkflowRunRequested      = "actions.workflow_run.requested"
 	EventWorkflowRunInProgress     = "actions.workflow_run.in_progress"
+	EventWorkflowRunCompleted      = "actions.workflow_run.completed"
 	EventWorkflowDispatchCompleted = "actions.workflow_dispatch.completed"
 	EventWorkflowJobQueued         = "actions.workflow_job.queued"
 	EventWorkflowJobWaiting        = "actions.workflow_job.waiting"
@@ -20,6 +23,42 @@ const (
 	EventDeploymentCreated         = "actions.deployment.created"
 	EventDeploymentStatusCreated   = "actions.deployment_status.created"
 )
+
+// WorkflowRunCompletedArgs watches a specific run, or recent repository runs
+// when RunID is omitted.
+type WorkflowRunCompletedArgs struct {
+	Owner string `json:"owner"`
+	Repo  string `json:"repo"`
+	RunID int64  `json:"run_id,omitempty"`
+}
+
+// WorkflowRunCompletedData identifies the attempt and its outcome without
+// including workflow names, branches, commit messages or actors.
+type WorkflowRunCompletedData struct {
+	Owner      string `json:"owner"`
+	Repo       string `json:"repo"`
+	RunID      int64  `json:"run_id"`
+	RunAttempt int    `json:"run_attempt"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion,omitempty"`
+}
+
+// WorkflowRunCompletedEventID identifies one attempt of a run. A rerun is a new
+// attempt of the same run, so it completes under a new event ID.
+func WorkflowRunCompletedEventID(runID int64, attempt int) string {
+	return fmt.Sprintf("actions-run:%d:%d", runID, attempt)
+}
+
+// NewWorkflowRunCompletedOccurrence builds the occurrence for a completed run
+// attempt. at is when the attempt finished.
+func NewWorkflowRunCompletedOccurrence(data WorkflowRunCompletedData, at time.Time) events.Occurrence {
+	return events.Occurrence{
+		EventID:   WorkflowRunCompletedEventID(data.RunID, data.RunAttempt),
+		Name:      EventWorkflowRunCompleted,
+		Timestamp: at.UTC(),
+		Data:      data,
+	}
+}
 
 // ActionsEventArgs identifies the repository and, for individual resources,
 // the one ID required by the event's input schema.
@@ -54,8 +93,8 @@ type DeploymentEventData struct {
 
 func actionsRepoSchema() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
-		"owner": {Type: "string", Extra: map[string]any{"x-mcp-header": "owner"}},
-		"repo":  {Type: "string", Extra: map[string]any{"x-mcp-header": "repo"}},
+		"owner": withMCPHeader(&jsonschema.Schema{Type: "string"}, "owner"),
+		"repo":  withMCPHeader(&jsonschema.Schema{Type: "string"}, "repo"),
 	}
 }
 
@@ -111,6 +150,7 @@ func statusEventContract(name, description, id string) *events.Contract {
 var (
 	WorkflowRunRequestedContract      = workflowEventContract(EventWorkflowRunRequested, "Workflow run requested", "A new workflow run or rerun attempt was requested.")
 	WorkflowRunInProgressContract     = workflowEventContract(EventWorkflowRunInProgress, "Workflow run in progress", "A workflow run attempt was observed in progress.")
+	WorkflowRunCompletedContract      = workflowEventContract(EventWorkflowRunCompleted, "Workflow run completed", "A workflow run attempt finished. Emitted once per attempt of the run, so a rerun reports again with a higher run_attempt.")
 	WorkflowDispatchCompletedContract = workflowEventContract(EventWorkflowDispatchCompleted, "Workflow dispatch completed", "An attempt of a workflow_dispatch run finished.")
 
 	WorkflowJobQueuedContract     = statusEventContract(EventWorkflowJobQueued, "A watched workflow job entered the queue after subscription.", "job_id")

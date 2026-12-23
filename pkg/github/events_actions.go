@@ -13,19 +13,24 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
-// eventsClientFunc returns the REST client for the caller of the current
-// request, so a poll reads with exactly the access the caller's token grants.
-type eventsClientFunc func(ctx context.Context) (*gogithub.Client, error)
-
-func (f eventsClientFunc) resolve(ctx context.Context) (*gogithub.Client, error) {
-	client, err := f(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("creating GitHub client: %w", err)
-	}
-	if client == nil {
-		return nil, errors.New("no GitHub client is available")
-	}
-	return client, nil
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: WorkflowRunRequestedContract, reader: "actions_get"},
+			{contract: WorkflowRunInProgressContract, reader: "actions_get"},
+			{contract: WorkflowRunCompletedContract, reader: "actions_get"},
+			{contract: WorkflowDispatchCompletedContract, reader: "actions_get"},
+			{contract: WorkflowJobQueuedContract, reader: "actions_get"},
+			{contract: WorkflowJobWaitingContract, reader: "actions_get"},
+			{contract: WorkflowJobInProgressContract, reader: "actions_get"},
+			{contract: WorkflowJobCompletedContract, reader: "actions_get"},
+			{contract: CheckRunChangedContract, reader: "actions_get"},
+			{contract: CheckSuiteChangedContract, reader: "actions_get"},
+			{contract: DeploymentCreatedContract, reader: "actions_get"},
+			{contract: DeploymentStatusCreatedContract, reader: "actions_get"},
+		},
+		rest: restActionsEventBackends,
+	})
 }
 
 const (
@@ -293,10 +298,4 @@ func (s *actionsREST) pollRepositoryRuns(ctx context.Context, client *gogithub.C
 	result.Events = changes
 	result.State = encodeEventState(state)
 	return result, nil
-}
-
-func encodeEventState(state any) json.RawMessage {
-	// State contains only JSON-compatible primitives.
-	raw, _ := json.Marshal(state)
-	return raw
 }
