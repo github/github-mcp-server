@@ -68,8 +68,10 @@ do it.
   created issue response means the issue exists but its requested status was
   not applied. Correct it with `update_issue_status`, using the issue number from
   its URL, rather than creating another issue.
-- `sub_issue_id` on `sub_issue_write` — the internal identifier, which is not the issue
-  number. Read it from the issue rather than assuming the number will work.
+- For an existing child, call `issue_read` with `method` set to `get` and the child's
+  issue number. Read `issue.id` from structured output or modern text output.
+  Legacy text output uses a top-level `id`. Pass this database ID as
+  `sub_issue_id` to `sub_issue_write`. If the ID is missing, stop and ask for it.
 
 ## Confirm before filing
 

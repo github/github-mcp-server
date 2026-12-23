@@ -7580,3 +7580,27 @@ func Test_ListIssueTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestGetIssueDatabaseID(t *testing.T) {
+	for _, id := range []*int64{new(int64(5000000042)), nil} {
+		rest := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			GetReposIssuesByOwnerByRepoByIssueNumber: mockResponse(t, http.StatusOK, &github.Issue{ID: id, Number: new(42), Title: new("child")}),
+		})
+		deps := BaseDeps{RepoAccessCache: stubRepoAccessCache(nil, 15*time.Minute), Flags: stubFeatureFlags(nil)}
+		result, out, err := getIssue(context.Background(), mustNewGHClient(t, rest), deps, "owner", "repo", 42)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		structured, err := json.Marshal(out.Issue)
+		require.NoError(t, err)
+		for name, payload := range map[string]string{"text": result.Content[0].(*mcp.TextContent).Text, "structured": string(structured)} {
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(payload), &fields))
+			assert.Equal(t, "42", string(fields["number"]), name)
+			if id == nil {
+				assert.NotContains(t, fields, "id", name)
+			} else {
+				assert.Equal(t, "5000000042", string(fields["id"]), name)
+			}
+		}
+	}
+}

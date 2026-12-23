@@ -960,12 +960,14 @@ func getIssue(ctx context.Context, client *github.Client, deps ToolDependencies,
 	}
 
 	output := &IssueReadOutput{Method: "get", Issue: issueDetailsOutput(minimalIssue)}
+	output.Issue.ID = issue.ID
 	status := response.planningStatus()
 	output.Issue.Status = status
 	return MarshalledTextResult(struct {
 		MinimalIssue
+		ID     *int64               `json:"id,omitempty"`
 		Status *IssuePlanningStatus `json:"status"`
-	}{minimalIssue, status}), output, nil
+	}{minimalIssue, issue.ID, status}), output, nil
 }
 
 // applyIssueReadEnrichment populates the hierarchy relationship signals (has_parent/has_children,

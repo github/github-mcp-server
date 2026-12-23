@@ -561,7 +561,7 @@ func TestTypedConsolidatedIssueOutputs(t *testing.T) {
 		args map[string]any
 		text string
 	}{
-		{"issue_read", map[string]any{"method": "get", "issue_number": "1.0"}, `{"number":1,"title":"Subject","state":"open","html_url":"https://github.com/owner/repo/issues/1","assignees":[],"status":null}`},
+		{"issue_read", map[string]any{"method": "get", "issue_number": "1.0"}, `{"number":1,"title":"Subject","state":"open","html_url":"https://github.com/owner/repo/issues/1","assignees":[],"id":123,"status":null}`},
 		{"issue_read", map[string]any{"method": "get_comments", "issue_number": "1", "page": "0", "perPage": "0"}, `[{"id":42,"body":"hello","html_url":"https://github.com/owner/repo/issues/1#issuecomment-42"}]`},
 		{"issue_read", map[string]any{"method": "get_comments", "issue_number": 2}, `[]`},
 		{"issue_read", map[string]any{"method": "get_comments", "issue_number": 3}, `[]`},
