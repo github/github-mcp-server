@@ -181,6 +181,9 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 | `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
 | `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
 
+See [repository, Git and star events](repository-events.md) for the additional
+subscriptions, their read tools, REST sources and polling limits.
+
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
 ```
@@ -189,7 +192,7 @@ A run completes once per attempt, so a rerun reports again with a higher
 `run_attempt` and a new `eventId`. Every close, reopen, label or assignment
 change of an issue is its own occurrence, so repeated transitions are never
 collapsed. Pull requests share the issue number space but are never reported:
-subscribing to one fails with `NotFound`. Payloads carry identifiers and
+subscribing to one fails with `NotFound`. These two payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
 An event is offered only when the tool that reads the same data is available to
@@ -265,9 +268,9 @@ mid-stream. What changes is when the API is read:
 - While a repository's link is up, a poll that no delivery has touched, whose
   cursor is the one the last read returned, is answered without any API request,
   and `nextPollMs` is 5 seconds.
-- A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
-  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
-  of that issue or run read the API.
+- A relevant delivery (for example a closed issue, completed workflow run or
+  push) makes the next eligible poll read the API. A shared repository feed
+  still observes GitHub's `X-Poll-Interval`.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

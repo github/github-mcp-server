@@ -29,7 +29,7 @@ const (
 
 // ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
 // to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
+var ForwardedWebhookEvents = append([]string{"issues", "workflow_run"}, repositoryWebhookEvents...)
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -69,14 +69,15 @@ type EventForwarding struct {
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	subject string // e.g. "issue:<number>", "run:<id>" or "repo:<event>"
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
-	epoch  uint64
-	state  json.RawMessage
-	dirty  bool
-	readAt time.Time
-	usedAt time.Time
+	epoch   uint64
+	state   json.RawMessage
+	dirty   bool
+	readAt  time.Time
+	retryAt time.Time // earliest refresh of a shared repository feed
+	usedAt  time.Time
 }
 
 // NewEventForwarding starts webhook forwarding for the repositories events are
@@ -122,7 +123,11 @@ var forwardedTargets = map[string]forwardedTarget{
 func (ef *EventForwarding) Wrap(backends EventBackends) EventBackends {
 	wrapped := make(EventBackends, len(backends))
 	for name, backend := range backends {
-		if target, ok := forwardedTargets[name]; ok && backend.Poller != nil {
+		target, ok := forwardedTargets[name]
+		if !ok {
+			target, ok = repositoryForwardedTarget(name)
+		}
+		if ok && backend.Poller != nil {
 			backend.Poller = &forwardedPoller{ef: ef, read: backend.Poller, target: target}
 		}
 		wrapped[name] = backend
@@ -182,7 +187,7 @@ func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMess
 	}
 	sub.usedAt = now
 
-	if status.Up && sub.epoch == status.Epoch && !sub.dirty && state != nil &&
+	if status.Up && sub.epoch == status.Epoch && (!sub.dirty || now.Before(sub.retryAt)) && state != nil &&
 		bytes.Equal(sub.state, state) && now.Sub(sub.readAt) < forwardedReconcileInterval {
 		return true
 	}
@@ -203,6 +208,13 @@ func (ef *EventForwarding) read(key string, epoch uint64, result events.PollResu
 		return
 	}
 	sub.epoch, sub.state, sub.readAt = epoch, result.State, ef.now()
+	// Keep the hint pending while a feed is inside X-Poll-Interval. Reading
+	// its cached page now would clear the hint without consulting GitHub.
+	if strings.HasPrefix(sub.subject, "repo:") && !result.HasMore {
+		sub.retryAt = sub.readAt.Add(result.NextPoll)
+	} else {
+		sub.retryAt = time.Time{}
+	}
 	// A read that stopped short leaves events behind the cursor.
 	if result.HasMore {
 		sub.dirty = true
@@ -237,8 +249,7 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 }
 
 // deliverySubject names what a delivery may have changed, for the deliveries
-// that matter to a supported event: an issue's lifecycle actions and a workflow
-// run's completion. Other deliveries are ignored, so they never cause a read.
+// that matter to a supported event. Other deliveries never cause a read.
 func deliverySubject(d webhookforward.Delivery) (string, bool) {
 	switch d.Event {
 	case "issues":
@@ -263,6 +274,9 @@ func deliverySubject(d webhookforward.Delivery) (string, bool) {
 			return "", false
 		}
 		return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
+	}
+	if slices.Contains(repositoryWebhookEvents, d.Event) {
+		return "repo:" + d.Event, true
 	}
 	return "", false
 }

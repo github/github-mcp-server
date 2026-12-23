@@ -21,10 +21,12 @@ type EventBackends map[string]events.Backend
 // It is the OSS backend; a deployment with native delivery can supply other
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
-	return EventBackends{
+	backends := EventBackends{
 		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
 		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
 	}
+	registerRepositoryPollers(backends, client)
+	return backends
 }
 
 // eventDefinition ties an event type to the tool that reads the same data, so
@@ -38,10 +40,10 @@ type eventDefinition struct {
 	withheldInLockdown bool
 }
 
-var eventDefinitions = []eventDefinition{
+var eventDefinitions = append([]eventDefinition{
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
-}
+}, repositoryEventDefinitions...)
 
 // EventAccess describes what the current connection may read.
 type EventAccess struct {
