@@ -29,7 +29,7 @@ const (
 
 // ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
 // to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
+var ForwardedWebhookEvents = []string{"issues", "workflow_run", "pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"}
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -69,7 +69,7 @@ type EventForwarding struct {
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	subject string // repository-local routing key
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -107,6 +107,11 @@ func (ef *EventForwarding) Close(ctx context.Context) error {
 type forwardedTarget func(sub events.Subscription) (owner, repo, subject string, ok bool)
 
 var forwardedTargets = map[string]forwardedTarget{
+	EventPullRequestLifecycleChange:     forwardedPullTarget,
+	EventPullRequestReviewChange:        forwardedPullTarget,
+	EventPullRequestTimelineChange:      forwardedPullTarget,
+	EventPullRequestStateChange:         forwardedPullTarget,
+	EventPullRequestReviewCommentChange: forwardedPullTarget,
 	EventWorkflowRunCompleted: func(sub events.Subscription) (string, string, string, bool) {
 		args, ok := sub.Arguments.(WorkflowRunCompletedArgs)
 		return args.Owner, args.Repo, "run:" + strconv.FormatInt(args.RunID, 10), ok
@@ -222,15 +227,18 @@ func (ef *EventForwarding) evictOldest() {
 
 // onDelivery marks the subscriptions a webhook delivery may change.
 func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Delivery) {
-	subject, ok := deliverySubject(d)
-	if !ok {
+	subjects := pullDeliverySubjects(d)
+	if subject, ok := deliverySubject(d); ok {
+		subjects = append(subjects, subject)
+	}
+	if len(subjects) == 0 {
 		return
 	}
 	repoKey := strings.ToLower(owner + "/" + repo)
 	ef.mu.Lock()
 	defer ef.mu.Unlock()
 	for _, sub := range ef.subs {
-		if sub.repo == repoKey && sub.subject == subject {
+		if sub.repo == repoKey && slices.Contains(subjects, sub.subject) {
 			sub.dirty = true
 		}
 	}

@@ -180,6 +180,7 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 |-------|------------------------|-------------------|-----------|------------|
 | `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
 | `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
+| [Pull request events](pull-request-events.md) | `owner`, `repo`, plus `pull_number` for individual PRs | Lifecycle, reviews, timeline, state and review comments | See [sources and identifiers](pull-request-events.md) | `pull_request_read` |
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
@@ -188,17 +189,17 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 A run completes once per attempt, so a rerun reports again with a higher
 `run_attempt` and a new `eventId`. Every close, reopen, label or assignment
 change of an issue is its own occurrence, so repeated transitions are never
-collapsed. Pull requests share the issue number space but are never reported:
-subscribing to one fails with `NotFound`. Payloads carry identifiers and
+collapsed. Pull requests share the issue number space but are not reported by
+`issues.lifecycle.changed`: subscribing to one there fails with `NotFound`. Payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
 An event is offered only when the tool that reads the same data is available to
-the connection: `actions_get` for workflow runs and `issue_read` for issues.
+the connection: `actions_get` for workflow runs, `issue_read` for issues and
+`pull_request_read` for pull requests.
 Toolset selection, tool allowlists and exclusions, read-only mode and
 token-scope filtering therefore apply as they do to tools; enabling another
-tool of the toolset does not offer the event. Issue events are also withheld
-in lockdown mode, where `issue_read` restricts what it returns, so a locked
-down connection never receives issue data a normal read would withhold. Only
+tool of the toolset does not offer the event. Issue and pull request events are
+also withheld in lockdown mode, where the corresponding reads are restricted. Only
 the caller's own token is used to read GitHub, so a caller can never receive
 more than it could read with the tools.
 
@@ -265,9 +266,9 @@ mid-stream. What changes is when the API is read:
 - While a repository's link is up, a poll that no delivery has touched, whose
   cursor is the one the last read returned, is answered without any API request,
   and `nextPollMs` is 5 seconds.
-- A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
-  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
-  of that issue or run read the API.
+- A relevant delivery (for example an issue's `closed`, a workflow run's
+  `completed` or a pull request review's `submitted`) makes the next poll of
+  the affected subscription read the API.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

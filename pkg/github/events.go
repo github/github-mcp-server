@@ -22,8 +22,13 @@ type EventBackends map[string]events.Backend
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
 	return EventBackends{
-		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
-		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
+		EventWorkflowRunCompleted:           {Poller: newRESTWorkflowRunPoller(client)},
+		EventIssueLifecycleChange:           {Poller: newRESTIssueLifecyclePoller(client)},
+		EventPullRequestLifecycleChange:     {Poller: newRESTPullPoller(client, pollPullLifecycle)},
+		EventPullRequestReviewChange:        {Poller: newRESTPullPoller(client, pollPullReviews)},
+		EventPullRequestTimelineChange:      {Poller: newRESTPullPoller(client, pollPullTimeline)},
+		EventPullRequestStateChange:         {Poller: newRESTPullPoller(client, pollPullState)},
+		EventPullRequestReviewCommentChange: {Poller: newRESTPullPoller(client, pollPullComments)},
 	}
 }
 
@@ -41,6 +46,11 @@ type eventDefinition struct {
 var eventDefinitions = []eventDefinition{
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+	{contract: PullRequestLifecycleChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+	{contract: PullRequestReviewChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+	{contract: PullRequestTimelineChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+	{contract: PullRequestStateChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+	{contract: PullRequestReviewCommentChangedContract, reader: "pull_request_read", withheldInLockdown: true},
 }
 
 // EventAccess describes what the current connection may read.
@@ -82,8 +92,8 @@ func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenc
 // An event is offered only when the tool that reads the same data is
 // configured, read with ConfiguredTools because discovery requests narrow the
 // inventory they register. Toolset selection, tool allowlists, exclusions,
-// read-only mode and token-scope filtering therefore all apply. Issue events
-// are also withheld in lockdown mode, where reads of issue data are
+// read-only mode and token-scope filtering therefore all apply. Issue and pull
+// request events are withheld in lockdown mode, where reads are
 // restricted. Polls then run with the caller's own client, so what a caller can
 // receive is what the token can read.
 func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) (*events.Publisher, error) {
