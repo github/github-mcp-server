@@ -1,0 +1,548 @@
+package github
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/github/github-mcp-server/v2/pkg/events"
+	gogithub "github.com/google/go-github/v92/github"
+)
+
+// Many things the account, team, governance and notification events report
+// have no change feed in the REST API: the list of an organization's members,
+// the rulesets of a repository, a user's followers. A set event reads the whole
+// set on every poll and reports what differs from the set in the client's
+// cursor, so a transition is reported exactly once however long ago it
+// happened and however many polls were missed.
+//
+// What the cursor carries is a fingerprint of each entry, not the entry. That
+// is enough to tell an entry was added, removed or changed, and small enough
+// for the cursor: keys are delta-encoded integers where possible and each
+// entry's version is 24 bits, so a change goes unnoticed with a probability of
+// about one in sixteen million. A set too large for a cursor is held in this
+// process instead; a cursor whose set is no longer held (after a restart, or
+// when it was evicted) is re-established from the current set and the poll is
+// marked truncated, which is the extension's way of saying events may have been
+// missed.
+
+const (
+	// maxTrackedSetPages bounds the pages one poll reads of a set, and so the
+	// size of a set that can be tracked: maxTrackedSetPages * accountsPerPage.
+	maxTrackedSetPages = 10
+	// maxInlineSnapshotBytes is the largest encoded snapshot carried in a
+	// cursor. Base64 in the cursor's state, and again around the whole cursor,
+	// keeps the result under events.MaxCursorLength.
+	maxInlineSnapshotBytes = 900
+	// maxSpilledSnapshots and maxSpilledItems bound the sets held in memory for
+	// cursors too small to carry them.
+	maxSpilledSnapshots = 256
+	maxSpilledItems     = 250_000
+	// maxRemovalChecks bounds the reads one poll spends confirming that entries
+	// left a window.
+	maxRemovalChecks = 20
+
+	setVersionMask uint32 = 1<<24 - 1
+)
+
+// setSnapshot maps each entry's key to its version.
+type setSnapshot map[string]uint32
+
+// setEntry is one entry of a set as just read: its version, and whatever the
+// occurrence reporting it needs to say about it.
+type setEntry struct {
+	Version uint32
+	Info    any
+}
+
+// setFetched is the set as just read.
+type setFetched struct {
+	Entries map[string]setEntry
+	// Window reports that Entries is only the front of the set, so an entry
+	// that is missing may have been pushed out rather than removed.
+	Window bool
+	// Missing reports that what the subscription watches does not exist. It
+	// fails the first poll with NotFound; afterwards the set is empty.
+	Missing bool
+	// PollHint is how long GitHub asks pollers to wait; zero for none.
+	PollHint time.Duration
+}
+
+func (f setFetched) snapshot() setSnapshot {
+	out := make(setSnapshot, len(f.Entries))
+	for k, e := range f.Entries {
+		out[k] = e.Version & setVersionMask
+	}
+	return out
+}
+
+const (
+	setAdded   = "added"
+	setRemoved = "removed"
+	setChanged = "changed"
+)
+
+// setChange is one difference between the set in a cursor and the current set.
+type setChange struct {
+	Kind string
+	Key  string
+	// Old is the version in the cursor, for removed and changed entries.
+	Old uint32
+	// New is the current entry, for added and changed entries.
+	New setEntry
+}
+
+// fingerprint24 summarizes parts as a 24-bit version.
+func fingerprint24(parts ...string) uint32 {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return uint32(sum[0])<<16 | uint32(sum[1])<<8 | uint32(sum[2])
+}
+
+// diffSets lists what differs between the cursor's set and the current one,
+// ordered by key so that the same two sets always give the same changes in the
+// same order.
+func diffSets(prev setSnapshot, cur map[string]setEntry) []setChange {
+	var changes []setChange
+	for key, entry := range cur {
+		old, ok := prev[key]
+		switch {
+		case !ok:
+			changes = append(changes, setChange{Kind: setAdded, Key: key, New: entry})
+		case old != entry.Version&setVersionMask:
+			changes = append(changes, setChange{Kind: setChanged, Key: key, Old: old, New: entry})
+		}
+	}
+	for key, old := range prev {
+		if _, ok := cur[key]; !ok {
+			changes = append(changes, setChange{Kind: setRemoved, Key: key, Old: old})
+		}
+	}
+	keys := make([]string, 0, len(changes))
+	for _, c := range changes {
+		keys = append(keys, c.Key)
+	}
+	order := orderedSetKeys(keys)
+	rank := make(map[string]int, len(order))
+	for i, k := range order {
+		rank[k] = i
+	}
+	slices.SortFunc(changes, func(a, b setChange) int { return rank[a.Key] - rank[b.Key] })
+	return changes
+}
+
+func applySetChange(next setSnapshot, c setChange) {
+	if c.Kind == setRemoved {
+		delete(next, c.Key)
+		return
+	}
+	next[c.Key] = c.New.Version & setVersionMask
+}
+
+// parseSetKey returns the integer a key spells, if it spells one canonically.
+func parseSetKey(key string) (int64, bool) {
+	n, err := strconv.ParseInt(key, 10, 64)
+	return n, err == nil && n >= 0 && strconv.FormatInt(n, 10) == key
+}
+
+// orderedSetKeys sorts keys numerically when every key is an integer and
+// lexically otherwise.
+func orderedSetKeys(keys []string) []string {
+	out := slices.Clone(keys)
+	numeric := true
+	for _, k := range out {
+		if _, ok := parseSetKey(k); !ok {
+			numeric = false
+			break
+		}
+	}
+	if numeric {
+		slices.SortFunc(out, func(a, b string) int {
+			x, _ := parseSetKey(a)
+			y, _ := parseSetKey(b)
+			switch {
+			case x < y:
+				return -1
+			case x > y:
+				return 1
+			}
+			return 0
+		})
+	} else {
+		slices.Sort(out)
+	}
+	return out
+}
+
+const (
+	snapshotNumeric   = 1
+	snapshotVersioned = 2
+)
+
+// encodeSetSnapshot packs a snapshot: a flags byte, the entry count, then each
+// key (a varint distance from the previous integer key, or a length-prefixed
+// string) and, when any entry has a version, every entry's version in three
+// bytes.
+func encodeSetSnapshot(s setSnapshot) []byte {
+	keys := make([]string, 0, len(s))
+	for k := range s {
+		keys = append(keys, k)
+	}
+	keys = orderedSetKeys(keys)
+
+	var flags byte
+	numeric := true
+	for _, k := range keys {
+		if _, ok := parseSetKey(k); !ok {
+			numeric = false
+		}
+		if s[k] != 0 {
+			flags |= snapshotVersioned
+		}
+	}
+	if numeric {
+		flags |= snapshotNumeric
+	}
+
+	out := []byte{flags}
+	out = binary.AppendUvarint(out, uint64(len(keys)))
+	var previous int64
+	for _, k := range keys {
+		if numeric {
+			n, _ := parseSetKey(k)
+			out = binary.AppendVarint(out, n-previous)
+			previous = n
+		} else {
+			out = binary.AppendVarint(out, int64(len(k)))
+			out = append(out, k...)
+		}
+		if flags&snapshotVersioned != 0 {
+			var version [4]byte
+			binary.BigEndian.PutUint32(version[:], s[k])
+			out = append(out, version[1:]...)
+		}
+	}
+	return out
+}
+
+var errSnapshotCorrupt = errors.New("snapshot is not valid")
+
+func decodeSetSnapshot(b []byte) (setSnapshot, error) {
+	if len(b) < 2 {
+		return nil, errSnapshotCorrupt
+	}
+	flags := b[0]
+	count, n := binary.Uvarint(b[1:])
+	if n <= 0 || count > maxSpilledItems {
+		return nil, errSnapshotCorrupt
+	}
+	b = b[1+n:]
+	out := make(setSnapshot, count)
+	var previous int64
+	for range count {
+		var key string
+		if flags&snapshotNumeric != 0 {
+			delta, n := binary.Varint(b)
+			if n <= 0 || delta < 0 || delta > 1<<62 {
+				return nil, errSnapshotCorrupt
+			}
+			b = b[n:]
+			previous += delta
+			key = strconv.FormatInt(previous, 10)
+		} else {
+			length, n := binary.Varint(b)
+			if n <= 0 || length < 0 || length > int64(len(b)-n) {
+				return nil, errSnapshotCorrupt
+			}
+			end := n + int(length)
+			key = string(b[n:end])
+			b = b[end:]
+		}
+		var version uint32
+		if flags&snapshotVersioned != 0 {
+			if len(b) < 3 {
+				return nil, errSnapshotCorrupt
+			}
+			version = uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
+			b = b[3:]
+		}
+		out[key] = version
+	}
+	if len(b) != 0 {
+		return nil, errSnapshotCorrupt
+	}
+	return out, nil
+}
+
+// setSpill holds the sets of cursors too small to carry them. A cursor names
+// its entry with a random reference, so one caller cannot read another's set
+// without holding the cursor, and the entry is also tied to its subscription.
+// Entries are immutable, so repeating a poll with an old cursor still finds
+// the set that cursor described.
+type setSpill struct {
+	mu      sync.Mutex
+	entries map[string]*spilledSet
+	order   []string // oldest first
+	items   int
+}
+
+type spilledSet struct {
+	subscription string
+	snapshot     setSnapshot
+}
+
+var setSpillStore = &setSpill{entries: map[string]*spilledSet{}}
+
+func (s *setSpill) put(subscription string, snapshot setSnapshot) string {
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	ref := base64.RawURLEncoding.EncodeToString(buf)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[ref] = &spilledSet{subscription: subscription, snapshot: snapshot}
+	s.order = append(s.order, ref)
+	s.items += len(snapshot)
+	for len(s.order) > 1 && (len(s.order) > maxSpilledSnapshots || s.items > maxSpilledItems) {
+		oldest := s.order[0]
+		s.order = s.order[1:]
+		s.items -= len(s.entries[oldest].snapshot)
+		delete(s.entries, oldest)
+	}
+	return ref
+}
+
+func (s *setSpill) get(ref, subscription string) (setSnapshot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[ref]
+	if !ok || entry.subscription != subscription {
+		return nil, false
+	}
+	return entry.snapshot, true
+}
+
+// setState is the position of a set subscription.
+type setState struct {
+	// Inline is the encoded snapshot, when it fits in a cursor.
+	Inline string `json:"s,omitempty"`
+	// Ref names the snapshot held in this process, when it does not.
+	Ref string `json:"r,omitempty"`
+	// Seq numbers the batches of changes reported so far. It starts from the
+	// time the subscription began, so event IDs differ between subscriptions to
+	// the same set, and it is the same however often one cursor is polled.
+	Seq int64 `json:"q"`
+}
+
+func newSetState(subscription string, snapshot setSnapshot, seq int64) json.RawMessage {
+	state := setState{Seq: seq}
+	if encoded := encodeSetSnapshot(snapshot); len(encoded) <= maxInlineSnapshotBytes {
+		state.Inline = base64.RawURLEncoding.EncodeToString(encoded)
+	} else {
+		state.Ref = setSpillStore.put(subscription, snapshot)
+	}
+	return encodeEventState(state)
+}
+
+// loadSetState returns the snapshot a cursor describes. held is false when the
+// cursor names a snapshot this process no longer has.
+func loadSetState(raw json.RawMessage, subscription string) (snapshot setSnapshot, seq int64, held bool, err error) {
+	var state setState
+	if err := json.Unmarshal(raw, &state); err != nil || (state.Inline == "") == (state.Ref == "") {
+		return nil, 0, false, errSnapshotCorrupt
+	}
+	if state.Ref != "" {
+		snapshot, held = setSpillStore.get(state.Ref, subscription)
+		return snapshot, state.Seq, held, nil
+	}
+	encoded, err := base64.RawURLEncoding.DecodeString(state.Inline)
+	if err != nil {
+		return nil, 0, false, errSnapshotCorrupt
+	}
+	snapshot, err = decodeSetSnapshot(encoded)
+	return snapshot, state.Seq, err == nil, err
+}
+
+// setBatch is the batch of changes one poll reports.
+type setBatch struct {
+	// Number identifies the batch within the subscription: the same cursor
+	// always yields the same number, and each batch that reports something has
+	// a higher one.
+	Number int64
+	// At is when the set was read.
+	At      time.Time
+	changes map[string]setChange
+}
+
+// Change returns the change to key in this batch, if there is one.
+func (b setBatch) Change(key string) (setChange, bool) {
+	c, ok := b.changes[key]
+	return c, ok
+}
+
+// setSource is what a set event supplies: how to read its set and how to turn
+// a difference into an occurrence.
+type setSource[A any] struct {
+	// fetch reads the whole current set, or a window of it.
+	fetch func(ctx context.Context, client *gogithub.Client, args A) (setFetched, error)
+	// occur builds the occurrence for a change. ok is false for a change that
+	// is tracked but not reported.
+	occur func(args A, change setChange, batch setBatch) (occurrence events.Occurrence, ok bool)
+	// confirmRemoved, for a windowed set, reports which of the entries missing
+	// from the window really left the set. The rest were pushed out of the
+	// window and are dropped without an occurrence.
+	confirmRemoved func(ctx context.Context, client *gogithub.Client, args A, keys []string) (gone map[string]bool, err error)
+}
+
+type setPoller[A any] struct {
+	client eventsClientFunc
+	source setSource[A]
+}
+
+func newSetPoller[A any](client eventsClientFunc, source setSource[A]) events.Poller {
+	return &setPoller[A]{client: client, source: source}
+}
+
+// Poll implements events.Poller.
+func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	args, ok := sub.Arguments.(A)
+	if !ok {
+		return events.PollResult{}, fmt.Errorf("event %q: backend expects %T arguments, got %T", sub.Event, *new(A), sub.Arguments)
+	}
+	client, err := p.client.resolve(ctx)
+	if err != nil {
+		return events.PollResult{}, err
+	}
+	fetched, err := p.source.fetch(ctx, client, args)
+	if err != nil {
+		return events.PollResult{}, err
+	}
+	now := time.Now()
+
+	baseline := func(seq int64, truncated bool) events.PollResult {
+		return events.PollResult{
+			State:     newSetState(sub.Key, fetched.snapshot(), seq),
+			Truncated: truncated,
+			NextPoll:  fetched.PollHint,
+		}
+	}
+	if req.State == nil {
+		if fetched.Missing {
+			return events.PollResult{}, events.NotFound("subscription", "subscription target not found or not accessible")
+		}
+		return baseline(now.Unix(), false), nil
+	}
+	prev, seq, held, err := loadSetState(req.State, sub.Key)
+	if err != nil {
+		return events.PollResult{}, events.InvalidParams("cursor does not match this subscription")
+	}
+	if !held {
+		// The position was held in a process that no longer has it, so what
+		// changed since is unknown. Resume from the current set.
+		return baseline(seq, true), nil
+	}
+
+	changes := diffSets(prev, fetched.Entries)
+	if len(changes) == 0 {
+		return events.PollResult{State: req.State, NextPoll: fetched.PollHint}, nil
+	}
+
+	// An entry missing from a window may only have been pushed out of it.
+	deferred := map[string]bool{}
+	dropped := map[string]bool{}
+	if fetched.Window && p.source.confirmRemoved != nil {
+		var removed []string
+		for _, c := range changes {
+			if c.Kind == setRemoved {
+				removed = append(removed, c.Key)
+			}
+		}
+		if len(removed) > maxRemovalChecks {
+			for _, key := range removed[maxRemovalChecks:] {
+				deferred[key] = true
+			}
+			removed = removed[:maxRemovalChecks]
+		}
+		gone, err := p.source.confirmRemoved(ctx, client, args, removed)
+		if err != nil {
+			return events.PollResult{}, err
+		}
+		for _, key := range removed {
+			if !gone[key] {
+				dropped[key] = true
+			}
+		}
+	}
+
+	result := events.PollResult{NextPoll: fetched.PollHint}
+	next := maps.Clone(prev)
+	batch := setBatch{Number: seq + 1, At: now, changes: make(map[string]setChange, len(changes))}
+	for _, c := range changes {
+		batch.changes[c.Key] = c
+	}
+	for _, c := range changes {
+		switch {
+		case deferred[c.Key]:
+			result.HasMore = true
+			continue
+		case dropped[c.Key]:
+			applySetChange(next, c)
+			continue
+		}
+		occurrence, report := p.source.occur(args, c, batch)
+		if report {
+			if len(result.Events) == req.MaxEvents {
+				result.HasMore = true
+				break
+			}
+			result.Events = append(result.Events, occurrence)
+		}
+		applySetChange(next, c)
+	}
+	if len(result.Events) > 0 {
+		seq = batch.Number
+	}
+	result.State = newSetState(sub.Key, next, seq)
+	return result, nil
+}
+
+// errSetTooLarge reports a set bigger than a poll can read.
+func errSetTooLarge(what string) error {
+	limit := maxTrackedSetPages * accountsPerPage
+	return events.ResourceExhausted(
+		fmt.Sprintf("%s has more than %d entries, which is too many to track by polling", what, limit),
+		"tracked_set_size", limit)
+}
+
+// accountsReadSet reads every page of a list, failing when it is longer than a
+// poll can track, and returns the entries keyed by key.
+func accountsReadSet[T any](ctx context.Context, client *gogithub.Client, path string, what, operation, target string, allowMissing bool, entry func(T) (key string, e setEntry, ok bool)) (entries map[string]setEntry, first accountsPage, found bool, err error) {
+	items, first, found, more, err := accountsListAll[T](ctx, client, path, maxTrackedSetPages, operation, target, allowMissing)
+	if err != nil {
+		return nil, accountsPage{}, false, err
+	}
+	if more {
+		return nil, accountsPage{}, false, errSetTooLarge(what)
+	}
+	entries = make(map[string]setEntry, len(items))
+	for _, item := range items {
+		if key, e, ok := entry(item); ok {
+			entries[key] = e
+		}
+	}
+	return entries, first, found, nil
+}

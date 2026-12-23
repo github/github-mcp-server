@@ -1,0 +1,234 @@
+# Events: notifications, organizations, teams, users and governance
+
+These events extend [MCP events](../feature-flags.md#mcp-events) to the account
+side of GitHub: the authenticated user's notifications, organization and team
+membership, followers, profiles, and rulesets and custom properties. They need
+the `events` feature flag and are polled with `events/poll` exactly like the
+workflow run and issue events; nothing here changes how clients subscribe.
+
+An agent can subscribe to `notifications.inbox.updated` as one general
+"something happened to me" feed (review requests, mentions, assignments, CI
+activity) instead of running its own read loop, and add the other events for
+the specific changes it must react to.
+
+Every event is read from the GitHub REST API with the caller's own token. No
+event is ever built from a webhook payload (see [webhook
+hints](#webhook-wake-up-hints)). Payloads carry identifiers and outcomes, never
+free text such as titles, names, descriptions, branch names or property values:
+read them with the matching tool when needed.
+
+## Events
+
+Each event is offered only when the tool that reads the same data is available
+to the connection, so toolset selection, allowlists, exclusions, read-only mode
+and token-scope filtering apply as they do to tools. Enabling another tool of
+the toolset does not offer the event.
+
+### Notifications (`notifications` toolset)
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
+|-------|------------------------|-------------------|-----------|------------|--------|
+| `notifications.inbox.updated` | optional `reasons`, `owner` and `repo` together, `participating` | `thread_id`, `reason`, `owner`, `repo`, `subject_type`, `subject_number` (issues and pull requests), `unread` | `notification:<thread_id>:<updated_at unix>` | `list_notifications` | `GET /notifications` (or `/repos/{owner}/{repo}/notifications`) with `all=true&since=` |
+| `notifications.inbox.read` | optional `owner` and `repo` together | `thread_id` | `notification:<thread_id>:read:<batch>` | `list_notifications` | first page of the unread list; leavers confirmed with `GET /notifications/threads/{id}` |
+| `notifications.thread.changed` | `thread_id` | `thread_id`, `action` (`updated`, `read`, `done`, `subscribed`, `ignored`, `unsubscribed`), `reason` for `updated` | `notification:<thread_id>:<updated_at unix>` for `updated`, `…:<action>:<batch>`, `…:done` | `get_notification_details` | `GET /notifications/threads/{id}` and `…/subscription` |
+| `notifications.repository_subscription.changed` | `owner`, `repo` | `owner`, `repo`, `action` (`subscribed`, `ignored`, `unsubscribed`) | `repo-subscription:<owner/repo>:<action>:<batch>` | `list_notifications` | `GET /repos/{owner}/{repo}/subscription` |
+
+`notifications.inbox.updated` reports a thread each time it has new activity,
+whatever the reason (`review_requested`, `mention`, `team_mention`, `assign`,
+`author`, `comment`, `ci_activity`, `state_change`, `subscribed`,
+`security_alert` and so on). `reasons` filters by them, and `participating`
+limits it to threads the user takes part in. Marking a thread read does not move
+its `updated_at`, so it is not an update; `notifications.inbox.read` and
+`notifications.thread.changed` report it.
+
+The notifications API is built for polling and these pollers follow it:
+
+- Reads are conditional requests (`If-None-Match` with the ETag the API sent;
+  `If-Modified-Since` is sent too, but was observed to be ignored for
+  notifications). A quiet inbox answers `304 Not Modified`, which GitHub does
+  not count against the primary rate limit.
+- `X-Poll-Interval` (60 seconds for notifications) becomes `nextPollMs`, so a
+  client that waits as told never polls faster than GitHub asks.
+- The list is not ordered by time, so a poll asks for everything updated since
+  the cursor's second and reads up to 5 pages. If more pages remain, the poll
+  reports `truncated: true`.
+
+### Organizations (`orgs` toolset)
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
+|-------|------------------------|-------------------|-----------|------------|--------|
+| `orgs.membership.changed` | `org`, optional `username` | `org`, `action` (`invited`, `added`, `removed`, `invitation_closed`, `role_changed`), `user_id` or `invitation_id`, `login`, `role` | `org-membership:<org>:<u<id>|i<id>|login>:<action>:<batch>` | `search_orgs` | `GET /orgs/{org}/members?role=all` and `role=admin`, `GET /orgs/{org}/invitations`; with `username`, `GET /orgs/{org}/memberships/{username}` |
+| `orgs.my_membership.changed` | none | `org_id`, `org`, `action` (as above), `role` | `my-org-membership:<org_id>:<action>:<batch>` | `search_orgs` | `GET /user/memberships/orgs` |
+
+An accepted invitation is reported as `invitation_closed` for the invitation and
+`added` for the new member, in one poll. `login` is not set for `removed`, as the
+person is no longer listed. Pending invitations are visible only to organization
+owners; for anyone else the invitation list is skipped and only members are
+reported.
+
+### Teams (`context` toolset)
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
+|-------|------------------------|-------------------|-----------|------------|--------|
+| `teams.team.changed` | `org` | `org`, `team_id`, `slug`, `action` (`created`, `updated`, `deleted`) | `team:<org>:<team_id>:<action>:<batch>` | `get_teams` | `GET /orgs/{org}/teams` |
+| `teams.membership.changed` | `org`, `team_slug`, optional `username` | `org`, `team_slug`, `action` (as for organizations), `user_id` or `invitation_id`, `login`, `role` (`member`, `maintainer`) | `team-membership:<org/team>:<…>:<action>:<batch>` | `get_team_members` | `GET /orgs/{org}/teams/{slug}/members?role=all` and `role=maintainer`, `…/invitations`; with `username`, `…/memberships/{username}` |
+| `teams.my_membership.changed` | none | `team_id`, `org`, `slug`, `action` (`added`, `removed`) | `my-team-membership:<team_id>:<action>:<batch>` | `get_teams` | `GET /user/teams` |
+| `teams.repository.changed` | `org`, `team_slug` | `org`, `team_slug`, `action` (`added`, `removed`, `permission_changed`), `repository_id`, `repository`, `permission` | `team-repository:<org/team>:<repository_id>:<action>:<batch>` | `get_teams` | `GET /orgs/{org}/teams/{slug}/repos` |
+
+`teams.team.changed` reports a team edit (name, description, privacy,
+notification setting, permission or parent) as `updated`. Members of child teams
+count as members of the parent, as in the API.
+
+### Users (`users` and `context` toolsets)
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
+|-------|------------------------|-------------------|-----------|------------|--------|
+| `users.follower.changed` | optional `username` (the authenticated user by default) | `username`, `action` (`gained`, `lost`), `user_id`, `login` | `users.follower.changed:<username>:<user_id>:<action>:<batch>` | `search_users` | `GET /user/followers` or `/users/{username}/followers` |
+| `users.following.changed` | optional `username` | `username`, `action` (`followed`, `unfollowed`), `user_id`, `login` | `users.following.changed:<username>:<user_id>:<action>:<batch>` | `search_users` | `GET /user/following` or `/users/{username}/following` |
+| `users.profile.changed` | optional `username` | `username`, `user_id`, `field` | `profile:<username>:<field>:<batch>` | `get_me` | `GET /user` or `/users/{username}` |
+
+`users.profile.changed` watches `login`, `name`, `company`, `blog`, `location`,
+`email`, `hireable`, `bio` and `twitter_username`, and for the authenticated
+user `two_factor_authentication` and `plan` (by name). Each changed field is its
+own occurrence and never carries its value. A user who is renamed or deleted can
+no longer be found by login, and the subscription then fails with `NotFound`.
+
+### Governance (`governance` toolset)
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
+|-------|------------------------|-------------------|-----------|------------|--------|
+| `governance.ruleset.changed` | `level` (`repository`, `organization`, `enterprise`) with `owner` and `repo`, `org` or `enterprise` | `level`, `scope`, `ruleset_id`, `action` (`created`, `updated`, `deleted`), `enforcement` | `ruleset:<id>:created:<created_at unix>`, `ruleset:<id>:updated:<updated_at unix>`, `ruleset:<id>:deleted` | `repository_ruleset_read` | `GET /repos/{owner}/{repo}/rulesets?includes_parents=false`, `/orgs/{org}/rulesets`, `/enterprises/{enterprise}/rulesets` |
+| `governance.rule_suite.evaluated` | `level` (`repository`, `organization`) with `owner` and `repo` or `org`, optional `result` (`pass`, `fail`, `bypass`) | `level`, `scope`, `rule_suite_id`, `result`, `evaluation_result`, `before_sha`, `after_sha`, `repository_id`, `repository`, `actor_id` | `rule-suite:<id>` | `repository_ruleset_read` | `GET …/rulesets/rule-suites` with `time_period` chosen from the cursor's age |
+| `governance.custom_property.changed` | `level` (`organization`, `enterprise`) with `org` or `enterprise` | `level`, `scope`, `property_name`, `action` (`created`, `updated`, `deleted`) | `custom-property:<scope>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /orgs/{org}/properties/schema`, `/enterprises/{enterprise}/properties/schema` |
+| `governance.repository_properties.changed` | `owner`, `repo` | `owner`, `repo`, `property_name`, `action` (`set`, `updated`, `unset`) | `repo-property:<owner/repo>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /repos/{owner}/{repo}/properties/values` |
+
+A repository is watched for the rulesets defined on it. Rulesets it inherits
+from its organization are watched at the organization level. Reading rule
+suites needs administrator access.
+
+```json
+{"name":"notifications.inbox.updated","arguments":{"reasons":["review_requested","mention"]},"cursor":null,"maxEvents":50}
+```
+
+## Set events and their cursors
+
+Most of these events have no change feed in the REST API: it lists the current
+members, teams, rulesets or followers, and nothing says what changed. Those
+events are *set events*. Each poll reads the current set and reports what
+differs from the set remembered in the client's cursor, so a change is reported
+exactly once however long ago it happened and however many polls were missed.
+
+- A new subscription (`cursor: null`) records the current set and reports
+  nothing.
+- The cursor holds a fingerprint of each entry, not the entry: integer keys are
+  delta-encoded and each version is 24 bits, so a change goes unnoticed with a
+  probability of about one in sixteen million. A set that does not fit in a
+  cursor (more than about 900 bytes encoded, such as a few hundred followers) is
+  held in server memory, and the cursor carries a random reference tied to the
+  subscription.
+- Changes are reported in key order, so the same two sets always give the same
+  occurrences. `eventId`s end in a per-subscription batch number carried by the
+  cursor, so polling again with the same cursor repeats the same `eventId`s, and
+  two subscriptions to the same set never share them.
+- At most 1000 entries are tracked. A larger set fails with
+  `ResourceExhausted` (`tracked_set_size`) instead of silently missing changes.
+  Subscribe to one person with `username` (`orgs.membership.changed` and
+  `teams.membership.changed`) when the organization or team is bigger.
+- `maxAgeMs` has no effect on set events, which carry no timestamps.
+- A cursor whose in-memory set is gone (a restart, eviction, or a request that
+  reached another replica of a multi-instance HTTP deployment) restarts from the
+  current set and the poll reports `truncated: true`: re-read state with a tool.
+
+A poll that finds no change returns the same cursor and reads the API with
+conditional requests, so it usually costs a `304`. Responses are remembered per
+caller token (by a hash of it, on a server that sees tokens per request), and a
+remembered body is only used when GitHub answers `304` to a request carrying its
+validators.
+
+## Webhook wake-up hints
+
+With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional)
+on, a webhook can wake a poll early. It is only a hint: an occurrence always
+comes from the REST poller, so event IDs, payloads and cursors are the same with
+and without forwarding.
+
+A repository's hook subscribes to `repository_ruleset` and
+`custom_property_values`. An organization's hook subscribes to `custom_property`,
+`membership`, `organization`, `repository_ruleset` and `team`, which GitHub
+delivers to organization webhooks. It is created only for an organization
+owner's token with the `admin:org_hook` scope; without that, the organization's
+events are polled exactly as without the flag.
+
+| Webhook event (actions) | Received by | Wakes the poll of |
+|-------------------------|-------------|-------------------|
+| `repository_ruleset` (`created`, `edited`, `deleted`) | repository hook | `governance.ruleset.changed` for that repository |
+| `repository_ruleset` | organization hook | `governance.ruleset.changed` for the organization |
+| `custom_property_values` (`updated`) | repository hook | `governance.repository_properties.changed` |
+| `custom_property` (`created`, `updated`, `deleted`, `promoted_to_enterprise`) | organization hook | `governance.custom_property.changed` for the organization |
+| `organization` (`member_added`, `member_invited`, `member_removed`) | organization hook | `orgs.membership.changed` |
+| `team` (`created`, `edited`, `deleted`) | organization hook | `teams.team.changed` |
+| `team` (`edited`, `deleted`, `added_to_repository`, `removed_from_repository`) | organization hook | `teams.repository.changed` for the team the delivery names |
+| `team` (`deleted`) and `membership` (`added`, `removed`) | organization hook | `teams.membership.changed` for the team the delivery names |
+
+These are not forwarded, so their events are polled:
+
+- Notifications, thread and repository subscriptions, followers, following,
+  profiles, rule suites, and a user's own organization and team memberships have
+  no webhook.
+- Enterprise rulesets and custom properties: the forwarder does not create
+  enterprise hooks.
+- `member` is for repository collaborators, not organization members.
+- Changes with no delivery of their own, such as a member's organization role
+  or a team member becoming a maintainer. A covered subscription is still read
+  from the API at least every five minutes, so they are seen then.
+
+An organization delivery only wakes subscriptions to that organization, and a
+repository delivery only that repository's, even though both hooks can name the
+same webhook event.
+
+## Limits and what polling cannot tell apart
+
+These are documented rather than hidden, because each can look like an event
+that did not happen:
+
+- **Not found reads as absent.** The repository subscription and single-person
+  membership endpoints answer `404` for "not subscribed", "not a member", "the
+  repository does not exist" and "you cannot see it", so all of them are
+  reported as `unsubscribed` or `removed`. Subscriptions that must exist
+  (a thread, an organization, a team, a user) fail with `NotFound` at the first
+  poll instead.
+- **`done` versus deleted.** A notification thread marked done and a thread that
+  was deleted both answer `404`; both are reported as `done`. Unsubscribing and
+  a thread disappearing are told apart only when the thread itself still exists.
+- **Unread window.** `notifications.inbox.read` watches the 100 most recent
+  unread threads. A thread pushed out of that window by newer ones is confirmed
+  against the thread itself (at most 20 reads per poll, the rest on the next
+  poll with `hasMore`) and is not reported as read unless it was.
+- **Same-second replay.** A notification updated in the same second a
+  subscription began can be reported as an update once; the API's timestamps
+  have one-second resolution.
+- **Rule suite history.** The API keeps a month of rule suites. A cursor older
+  than that reports `truncated: true`.
+- **Invitations.** Pending organization invitations are visible to owners only
+  and team invitations to maintainers; without access, only members are
+  reported.
+- **No names for leavers.** Members, followers, teams and repositories that
+  left are reported by ID, because they are no longer listed.
+- **Reversals.** A change and its reversal between two polls, such as a member
+  removed and re-added, are not reported: only the difference between the
+  cursor's set and the current one is.
+
+## What is not covered
+
+- Webhook hints for the events that have no webhook, and for enterprises (see
+  above); those are polled.
+- Organization membership and team sets of more than 1000 entries, except per
+  person.
+- The enterprise audit log, which would give a complete organization change
+  feed but is Enterprise-only.
+- Data that no tool of these toolsets reads or acts on: pending repository
+  invitations for the user, blocked users, and account credentials such as
+  emails and keys (the last deliberately, as they are sensitive). Notifications
+  for those arrive through `notifications.inbox.updated`.
+- Search results (`search_users`, `search_orgs`), which are queries, not objects
+  with a lifecycle.

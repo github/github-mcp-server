@@ -104,11 +104,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 5 {
-			body := map[string]any{"number": number}
+			body := map[string]any{"number": number, "id": 1000 + number}
 			if issue.pullRequest {
 				body["pull_request"] = map[string]any{"url": "https://example.test/pull"}
 			}
 			_ = json.NewEncoder(w).Encode(body)
+			return
+		}
+		if parts[5] != "events" {
+			// Comments, sub-issues and field values: none to report.
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		f.serveIssueEvents(w, r, issue)

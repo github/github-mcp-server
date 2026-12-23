@@ -154,6 +154,8 @@ type forwardedSub struct {
 	dirty  bool
 	readAt time.Time
 	usedAt time.Time
+
+	retryAt time.Time // earliest refresh of a shared repository feed
 }
 
 // NewEventForwarding starts webhook forwarding for the repositories events are
@@ -250,7 +252,7 @@ func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMess
 	}
 	sub.usedAt = now
 
-	if status.Up && sub.epoch == status.Epoch && !sub.dirty && state != nil &&
+	if status.Up && sub.epoch == status.Epoch && (!sub.dirty || now.Before(sub.retryAt)) && state != nil &&
 		bytes.Equal(sub.state, state) && now.Sub(sub.readAt) < forwardedReconcileInterval {
 		return true
 	}
@@ -271,6 +273,12 @@ func (ef *EventForwarding) read(key string, epoch uint64, result events.PollResu
 		return
 	}
 	sub.epoch, sub.state, sub.readAt = epoch, result.State, ef.now()
+	// Keep an early hint pending until X-Poll-Interval expires. Reading
+	// a cached page now would clear the hint without consulting GitHub.
+	sub.retryAt = time.Time{}
+	if strings.HasPrefix(sub.subject, "repo:") && !result.HasMore && result.NextPoll > 0 {
+		sub.retryAt = sub.readAt.Add(result.NextPoll)
+	}
 	// A read that stopped short leaves events behind the cursor.
 	if result.HasMore {
 		sub.dirty = true

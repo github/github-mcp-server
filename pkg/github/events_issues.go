@@ -3,7 +3,11 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"slices"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
@@ -21,34 +25,46 @@ func init() {
 	})
 }
 
-const (
-	issueEventsPerPage = 100
-	// maxIssueEventPagesPerPoll bounds the API calls one poll spends reading an
-	// issue's event history. A longer backlog is drained over successive polls.
-	maxIssueEventPagesPerPoll = 5
-)
+// maxCachedIssueKinds bounds how many issues a poller remembers the kind of.
+const maxCachedIssueKinds = 4096
 
-// issueEventsState is the position of an issues.lifecycle.changed
-// subscription: the last issue event consumed, and the page of the event list
-// it was read from, so a poll resumes near the end of the history instead of
-// rereading it. The page is only a hint; the event ID is the position.
-type issueEventsState struct {
-	ID   int64 `json:"i"`
-	Page int   `json:"p"`
+// issueLifecycleState is the position of an issues.lifecycle.changed
+// subscription, kept in its cursor. The sources it reads each keep a position of
+// their own, so that one poll can serve several of them and report what each
+// has: the issue events, the comments, the issues created, and for one issue
+// what is remembered of it to find the changes no event reports.
+//
+// The first three fields are the position of an earlier version of this event,
+// which read the issue events of one issue only. A position in that form is
+// still accepted; the sources it lacks start from the moment it is first used.
+type issueLifecycleState struct {
+	// ID is the last issue event consumed.
+	ID int64 `json:"i"`
+	// Page is the page of the issue's events it was read from.
+	Page int `json:"p,omitempty"`
+	// ETag is the entity tag of the issue events as last read.
+	ETag string `json:"e,omitempty"`
+
+	Comments *commentPosition `json:"c,omitempty"`
+	Opened   *openedPosition  `json:"o,omitempty"`
+	Issue    *issueSnapshot   `json:"s,omitempty"`
 }
 
-// restIssueLifecyclePoller serves issues.lifecycle.changed from an issue's
-// event list in the GitHub REST API.
+// restIssueLifecyclePoller serves issues.lifecycle.changed from the GitHub REST
+// API. For one issue it reads the issue's events, comments and representation;
+// for a repository it reads the repository's issue events, comments and issues.
 //
-// The list is chronological and issue event IDs only grow, so everything after
-// the last consumed ID is new. Each poll first confirms the target is still an
-// issue, since the same endpoint also serves pull requests.
+// Every list is read with a conditional request, so a poll in which nothing
+// changed costs no rate limit, and the position says what was last read. The
+// issue events and the comments are lists of issues and pull requests alike,
+// and pull requests are never reported.
 type restIssueLifecyclePoller struct {
 	client eventsClientFunc
+	kinds  *issueKindCache
 }
 
 func newRESTIssueLifecyclePoller(client eventsClientFunc) events.Poller {
-	p := &restIssueLifecyclePoller{client: client}
+	p := &restIssueLifecyclePoller{client: client, kinds: &issueKindCache{kinds: map[string]issueKind{}}}
 	return events.TypedPoller[IssueLifecycleChangedArgs](p.poll)
 }
 
@@ -57,142 +73,295 @@ func (p *restIssueLifecyclePoller) poll(ctx context.Context, args IssueLifecycle
 	if err != nil {
 		return events.PollResult{}, err
 	}
-
-	issue, resp, err := client.Issues.Get(ctx, args.Owner, args.Repo, args.IssueNumber)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
+	run := &issueRun{
+		ctx: ctx, client: client, args: args, req: req, kinds: p.kinds,
+		owner: strings.ToLower(args.Owner), repo: strings.ToLower(args.Repo),
 	}
-	if err != nil {
-		return events.PollResult{}, eventsAPIError("reading issue", "issue", resp, err)
-	}
-	// A pull request shares the number space and the event list of an issue.
-	// It is reported as missing so that nothing about it crosses this contract.
-	if issue.IsPullRequest() {
-		return events.PollResult{}, events.NotFound("subscription", "issue not found")
-	}
-
-	budget := maxIssueEventPagesPerPoll
-	list := func(page int) ([]*gogithub.IssueEvent, *gogithub.Response, error) {
-		budget--
-		batch, listResp, err := client.Issues.ListIssueEvents(ctx, args.Owner, args.Repo, args.IssueNumber,
-			&gogithub.ListOptions{Page: page, PerPage: issueEventsPerPage})
-		if listResp != nil {
-			_ = listResp.Body.Close()
-		}
-		if err != nil {
-			return nil, nil, eventsAPIError("listing issue events", "issue", listResp, err)
-		}
-		return batch, listResp, nil
-	}
-
-	if req.State == nil {
-		return p.startFromNow(list)
-	}
-
-	var state issueEventsState
-	if err := json.Unmarshal(req.State, &state); err != nil || state.ID < 0 {
-		return events.PollResult{}, events.InvalidParams("cursor does not match this issue")
-	}
-	page := max(state.Page, 1)
-
-	var floor time.Time
 	if req.MaxAge > 0 {
-		floor = time.Now().Add(-req.MaxAge)
+		run.floor = time.Now().Add(-req.MaxAge)
 	}
 
-	result := events.PollResult{}
-	batch, listResp, err := list(page)
-	if err != nil {
-		return events.PollResult{}, err
-	}
-	// Step back until the page begins at or before the last consumed event, so
-	// nothing between the hint and the cursor is skipped. If the hint cannot be
-	// reconciled within budget, resume from where the walk stopped and say that
-	// events may have been missed.
-	for page > 1 && (len(batch) == 0 || batch[0].GetID() > state.ID) {
-		if budget == 0 {
-			result.Truncated = true
-			break
+	var state issueLifecycleState
+	if req.State != nil {
+		if err := json.Unmarshal(req.State, &state); err != nil || state.ID < 0 {
+			return events.PollResult{}, events.InvalidParams("cursor does not match this subscription")
 		}
-		page--
-		if batch, listResp, err = list(page); err != nil {
+	}
+	if args.IssueNumber > 0 {
+		return run.pollIssue(state)
+	}
+	return run.pollRepository(state)
+}
+
+// issueRun is one poll.
+type issueRun struct {
+	ctx    context.Context
+	client *gogithub.Client
+	args   IssueLifecycleChangedArgs
+	req    events.PollRequest
+	kinds  *issueKindCache
+	// owner and repo are the lower-case names reported in payloads.
+	owner, repo string
+	floor       time.Time
+
+	// issueID is the database ID of the issue, when watching one, and issue
+	// the issue as read by this poll, unless it was unchanged.
+	issueID    int64
+	issue      *issueWire
+	serverTime time.Time
+	pollEvery  time.Duration
+}
+
+// see records what a response says about time: the clock of GitHub, and how
+// often it asks to be polled.
+func (r *issueRun) see(serverTime time.Time, pollEvery time.Duration) {
+	if !serverTime.IsZero() {
+		r.serverTime = serverTime
+	}
+	r.pollEvery = max(r.pollEvery, pollEvery)
+}
+
+// now is the time on GitHub's clock when a response has told it, so that a
+// position taken from it does not depend on the local clock.
+func (r *issueRun) now() time.Time { return issueServerNow(r.serverTime) }
+
+func (r *issueRun) orNow(t time.Time) time.Time {
+	if t.IsZero() {
+		return r.now()
+	}
+	return t
+}
+
+// pollIssue serves a subscription to one issue.
+func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, error) {
+	start := r.req.State == nil
+	if state.Issue != nil && state.Issue.Moved {
+		return events.PollResult{}, events.NotFound("subscription", "the issue was transferred to another repository")
+	}
+	etag := ""
+	if state.Issue != nil {
+		etag = state.Issue.ETag
+	}
+
+	obj, resp, err := getIssueRESTObject[issueWire](r.ctx, r.client, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber)), etag)
+	if err != nil {
+		return events.PollResult{}, issueAPIError("reading issue", "issue", resp, err)
+	}
+	r.see(obj.ServerTime, 0)
+	var issue *issueWire
+	if obj.NotModified {
+		r.issueID = state.Issue.ID
+	} else {
+		issue = &obj.Value
+		r.issue, r.issueID = issue, issue.ID
+		// A pull request shares the number space and the endpoints of an
+		// issue. It is reported as missing so that nothing about it crosses
+		// this contract.
+		if issue.isPullRequest() {
+			return events.PollResult{}, events.NotFound("subscription", "issue not found")
+		}
+		// A transferred issue is gone from its number: the API sends the
+		// request on to the issue in its new repository.
+		if state.Issue != nil && (issue.ID != state.Issue.ID || issue.Number != r.args.IssueNumber) {
+			return r.transferredOut(state), nil
+		}
+	}
+
+	st := state
+	var feeds []issueFeed
+	for _, read := range []func() (issueFeed, error){
+		func() (issueFeed, error) { return r.issueEventsFeed(&st, start) },
+		func() (issueFeed, error) { return r.commentsFeed(&st) },
+		func() (issueFeed, error) { return r.issueStateFeed(&st, issue, obj.ETag), nil },
+		func() (issueFeed, error) { return r.subIssuesFeed(&st, issue) },
+		func() (issueFeed, error) { return r.issueFieldsFeed(&st) },
+	} {
+		feed, err := read()
+		if err != nil {
 			return events.PollResult{}, err
 		}
+		feeds = append(feeds, feed)
 	}
+	return r.finish(&st, feeds), nil
+}
 
-	lastID, lastPage := state.ID, page
-scan:
-	for {
-		lastPage = page
-		for _, ev := range batch {
-			id := ev.GetID()
-			if id <= lastID {
-				continue
-			}
-			if occurrence, ok := issueLifecycleOccurrence(args.IssueNumber, ev); ok {
-				if !floor.IsZero() && occurrence.Timestamp.Before(floor) {
-					result.Truncated = true
-				} else {
-					if len(result.Events) == req.MaxEvents {
-						result.HasMore = true
-						break scan
-					}
-					result.Events = append(result.Events, occurrence)
-				}
-			}
-			lastID = id
+// transferredOut reports that the watched issue moved to another repository.
+// Nothing more can be read for it: the events and comments now served at its
+// number belong to a different issue.
+func (r *issueRun) transferredOut(state issueLifecycleState) events.PollResult {
+	state.Issue.Moved = true
+	data := IssueLifecycleChangedData{
+		Owner: r.owner, Repo: r.repo, IssueNumber: r.args.IssueNumber, IssueID: state.Issue.ID, Action: IssueActionTransferredOut,
+	}
+	eventID := "issue-transferred-out:" + strconv.FormatInt(state.Issue.ID, 10)
+	return events.PollResult{
+		Events: []events.Occurrence{NewIssueLifecycleChangedOccurrenceWithID(eventID, data, r.now())},
+		State:  encodeEventState(state),
+	}
+}
+
+// pollRepository serves a subscription to every issue of a repository.
+func (r *issueRun) pollRepository(state issueLifecycleState) (events.PollResult, error) {
+	start := r.req.State == nil
+	st := state
+	var feeds []issueFeed
+	for _, read := range []func() (issueFeed, error){
+		func() (issueFeed, error) { return r.repositoryEventsFeed(&st, start) },
+		func() (issueFeed, error) { return r.openedFeed(&st) },
+		func() (issueFeed, error) { return r.commentsFeed(&st) },
+	} {
+		feed, err := read()
+		if err != nil {
+			return events.PollResult{}, err
 		}
-		if listResp.NextPage == 0 {
+		feeds = append(feeds, feed)
+	}
+	return r.finish(&st, feeds), nil
+}
+
+// finish merges the feeds by time into one batch, and moves each feed's position
+// in the cursor to just past what the batch took from it. A feed the batch did
+// not use up keeps its position at the last entry taken, and the poll reports
+// that more is available.
+func (r *issueRun) finish(st *issueLifecycleState, feeds []issueFeed) events.PollResult {
+	result := events.PollResult{}
+	heads := make([]int, len(feeds))
+	for {
+		next := -1
+		for i := range feeds {
+			// Entries that are not reported cost nothing, so they are
+			// always consumed.
+			for heads[i] < len(feeds[i].items) && feeds[i].items[heads[i]].occ == nil {
+				feeds[i].items[heads[i]].advance(st)
+				heads[i]++
+			}
+			if heads[i] < len(feeds[i].items) && (next < 0 || feeds[i].items[heads[i]].at.Before(feeds[next].items[heads[next]].at)) {
+				next = i
+			}
+		}
+		if next < 0 {
 			break
 		}
-		if budget == 0 {
+		if len(result.Events) == r.req.MaxEvents {
 			result.HasMore = true
 			break
 		}
-		page = listResp.NextPage
-		if batch, listResp, err = list(page); err != nil {
-			return events.PollResult{}, err
+		item := feeds[next].items[heads[next]]
+		heads[next]++
+		item.advance(st)
+		if !r.floor.IsZero() && item.occ.Timestamp.Before(r.floor) {
+			result.Truncated = true
+			continue
 		}
+		result.Events = append(result.Events, *item.occ)
 	}
-
-	result.State = encodeEventState(issueEventsState{ID: lastID, Page: lastPage})
-	return result, nil
+	for i, feed := range feeds {
+		result.Truncated = result.Truncated || feed.truncated
+		if heads[i] < len(feed.items) {
+			result.HasMore = true
+			continue
+		}
+		if feed.done != nil {
+			feed.done(st)
+		}
+		result.HasMore = result.HasMore || feed.more
+	}
+	result.State = encodeIssueState(st)
+	result.NextPoll = r.pollEvery
+	return result
 }
 
-// startFromNow positions a new subscription after the issue's newest event.
-func (p *restIssueLifecyclePoller) startFromNow(list func(int) ([]*gogithub.IssueEvent, *gogithub.Response, error)) (events.PollResult, error) {
-	batch, resp, err := list(1)
+// maxIssueStateBytes bounds the position of a subscription so that its cursor,
+// which wraps it in an envelope and encodes it in base64, stays within the
+// extension's limit of events.MaxCursorLength.
+const maxIssueStateBytes = 1400
+
+// encodeIssueState encodes the position, and when it is too large for a
+// cursor gives up what is cheapest to lose, in order: the entity tags, which
+// only save rate limit; the comments remembered for their second, of which a
+// repeat is reported again under the same event ID; and the issue field
+// values, which are then read afresh as a baseline.
+func encodeIssueState(st *issueLifecycleState) json.RawMessage {
+	raw := encodeEventState(st)
+	if len(raw) <= maxIssueStateBytes {
+		return raw
+	}
+	st.ETag = ""
+	if st.Comments != nil {
+		st.Comments.ETag = ""
+	}
+	if st.Opened != nil {
+		st.Opened.ETag = ""
+	}
+	if snap := st.Issue; snap != nil {
+		snap.ETag, snap.SubETag, snap.FieldsETag = "", "", ""
+	}
+	if raw = encodeEventState(st); len(raw) <= maxIssueStateBytes {
+		return raw
+	}
+	if st.Comments != nil && len(st.Comments.IDs) > 4 {
+		st.Comments.IDs = st.Comments.IDs[len(st.Comments.IDs)-4:]
+	}
+	if raw = encodeEventState(st); len(raw) <= maxIssueStateBytes {
+		return raw
+	}
+	if st.Issue != nil {
+		st.Issue.Fields, st.Issue.FieldsRead = nil, false
+	}
+	return encodeEventState(st)
+}
+
+// issueKind is what is remembered of an issue or pull request, neither of
+// which changes.
+type issueKind struct {
+	ID          int64
+	PullRequest bool
+}
+
+type issueKindCache struct {
+	mu    sync.Mutex
+	kinds map[string]issueKind
+}
+
+// issueKind tells whether a number of the repository is an issue, and which.
+// An issue the caller cannot read has no ID, as if it did not exist.
+func (r *issueRun) issueKind(number int) (issueKind, error) {
+	key := r.owner + "/" + r.repo + "#" + strconv.Itoa(number)
+	r.kinds.mu.Lock()
+	kind, ok := r.kinds.kinds[key]
+	r.kinds.mu.Unlock()
+	if ok {
+		return kind, nil
+	}
+
+	obj, resp, err := getIssueRESTObject[issueWire](r.ctx, r.client, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(number)), "")
 	if err != nil {
-		return events.PollResult{}, err
-	}
-	page := 1
-	if resp.LastPage > 1 {
-		page = resp.LastPage
-		if batch, _, err = list(page); err != nil {
-			return events.PollResult{}, err
+		if resp != nil && resp.Response != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) {
+			return issueKind{}, nil
 		}
+		return issueKind{}, issueAPIError("reading issue", "issue", resp, err)
 	}
-	var newest int64
-	if len(batch) > 0 {
-		newest = batch[len(batch)-1].GetID()
+	kind = issueKind{ID: obj.Value.ID, PullRequest: obj.Value.isPullRequest()}
+	r.kinds.mu.Lock()
+	if len(r.kinds.kinds) >= maxCachedIssueKinds {
+		clear(r.kinds.kinds)
 	}
-	return events.PollResult{State: encodeEventState(issueEventsState{ID: newest, Page: page})}, nil
+	r.kinds.kinds[key] = kind
+	r.kinds.mu.Unlock()
+	return kind, nil
 }
 
-// issueLifecycleOccurrence maps an issue event to the contract's occurrence.
-// Events outside the lifecycle the contract describes, such as renames or
-// subscriptions, are not reported.
-func issueLifecycleOccurrence(issueNumber int, ev *gogithub.IssueEvent) (events.Occurrence, bool) {
-	action := ev.GetEvent()
-	if !slices.Contains(issueLifecycleActions, action) {
-		return events.Occurrence{}, false
+// issueAPIError is eventsAPIError for the issue endpoints, which answer 410
+// where issues are disabled.
+func issueAPIError(operation, target string, resp *gogithub.Response, err error) error {
+	if resp != nil && resp.Response != nil && resp.StatusCode == http.StatusGone {
+		return events.NotFound("subscription", "issues are not available for the "+target)
 	}
-	data := IssueLifecycleChangedData{IssueNumber: issueNumber, Action: action}
-	switch action {
-	case IssueActionLabeled, IssueActionUnlabeled:
-		data.Label = ev.GetLabel().GetName()
-	case IssueActionAssigned, IssueActionUnassigned:
-		data.AssigneeID = ev.GetAssignee().GetID()
-	}
-	return NewIssueLifecycleChangedOccurrence(ev.GetID(), data, ev.GetCreatedAt().Time), true
+	return eventsAPIError(operation, target, resp, err)
+}
+
+func isIssueRateLimit(err error) bool {
+	var rateLimit *gogithub.RateLimitError
+	var secondaryLimit *gogithub.AbuseRateLimitError
+	return errors.As(err, &rateLimit) || errors.As(err, &secondaryLimit)
 }
