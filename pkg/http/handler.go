@@ -406,6 +406,7 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 	}
 	opts := []github.ToolOption{github.WithHost(hostType)}
 	tools := github.AllTools(t, opts...)
+	prompts := github.PromptsForHost(t, hostType)
 	filterUnavailable := func(tools []inventory.ServerTool) []inventory.ServerTool {
 		if !cfg.disableDeleteRepository && !cfg.disableDeleteAutomation {
 			return tools
@@ -419,13 +420,13 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 	}
 
 	if !hasStaticConfig(cfg) {
-		return filterUnavailable(tools), github.AllResources(t), github.AllPrompts(t), nil
+		return filterUnavailable(tools), github.AllResources(t), prompts, nil
 	}
 
 	b := inventory.NewBuilder().
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
-		SetPrompts(github.AllPrompts(t)).
+		SetPrompts(prompts).
 		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))

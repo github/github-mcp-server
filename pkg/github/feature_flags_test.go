@@ -286,10 +286,10 @@ func TestResolveFeatureFlags(t *testing.T) {
 	}
 }
 
-func TestGHESExplicitCopilotReview(t *testing.T) {
+func TestGHESExplicitCopilotTools(t *testing.T) {
 	inv, err := NewInventory(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)).
 		WithToolsets([]string{}).
-		WithTools([]string{"get_me", "request_copilot_review"}).
+		WithTools([]string{"get_me", "request_copilot_review", "assign_copilot_to_issue", "assign_copilot_to_issue_with_intent"}).
 		Build()
 	require.NoError(t, err)
 	tools := inv.AvailableTools(context.Background())
@@ -297,7 +297,7 @@ func TestGHESExplicitCopilotReview(t *testing.T) {
 	assert.Equal(t, "get_me", tools[0].Tool.Name)
 }
 
-func TestCopilotReviewAvailabilityByHost(t *testing.T) {
+func TestCopilotAvailabilityByHost(t *testing.T) {
 	for _, host := range []utils.HostType{utils.HostTypeDotcom, utils.HostTypeGHEC, utils.HostTypeGHES} {
 		for _, granular := range []bool{false, true} {
 			var flags []inventory.FeatureFlag
@@ -314,10 +314,23 @@ func TestCopilotReviewAvailabilityByHost(t *testing.T) {
 				names = append(names, tool.Tool.Name)
 			}
 			assert.Contains(t, names, "get_me")
-			if host == utils.HostTypeGHES {
-				assert.NotContains(t, names, "request_copilot_review")
-			} else {
-				assert.Contains(t, names, "request_copilot_review")
+			var prompts []string
+			for _, prompt := range inv.AvailablePrompts(context.Background()) {
+				prompts = append(prompts, prompt.Prompt.Name)
+			}
+			for _, name := range []string{"AssignCodingAgent", "issue_to_fix_workflow"} {
+				if host == utils.HostTypeGHES {
+					assert.NotContains(t, prompts, name)
+				} else {
+					assert.Contains(t, prompts, name)
+				}
+			}
+			for _, name := range []string{"request_copilot_review", "assign_copilot_to_issue", "assign_copilot_to_issue_with_intent"} {
+				if host == utils.HostTypeGHES {
+					assert.NotContains(t, names, name)
+				} else {
+					assert.Contains(t, names, name)
+				}
 			}
 		}
 	}

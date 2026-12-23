@@ -492,10 +492,22 @@ func TestHTTPHandlerRoutes(t *testing.T) {
 	}
 }
 
-func TestGHESExplicitCopilotReview(t *testing.T) {
+func TestGHESCopilotPrompts(t *testing.T) {
+	for _, toolsets := range [][]string{nil, {"issues"}} {
+		cfg := &ServerConfig{Host: "https://ghes.example.com", EnabledToolsets: toolsets}
+		_, _, prompts, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+		require.NoError(t, err)
+		for _, prompt := range prompts {
+			assert.NotEqual(t, "AssignCodingAgent", prompt.Prompt.Name)
+			assert.NotEqual(t, "issue_to_fix_workflow", prompt.Prompt.Name)
+		}
+	}
+}
+
+func TestGHESExplicitCopilotTools(t *testing.T) {
 	cfg := &ServerConfig{
 		Host:         "https://ghes.example.com",
-		EnabledTools: []string{"get_me", "request_copilot_review"},
+		EnabledTools: []string{"get_me", "request_copilot_review", "assign_copilot_to_issue", "assign_copilot_to_issue_with_intent"},
 	}
 	tools, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
 	require.NoError(t, err)
