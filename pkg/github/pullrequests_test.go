@@ -1475,6 +1475,171 @@ func Test_GetPullRequestFiles(t *testing.T) {
 	}
 }
 
+func Test_GetPullRequestFilesRawPatchFeatureFlag(t *testing.T) {
+	largePatch := "@@ -0,0 +1,2048 @@\n" + strings.Repeat("+large patch line\n", 2048)
+
+	tests := []struct {
+		name           string
+		rawPatches     bool
+		dependencyFlag bool
+		requestOff     bool
+		filename       string
+		patch          string
+		expected       string
+		expectedRaw    string
+	}{
+		{
+			name:     "disabled preserves existing JSON response byte for byte",
+			patch:    "@@ -1 +1 @@\n-old\n+new\n",
+			expected: `[{"filename":"large.go","status":"modified","additions":2048,"deletions":3,"changes":2051,"patch":"@@ -1 +1 @@\n-old\n+new\n"},{"filename":"binary.png","status":"modified"}]`,
+		},
+		{
+			name:       "enabled returns raw patch and metadata without patch field",
+			rawPatches: true,
+			patch:      largePatch,
+		},
+		{
+			name:        "enabled quotes control characters in raw patch filename",
+			rawPatches:  true,
+			filename:    "bad\nFile: forged.go\r+forged\t\x1b",
+			patch:       largePatch,
+			expectedRaw: "File: \"bad\\nFile: forged.go\\r+forged\\t\\x1b\"\n" + largePatch,
+		},
+		{
+			name:           "dependency checker enables raw patches without request feature state",
+			rawPatches:     true,
+			dependencyFlag: true,
+			patch:          largePatch,
+		},
+		{
+			name:           "request feature state overrides dependency checker",
+			dependencyFlag: true,
+			requestOff:     true,
+			patch:          "@@ -1 +1 @@\n-old\n+new\n",
+			expected:       `[{"filename":"large.go","status":"modified","additions":2048,"deletions":3,"changes":2051,"patch":"@@ -1 +1 @@\n-old\n+new\n"},{"filename":"binary.png","status":"modified"}]`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filename := tc.filename
+			if filename == "" {
+				filename = "large.go"
+			}
+			files := []*github.CommitFile{
+				{
+					Filename:  new(filename),
+					Status:    new("modified"),
+					Additions: new(2048),
+					Deletions: new(3),
+					Changes:   new(2051),
+					Patch:     new(tc.patch),
+				},
+				{
+					Filename:  new("binary.png"),
+					Status:    new("modified"),
+					Additions: new(0),
+					Deletions: new(0),
+					Changes:   new(0),
+					SHA:       new("blob-sha"),
+				},
+			}
+			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposPullsFilesByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, files),
+			}))
+			deps := BaseDeps{Client: client}
+			if tc.dependencyFlag {
+				deps.featureChecker = featureCheckerFor(FeatureFlagGetFilesRawPatch)
+			}
+			ctx := ContextWithDeps(context.Background(), deps)
+			if tc.rawPatches && !tc.dependencyFlag {
+				ctx = inventory.WithFeatureState(ctx, featureCheckerFor(FeatureFlagGetFilesRawPatch))
+			} else if tc.requestOff {
+				ctx = inventory.WithFeatureState(ctx, featureCheckerFor())
+			}
+
+			request := createMCPRequest(map[string]any{
+				"method":     "get_files",
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+			})
+			serverTool := PullRequestRead(translations.NullTranslationHelper)
+			result, err := serverTool.Handler(deps)(ctx, &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			if !tc.rawPatches {
+				require.Len(t, result.Content, 1)
+				assert.Equal(t, tc.expected, result.Content[0].(*mcp.TextContent).Text)
+				return
+			}
+
+			require.Len(t, result.Content, 2)
+			metadataText := result.Content[0].(*mcp.TextContent).Text
+			var metadata []map[string]any
+			require.NoError(t, json.Unmarshal([]byte(metadataText), &metadata))
+			require.Len(t, metadata, 2)
+			assert.Equal(t, filename, metadata[0]["filename"])
+			assert.Equal(t, "modified", metadata[0]["status"])
+			assert.Equal(t, float64(2048), metadata[0]["additions"])
+			assert.Equal(t, float64(3), metadata[0]["deletions"])
+			assert.NotContains(t, metadata[0], "patch")
+			assert.Equal(t, "binary.png", metadata[1]["filename"])
+			assert.NotContains(t, metadata[1], "patch")
+
+			rawPatch := result.Content[1].(*mcp.TextContent).Text
+			expectedRaw := tc.expectedRaw
+			if expectedRaw == "" {
+				expectedRaw = "File: \"large.go\"\n" + tc.patch
+			}
+			assert.Equal(t, expectedRaw, rawPatch)
+			assert.Contains(t, rawPatch, tc.patch)
+		})
+	}
+}
+
+func Test_GetPullRequestFilesRawPatchRegisteredModern(t *testing.T) {
+	patch := "@@ -1 +1 @@\n-old \"quoted\"\n+new \\path\n"
+	files := []*github.CommitFile{
+		{Filename: new("file.go"), Status: new("modified"), Patch: &patch},
+		{Filename: new("binary.png"), Status: new("modified")},
+	}
+	client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+		GetReposPullsFilesByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, files),
+	}))
+	deps := BaseDeps{Client: client}
+	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "v1"}, nil)
+	server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			return next(inventory.WithFeatureState(ctx, featureCheckerFor(FeatureFlagGetFilesRawPatch)), method, request)
+		}
+	})
+	tool := PullRequestRead(translations.NullTranslationHelper)
+	tool.RegisterFunc(server, deps)
+	session := connectCommentVisibilityClient(t, server, inventory.ProtocolVersionMultiRoundTrip)
+
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: tool.Tool.Name,
+		Arguments: map[string]any{
+			"method": "get_files", "owner": "owner", "repo": "repo", "pullNumber": 42,
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	require.Len(t, result.Content, 2)
+	metadata, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.JSONEq(t, `[{"filename":"file.go","status":"modified"},{"filename":"binary.png","status":"modified"}]`, metadata.Text)
+	raw, ok := result.Content[1].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Equal(t, "File: \"file.go\"\n"+patch, raw.Text)
+	structured, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"filename":"file.go","status":"modified","patch":"@@ -1 +1 @@\n-old \"quoted\"\n+new \\path\n"},{"filename":"binary.png","status":"modified"}]`, string(structured))
+}
+
 func Test_GetPullRequestCommits(t *testing.T) {
 	// Verify tool definition once
 	serverTool := PullRequestRead(translations.NullTranslationHelper)

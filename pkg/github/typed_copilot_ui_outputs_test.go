@@ -100,7 +100,7 @@ func typedCopilotUIClient(t *testing.T, fixture ...string) ToolDependencies {
 			}
 		case "/repos/owner/repo/pulls/7/requested_reviewers":
 			status = http.StatusCreated
-			body = `{}`
+			body = `{"requested_reviewers":[{"login":"copilot-pull-request-reviewer[bot]"}]}`
 		}
 		return &http.Response{
 			StatusCode: status,
