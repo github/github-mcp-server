@@ -4,7 +4,7 @@
     "readOnlyHint": true,
     "title": "Search issues"
   },
-  "description": "Search issues using natural-language semantic matching. Best for conceptual or paraphrased queries (e.g. \"login fails after password reset\"). Already scoped to is:issue. Filter by planning status with the status: qualifier, for example status:\"In progress\". Statuses: Draft, Backlog, Todo, In progress, In review, Done, Not planned, Duplicate.",
+  "description": "Search issues using natural-language semantic matching. Best for conceptual or paraphrased queries (e.g. \"login fails after password reset\"). Already scoped to is:issue. Results may lag a few seconds behind newly created issues; use 'list_issues' to check for an issue just created. Filter by planning status with the status: qualifier, for example status:\"In progress\". Statuses: Draft, Backlog, Todo, In progress, In review, Done, Not planned, Duplicate.",
   "inputSchema": {
     "properties": {
       "fields": {
