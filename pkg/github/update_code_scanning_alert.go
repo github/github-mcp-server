@@ -65,7 +65,7 @@ func UpdateCodeScanningAlert(t translations.TranslationHelperFunc) inventory.Ser
 					"Assigning copilot-swe-agent[bot] starts agentic remediation and may open a draft pull request, consuming Code Security AI Credits and Actions minutes. "+
 					"Repository permissions, delegated dismissal policy, and agentic Autofix eligibility are enforced by GitHub; errors are returned without fallback."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_CODE_SCANNING_ALERT_USER_TITLE", "Update code scanning alert"),
+				Title:           t(translations.ToolTitleKeyUpdateCodeScanningAlert, "Update code scanning alert"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				IdempotentHint:  false,

@@ -103,7 +103,7 @@ func repositoryRulesetReadLegacy(t translations.TranslationHelperFunc) inventory
 			Name:        "repository_ruleset_read",
 			Description: t("TOOL_REPOSITORY_RULESET_READ_DESCRIPTION", "Read rulesets at the repository, organization, or enterprise level, and rule suites at the repository or organization level. Select the level with the 'level' parameter and the operation with the 'method' parameter."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_REPOSITORY_RULESET_READ_USER_TITLE", "Read repository rulesets"),
+				Title:        t(translations.ToolTitleKeyRepositoryRulesetRead, "Read repository rulesets"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithPagination(&jsonschema.Schema{
@@ -667,7 +667,7 @@ func createRepositoryRulesetLegacy(t translations.TranslationHelperFunc) invento
 			Name:        "create_repository_ruleset",
 			Description: t("TOOL_CREATE_REPOSITORY_RULESET_DESCRIPTION", "Create a new ruleset at the repository, organization, or enterprise level"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_CREATE_REPOSITORY_RULESET_USER_TITLE", "Create repository ruleset"),
+				Title:        t(translations.ToolTitleKeyCreateRepositoryRuleset, "Create repository ruleset"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{

@@ -105,7 +105,7 @@ func GranularCreateIssue(t translations.TranslationHelperFunc) inventory.ServerT
 			Name:        "create_issue",
 			Description: t("TOOL_CREATE_ISSUE_DESCRIPTION", "Create a new issue in a GitHub repository with a title and optional body."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_CREATE_ISSUE_USER_TITLE", "Create Issue"),
+				Title:           t(translations.ToolTitleKeyCreateIssue, "Create Issue"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -237,7 +237,7 @@ func GranularUpdateIssueAssignees(t translations.TranslationHelperFunc) inventor
 			Name:        "update_issue_assignees",
 			Description: t("TOOL_UPDATE_ISSUE_ASSIGNEES_DESCRIPTION", "Update the assignees of an existing issue. This replaces the current assignees with the provided list. When setting values, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_ISSUE_ASSIGNEES_USER_TITLE", "Update Issue Assignees"),
+				Title:           t(translations.ToolTitleKeyUpdateIssueAssignees, "Update Issue Assignees"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -372,7 +372,7 @@ func GranularUpdateIssueLabels(t translations.TranslationHelperFunc) inventory.S
 			Name:        "update_issue_labels",
 			Description: t("TOOL_UPDATE_ISSUE_LABELS_DESCRIPTION", "Update the labels of an existing issue. This replaces the current labels with the provided list. When setting values, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_ISSUE_LABELS_USER_TITLE", "Update Issue Labels"),
+				Title:           t(translations.ToolTitleKeyUpdateIssueLabels, "Update Issue Labels"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -511,7 +511,7 @@ func GranularUpdateIssueType(t translations.TranslationHelperFunc) inventory.Ser
 			Name:        "update_issue_type",
 			Description: t("TOOL_UPDATE_ISSUE_TYPE_DESCRIPTION", "Set or remove the type of an existing issue. Pass null to remove the current type. When setting a value, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the choice."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_ISSUE_TYPE_USER_TITLE", "Update Issue Type"),
+				Title:           t(translations.ToolTitleKeyUpdateIssueType, "Update Issue Type"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -635,7 +635,7 @@ func GranularUpdateIssueState(t translations.TranslationHelperFunc) inventory.Se
 			Name:        "update_issue_state",
 			Description: t("TOOL_UPDATE_ISSUE_STATE_DESCRIPTION", "Update the state of an existing issue (open or closed), with an optional state reason. When closing, include a confidence level (LOW, MEDIUM, or HIGH) reflecting how certain you are about the decision. Use is_suggestion to propose the change without applying it directly."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_ISSUE_STATE_USER_TITLE", "Update Issue State"),
+				Title:           t(translations.ToolTitleKeyUpdateIssueState, "Update Issue State"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -764,7 +764,7 @@ func GranularAddSubIssue(t translations.TranslationHelperFunc) inventory.ServerT
 			Name:         "add_sub_issue",
 			Description:  t("TOOL_ADD_SUB_ISSUE_DESCRIPTION", "Add a sub-issue to a parent issue."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ADD_SUB_ISSUE_USER_TITLE", "Add Sub-Issue"),
+				Title:           t(translations.ToolTitleKeyAddSubIssue, "Add Sub-Issue"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -824,7 +824,7 @@ func GranularRemoveSubIssue(t translations.TranslationHelperFunc) inventory.Serv
 			Name:         "remove_sub_issue",
 			Description:  t("TOOL_REMOVE_SUB_ISSUE_DESCRIPTION", "Remove a sub-issue from a parent issue."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REMOVE_SUB_ISSUE_USER_TITLE", "Remove Sub-Issue"),
+				Title:           t(translations.ToolTitleKeyRemoveSubIssue, "Remove Sub-Issue"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),
@@ -880,7 +880,7 @@ func GranularReprioritizeSubIssue(t translations.TranslationHelperFunc) inventor
 			Name:         "reprioritize_sub_issue",
 			Description:  t("TOOL_REPRIORITIZE_SUB_ISSUE_DESCRIPTION", "Reprioritize (reorder) a sub-issue relative to other sub-issues."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REPRIORITIZE_SUB_ISSUE_USER_TITLE", "Reprioritize Sub-Issue"),
+				Title:           t(translations.ToolTitleKeyReprioritizeSubIssue, "Reprioritize Sub-Issue"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -984,7 +984,7 @@ func GranularSetIssueFields(t translations.TranslationHelperFunc) inventory.Serv
 			Name:        "set_issue_fields",
 			Description: t("TOOL_SET_ISSUE_FIELDS_DESCRIPTION", "Set issue field values for an issue. Fields are organization-level custom fields (text, number, date, or single select). Use this to create or update field values on an issue."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_SET_ISSUE_FIELDS_USER_TITLE", "Set Issue Fields"),
+				Title:           t(translations.ToolTitleKeySetIssueFields, "Set Issue Fields"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -1105,7 +1105,7 @@ func GranularAddIssueReaction(t translations.TranslationHelperFunc) inventory.Se
 			Name:        "add_issue_reaction",
 			Description: t("TOOL_ADD_ISSUE_REACTION_DESCRIPTION", "Add a reaction to an issue or pull request."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ADD_ISSUE_REACTION_USER_TITLE", "Add Reaction to Issue or Pull Request"),
+				Title:           t(translations.ToolTitleKeyAddIssueReaction, "Add Reaction to Issue or Pull Request"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -1169,7 +1169,7 @@ func GranularRemoveIssueReaction(t translations.TranslationHelperFunc) inventory
 			Name:        "remove_issue_reaction",
 			Description: t("TOOL_REMOVE_ISSUE_REACTION_DESCRIPTION", "Remove a reaction from an issue or pull request."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REMOVE_ISSUE_REACTION_USER_TITLE", "Remove Reaction from Issue or Pull Request"),
+				Title:           t(translations.ToolTitleKeyRemoveIssueReaction, "Remove Reaction from Issue or Pull Request"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),
@@ -1232,7 +1232,7 @@ func GranularAddIssueCommentReaction(t translations.TranslationHelperFunc) inven
 			Name:        "add_issue_comment_reaction",
 			Description: t("TOOL_ADD_ISSUE_COMMENT_REACTION_DESCRIPTION", "Add a reaction to an issue or pull request comment."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_ADD_ISSUE_COMMENT_REACTION_USER_TITLE", "Add Reaction to Issue or Pull Request Comment"),
+				Title:           t(translations.ToolTitleKeyAddIssueCommentReaction, "Add Reaction to Issue or Pull Request Comment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),
@@ -1296,7 +1296,7 @@ func GranularRemoveIssueCommentReaction(t translations.TranslationHelperFunc) in
 			Name:        "remove_issue_comment_reaction",
 			Description: t("TOOL_REMOVE_ISSUE_COMMENT_REACTION_DESCRIPTION", "Remove a reaction from an issue or pull request comment."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_REMOVE_ISSUE_COMMENT_REACTION_USER_TITLE", "Remove Reaction from Issue or Pull Request Comment"),
+				Title:           t(translations.ToolTitleKeyRemoveIssueCommentReaction, "Remove Reaction from Issue or Pull Request Comment"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				OpenWorldHint:   new(true),

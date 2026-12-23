@@ -198,7 +198,7 @@ func UpdateIssueStatus(t translations.TranslationHelperFunc) inventory.ServerToo
 			},
 			OutputSchema: issueStatusUpdateOutputSchema(),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_ISSUE_STATUS_USER_TITLE", "Update Issue Status"),
+				Title:           t(translations.ToolTitleKeyUpdateIssueStatus, "Update Issue Status"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(false),
 				OpenWorldHint:   new(true),

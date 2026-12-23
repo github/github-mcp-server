@@ -57,7 +57,7 @@ Options are:
 			Name:        "issue_dependency_read",
 			Description: t("TOOL_ISSUE_DEPENDENCY_READ_DESCRIPTION", "Read an issue's dependency relationships in a GitHub repository: the issues that block it (blocked_by) or the issues it blocks (blocking)."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ISSUE_DEPENDENCY_READ_USER_TITLE", "Read issue dependencies"),
+				Title:        t(translations.ToolTitleKeyIssueDependencyRead, "Read issue dependencies"),
 				ReadOnlyHint: true,
 			},
 			InputSchema:  schema,
@@ -222,7 +222,7 @@ func IssueDependencyWrite(t translations.TranslationHelperFunc) inventory.Server
 					"or type 'blocking' to record that the subject issue blocks a related issue. "+
 					"The related issue defaults to the same repository as the subject unless related_owner/related_repo are provided."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_ISSUE_DEPENDENCY_WRITE_USER_TITLE", "Change issue dependency"),
+				Title:        t(translations.ToolTitleKeyIssueDependencyWrite, "Change issue dependency"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{

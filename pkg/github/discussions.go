@@ -133,7 +133,7 @@ func ListDiscussions(t translations.TranslationHelperFunc) inventory.ServerTool 
 			OutputSchema: discussionNotificationOutputSchema[ListDiscussionsOutput](),
 			Description:  t("TOOL_LIST_DISCUSSIONS_DESCRIPTION", "List discussions for a repository or organisation."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_DISCUSSIONS_USER_TITLE", "List discussions"),
+				Title:        t(translations.ToolTitleKeyListDiscussions, "List discussions"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithCursorPagination(&jsonschema.Schema{
@@ -311,7 +311,7 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 			OutputSchema: discussionNotificationOutputSchema[DiscussionOutput](),
 			Description:  t("TOOL_GET_DISCUSSION_DESCRIPTION", "Get a specific discussion by ID"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_DISCUSSION_USER_TITLE", "Get discussion"),
+				Title:        t(translations.ToolTitleKeyGetDiscussion, "Get discussion"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -421,7 +421,7 @@ func GetDiscussionComments(t translations.TranslationHelperFunc) inventory.Serve
 			OutputSchema: discussionNotificationOutputSchema[DiscussionCommentsOutput](),
 			Description:  t("TOOL_GET_DISCUSSION_COMMENTS_DESCRIPTION", "Get comments from a discussion"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_DISCUSSION_COMMENTS_USER_TITLE", "Get discussion comments"),
+				Title:        t(translations.ToolTitleKeyGetDiscussionComments, "Get discussion comments"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithCursorPagination(&jsonschema.Schema{
@@ -623,7 +623,7 @@ func DiscussionCommentWrite(t translations.TranslationHelperFunc) inventory.Serv
 			Description: t("TOOL_DISCUSSION_COMMENT_WRITE_DESCRIPTION", `Write operations for discussion comments.
 Supports adding top-level comments, replying to existing comments, updating comment content, deleting comments, and marking or unmarking comments as the answer.`),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_DISCUSSION_COMMENT_WRITE_USER_TITLE", "Manage discussion comments"),
+				Title:           t(translations.ToolTitleKeyDiscussionCommentWrite, "Manage discussion comments"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
@@ -1032,7 +1032,7 @@ func ListDiscussionCategories(t translations.TranslationHelperFunc) inventory.Se
 			OutputSchema: discussionNotificationOutputSchema[DiscussionCategoriesOutput](),
 			Description:  t("TOOL_LIST_DISCUSSION_CATEGORIES_DESCRIPTION", "List discussion categories with their id and name, for a repository or organisation."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_DISCUSSION_CATEGORIES_USER_TITLE", "List discussion categories"),
+				Title:        t(translations.ToolTitleKeyListDiscussionCategories, "List discussion categories"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{

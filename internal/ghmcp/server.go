@@ -327,6 +327,11 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	defer stop()
 
 	t, dumpTranslations := translations.TranslationHelper()
+	t = translations.WithToolTitleLanguage(
+		t,
+		os.Getenv(translations.ToolTitleLanguageEnv),
+		github.ResolveFeatureFlags(cfg.EnabledFeatures, cfg.InsidersMode)[github.FeatureFlagLocalizedToolTitles],
+	)
 
 	var slogHandler slog.Handler
 	var logOutput io.Writer

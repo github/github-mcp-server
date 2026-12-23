@@ -35,6 +35,22 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Experimental static tool-title translations
+
+The `localized_tool_titles` flag opts into hand-written Spanish (`es`) or French
+(`fr`) translations for tool display titles only. Set
+`GITHUB_MCP_TOOL_TITLE_LANGUAGE` to `es` or `fr` and enable the flag at server
+startup:
+
+```bash
+GITHUB_FEATURES=localized_tool_titles GITHUB_MCP_TOOL_TITLE_LANGUAGE=es github-mcp-server stdio
+```
+
+This experiment is off by default and is not enabled by Insiders Mode. The
+language is fixed for the process; this does not implement per-request language
+negotiation or SEP-2792. Tool names, descriptions, schemas, and per-key
+translation overrides are unchanged.
+
 ## Experimental file downloads
 
 The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`

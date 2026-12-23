@@ -110,7 +110,7 @@ func ListIssueFields(t translations.TranslationHelperFunc) inventory.ServerTool 
 			Name:        "list_issue_fields",
 			Description: t("TOOL_LIST_ISSUE_FIELDS_DESCRIPTION", "List issue fields for a repository or organization. Returns field definitions including name, type (text, number, date, single_select), and for single_select fields the list of valid option names. When repo is omitted, returns org-level fields directly."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_ISSUE_FIELDS_USER_TITLE", "List issue fields"),
+				Title:        t(translations.ToolTitleKeyListIssueFields, "List issue fields"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{

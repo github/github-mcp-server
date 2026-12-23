@@ -59,6 +59,9 @@ const FeatureFlagDuplicateDetection = "duplicate_detection"
 // FeatureFlagSkillsExtension replaces server instructions with MCP-served skills.
 const FeatureFlagSkillsExtension = "skills"
 
+// FeatureFlagLocalizedToolTitles enables experimental static translations for tool titles.
+const FeatureFlagLocalizedToolTitles = "localized_tool_titles"
+
 // FeatureFlagFilesExtension enables experimental public file download targets.
 const FeatureFlagFilesExtension = "files_extension"
 
@@ -88,6 +91,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagSearchCode408Retry,
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
+	FeatureFlagLocalizedToolTitles,
 	FeatureFlagFilesExtension,
 	FeatureFlagDisableEmbeddedResources,
 }

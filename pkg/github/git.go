@@ -48,7 +48,7 @@ func GetRepositoryTree(t translations.TranslationHelperFunc) inventory.ServerToo
 			OutputSchema: treeOutputSchema(),
 			Description:  t("TOOL_GET_REPOSITORY_TREE_DESCRIPTION", "Get the tree structure (files and directories) of a GitHub repository at a specific ref or SHA"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_REPOSITORY_TREE_USER_TITLE", "Get repository tree"),
+				Title:        t(translations.ToolTitleKeyGetRepositoryTree, "Get repository tree"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{

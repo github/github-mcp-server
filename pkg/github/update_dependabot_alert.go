@@ -64,7 +64,7 @@ func UpdateDependabotAlert(t translations.TranslationHelperFunc) inventory.Serve
 					"GitHub enforces authorization, licensing, repository policies and delegated-dismissal review requirements. "+
 					"Agent configuration (agent_assignment) is not supported."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_UPDATE_DEPENDABOT_ALERT_USER_TITLE", "Update Dependabot alert"),
+				Title:           t(translations.ToolTitleKeyUpdateDependabotAlert, "Update Dependabot alert"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 				IdempotentHint:  false,

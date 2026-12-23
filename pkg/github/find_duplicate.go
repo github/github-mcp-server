@@ -72,7 +72,7 @@ func FindDuplicate(t translations.TranslationHelperFunc) inventory.ServerTool {
 			Name:        "find_duplicate",
 			Description: t("TOOL_FIND_DUPLICATE_DESCRIPTION", "Find likely duplicate issues for an existing issue in a GitHub repository. This is a read-only search scoped to the source issue's repository: it returns ranked candidate issues with a similarity score and confidence, and does not close, link, comment on, or otherwise modify any issue."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_FIND_DUPLICATE_USER_TITLE", "Find duplicate issues"),
+				Title:        t(translations.ToolTitleKeyFindDuplicate, "Find duplicate issues"),
 				ReadOnlyHint: true,
 			},
 			InputSchema:  schema,

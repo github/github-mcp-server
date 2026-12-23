@@ -207,6 +207,11 @@ func TestResolveFeatureFlags(t *testing.T) {
 			expectedFlags:   []string{FeatureFlagAgentAutomations},
 		},
 		{
+			name:            "localized tool titles can be directly enabled",
+			enabledFeatures: []string{FeatureFlagLocalizedToolTitles},
+			expectedFlags:   []string{FeatureFlagLocalizedToolTitles},
+		},
+		{
 			name:            "get_files raw patches can be directly enabled",
 			enabledFeatures: []string{FeatureFlagGetFilesRawPatch},
 			expectedFlags:   []string{FeatureFlagGetFilesRawPatch},
@@ -222,6 +227,12 @@ func TestResolveFeatureFlags(t *testing.T) {
 			enabledFeatures: nil,
 			insidersMode:    true,
 			unexpectedFlags: []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "insiders does not enable localized tool titles",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagLocalizedToolTitles},
 		},
 		{
 			name:            "insiders does not enable raw pull request patches",

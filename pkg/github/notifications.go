@@ -34,7 +34,7 @@ func ListNotifications(t translations.TranslationHelperFunc) inventory.ServerToo
 			OutputSchema: notificationOutputSchema(true),
 			Description:  t("TOOL_LIST_NOTIFICATIONS_DESCRIPTION", "Lists all GitHub notifications for the authenticated user, including unread notifications, mentions, review requests, assignments, and updates on issues or pull requests. Use this tool whenever the user asks what to work on next, requests a summary of their GitHub activity, wants to see pending reviews, or needs to check for new updates or tasks. This tool is the primary way to discover actionable items, reminders, and outstanding work on GitHub. Always call this tool when asked what to work on next, what is pending, or what needs attention in GitHub."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_LIST_NOTIFICATIONS_USER_TITLE", "List notifications"),
+				Title:        t(translations.ToolTitleKeyListNotifications, "List notifications"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: WithPagination(&jsonschema.Schema{
@@ -179,7 +179,7 @@ func DismissNotification(t translations.TranslationHelperFunc) inventory.ServerT
 			OutputSchema: discussionNotificationOutputSchema[NotificationStatusOutput](),
 			Description:  t("TOOL_DISMISS_NOTIFICATION_DESCRIPTION", "Dismiss a notification by marking it as read or done"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_DISMISS_NOTIFICATION_USER_TITLE", "Dismiss notification"),
+				Title:        t(translations.ToolTitleKeyDismissNotification, "Dismiss notification"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -262,7 +262,7 @@ func MarkAllNotificationsRead(t translations.TranslationHelperFunc) inventory.Se
 			OutputSchema: discussionNotificationOutputSchema[NotificationStatusOutput](),
 			Description:  t("TOOL_MARK_ALL_NOTIFICATIONS_READ_DESCRIPTION", "Mark all notifications as read"),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_MARK_ALL_NOTIFICATIONS_READ_USER_TITLE", "Mark all notifications as read"),
+				Title:        t(translations.ToolTitleKeyMarkAllNotificationsRead, "Mark all notifications as read"),
 				ReadOnlyHint: false,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -360,7 +360,7 @@ func GetNotificationDetails(t translations.TranslationHelperFunc) inventory.Serv
 			OutputSchema: notificationOutputSchema(false),
 			Description:  t("TOOL_GET_NOTIFICATION_DETAILS_DESCRIPTION", "Get detailed information for a specific GitHub notification, always call this tool when the user asks for details about a specific notification, if you don't know the ID list notifications first."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:        t("TOOL_GET_NOTIFICATION_DETAILS_USER_TITLE", "Get notification details"),
+				Title:        t(translations.ToolTitleKeyGetNotificationDetails, "Get notification details"),
 				ReadOnlyHint: true,
 			},
 			InputSchema: &jsonschema.Schema{
@@ -440,7 +440,7 @@ func ManageNotificationSubscription(t translations.TranslationHelperFunc) invent
 			OutputSchema: notificationSubscriptionResultSchema(),
 			Description:  t("TOOL_MANAGE_NOTIFICATION_SUBSCRIPTION_DESCRIPTION", "Manage a notification subscription: ignore, watch, or delete a notification thread subscription."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_MANAGE_NOTIFICATION_SUBSCRIPTION_USER_TITLE", "Manage notification subscription"),
+				Title:           t(translations.ToolTitleKeyManageNotificationSubscription, "Manage notification subscription"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
@@ -543,7 +543,7 @@ func ManageRepositoryNotificationSubscription(t translations.TranslationHelperFu
 			OutputSchema: notificationSubscriptionResultSchema(),
 			Description:  t("TOOL_MANAGE_REPOSITORY_NOTIFICATION_SUBSCRIPTION_DESCRIPTION", "Manage a repository notification subscription: ignore, watch, or delete repository notifications subscription for the provided repository."),
 			Annotations: &mcp.ToolAnnotations{
-				Title:           t("TOOL_MANAGE_REPOSITORY_NOTIFICATION_SUBSCRIPTION_USER_TITLE", "Manage repository notification subscription"),
+				Title:           t(translations.ToolTitleKeyManageRepositoryNotificationSubscription, "Manage repository notification subscription"),
 				ReadOnlyHint:    false,
 				DestructiveHint: new(true),
 			},
