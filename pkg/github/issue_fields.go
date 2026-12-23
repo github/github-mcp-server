@@ -189,9 +189,56 @@ func fetchIssueFields(ctx context.Context, gqlClient *githubv4.Client, owner, re
 		"login": githubv4.String(owner),
 	}
 	if err := gqlClient.Query(ctxWithFeatures, &query, vars); err != nil {
+		switch err.Error() {
+		case "Field 'fullDatabaseId' doesn't exist on type 'IssueFieldText'",
+			"Field 'fullDatabaseId' doesn't exist on type 'IssueFieldNumber'",
+			"Field 'fullDatabaseId' doesn't exist on type 'IssueFieldDate'",
+			"Field 'fullDatabaseId' doesn't exist on type 'IssueFieldSingleSelect'":
+			return fetchOrgIssueFieldsWithoutDatabaseIDs(ctxWithFeatures, gqlClient, vars)
+		}
 		return nil, err
 	}
 	return issueFieldsFromNodes(query.Organization.IssueFields.Nodes), nil
+}
+
+// GHES 3.21 exposes Organization.issueFields but lacks fullDatabaseId.
+// Keep this fallback scoped to organization reads. Repository queries have
+// different visibility rules, and writes require numeric IDs.
+func fetchOrgIssueFieldsWithoutDatabaseIDs(ctx context.Context, client *githubv4.Client, vars map[string]any) ([]IssueField, error) {
+	var query struct {
+		Organization struct {
+			IssueFields struct {
+				Nodes []struct {
+					Node   struct{ ID string } `graphql:"... on Node"`
+					Common struct {
+						Name        string
+						Description string
+						DataType    string
+						Visibility  string
+					} `graphql:"... on IssueFieldCommon"`
+					SingleSelect struct {
+						Options []IssueSingleSelectFieldOption
+					} `graphql:"... on IssueFieldSingleSelect"`
+				}
+			} `graphql:"issueFields(first: 100)"`
+		} `graphql:"organization(login: $login)"`
+	}
+	if err := client.Query(ctx, &query, vars); err != nil {
+		return nil, err
+	}
+	nodes := query.Organization.IssueFields.Nodes
+	fields := make([]IssueField, 0, len(nodes))
+	for _, node := range nodes {
+		fields = append(fields, IssueField{
+			ID:          node.Node.ID,
+			Name:        node.Common.Name,
+			Description: node.Common.Description,
+			DataType:    node.Common.DataType,
+			Visibility:  node.Common.Visibility,
+			Options:     node.SingleSelect.Options,
+		})
+	}
+	return fields, nil
 }
 
 // issueFieldsFromNodes converts GraphQL issue field union nodes into IssueField values.
