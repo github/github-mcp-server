@@ -40,13 +40,37 @@ end users. Insiders-only flags are not user-toggleable.
 The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
 extension. It is off by default and is not enabled by Insiders Mode. Clients
 must use MCP 2026-07-28 or later and declare the download capability on each
-tool call. For public github.com repositories, `get_file_contents` can return
-a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
-repositories, GitHub Enterprise, and clients without the capability retain the
-existing behavior. Uploads and authenticated private downloads are not supported.
-Library integrations may provide a separate credential-free transport for the
-anonymous raw-content request; it must not reuse the authenticated GitHub
-transport. The download rejects redirects.
+tool call; clients without it, and servers without the flag, keep the existing
+behavior. The extension draft has not been reviewed by the MCP working group
+and may change.
+
+For public github.com repositories, `get_file_contents` can return a
+commit-pinned anonymous raw-content URL instead of inline file bytes. Library
+integrations may provide a separate credential-free transport for that
+anonymous request; it must not reuse the authenticated GitHub transport. The
+download rejects redirects.
+
+For private github.com repositories, `get_file_contents` can return GitHub's
+short-lived `download_url` from the Contents API as a download target with
+`credentials: "omit"`. The URL appears only in the extension's `_meta`, never in
+the tool's text or structured content, errors, or server logs. Before it is
+handed out, the server requires an `https` URL on `raw.githubusercontent.com`
+for the requested repository and path, without userinfo or a port, and a file of
+at most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
+fails these checks fall back to the existing behavior or an error; media (LFS)
+hosts are not supported.
+
+The private download URL is a bearer capability. GitHub checks the requester's
+access when the URL is issued and again when it is fetched, but anyone holding
+the URL can fetch the file until it expires, and the server cannot verify who
+that is. The advertised `expiresAt` is 30 seconds after issue, conservatively
+below the roughly one-minute lifetime GitHub's raw tokens have been observed to
+have; GitHub does not document this lifetime. If the user loses access before
+the URL is fetched, the fetch fails. A fresh URL is issued on every call, and
+clients must fetch it immediately, must not follow redirects, and must treat the
+URL as a secret (keep it out of model context, logs, and telemetry). The server
+does not fetch or probe the URL, so the target is not verified to be fetchable
+and carries no digest.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.

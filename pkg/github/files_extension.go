@@ -65,18 +65,24 @@ func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	return json.Unmarshal(value.Download, &download) == nil && download != nil
 }
 
-func publicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string) (string, bool) {
+func githubRepositoryVisibility(ctx context.Context, client *github.Client, owner, repo string) (fullName string, public, private bool) {
 	if client.BaseURL() != "https://api.github.com/" {
-		return "", false
+		return "", false, false
 	}
 	r, resp, err := client.Repositories.Get(ctx, owner, repo)
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	if err != nil || r == nil || r.Private == nil || *r.Private || r.GetVisibility() != "public" {
-		return "", false
+	if err != nil || r == nil || r.Private == nil {
+		return "", false, false
 	}
-	return r.GetFullName(), true
+	if *r.Private {
+		return "", false, true
+	}
+	if r.GetVisibility() != "public" {
+		return "", false, false
+	}
+	return r.GetFullName(), true, false
 }
 
 func publicFileDownload(ctx context.Context, client *github.Client, transport http.RoundTripper, repository, path string, ref *raw.ContentOpts, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
@@ -160,6 +166,62 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 			"name": file.GetName(), "mimeType": mimeType, "size": size,
 			"url": target.String(), "credentials": "omit",
 			"digest": map[string]string{"algorithm": "sha-256", "value": base64.RawURLEncoding.EncodeToString(digest.Sum(nil))},
+		}},
+	}}
+	return result
+}
+
+const (
+	// GitHub documents no lifetime for these tokens; they have been observed to
+	// last about a minute, so the advertised expiry stays well below that.
+	signedFileDownloadTTL = 30 * time.Second
+	maxFileDownloadSize   = 100 * 1024 * 1024
+	lfsPointerPrefix      = "version https://git-lfs.github.com/spec/v1"
+)
+
+// signedDownloadHosts are the only hosts a Contents API download_url may point
+// at before it is handed to a client. Media (LFS) and render hosts are not
+// verified and are therefore excluded.
+var signedDownloadHosts = map[string]bool{"raw.githubusercontent.com": true}
+
+func isLFSPointer(file *github.RepositoryContent) bool {
+	content, err := file.GetContent()
+	return err == nil && strings.HasPrefix(content, lfsPointerPrefix)
+}
+
+// validSignedDownloadURL reports whether rawURL is a GitHub raw-content URL
+// for the requested repository and path. The URL carries a bearer token, so
+// nothing about it may be echoed in errors or logs.
+func validSignedDownloadURL(rawURL, owner, repo, path string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Port() != "" ||
+		!signedDownloadHosts[strings.ToLower(u.Hostname())] {
+		return false
+	}
+	prefix := "/" + owner + "/" + repo + "/"
+	return len(u.Path) > len(prefix) && strings.EqualFold(u.Path[:len(prefix)], prefix) && strings.HasSuffix(u.Path, "/"+path)
+}
+
+// signedFileDownload hands GitHub's short-lived Contents API download_url to
+// an opted-in client in the extension _meta only. The URL is a bearer
+// capability: anyone holding it can fetch the file until it expires. Callers
+// must have checked the flag, the client's download capability and that the
+// repository is private. A nil result means the legacy behavior applies.
+func signedFileDownload(owner, repo, path string, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
+	if isLFSPointer(file) {
+		return nil
+	}
+	issuedAt := time.Now()
+	size := int64(file.GetSize())
+	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), owner, repo, path) {
+		return utils.NewToolResultError("file download is unavailable")
+	}
+	result := utils.NewToolResultText(fmt.Sprintf("File %s is available for download (SHA: %s).%s", file.GetName(), file.GetSHA(), successNote))
+	result.Meta = mcp.Meta{filesExtensionID: map[string]any{
+		"downloads": []any{map[string]any{
+			"name": file.GetName(), "mimeType": "application/octet-stream", "size": size,
+			"url": file.GetDownloadURL(), "credentials": "omit",
+			"expiresAt": issuedAt.Add(signedFileDownloadTTL).UTC().Format(time.RFC3339),
 		}},
 	}}
 	return result
