@@ -31,6 +31,18 @@ const (
 // to: those from which the supported event types are derived.
 var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
 
+// ForwardedOrgWebhookEvents are the webhook events an organization's
+// forwarding hook subscribes to. Projects v2 webhooks exist only for
+// organization-owned projects and only on organization hooks: a repository hook
+// cannot carry them, and user-owned projects have no webhooks, so those are
+// polled.
+var ForwardedOrgWebhookEvents = []string{"projects_v2", "projects_v2_item", "projects_v2_status_update"}
+
+// projectsSubject names every project of an owner. Project deliveries identify
+// their project by node ID, and only some by number, so any of them is taken to
+// concern every project subscription of the organization.
+const projectsSubject = "projects"
+
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
 	Watch(owner, repo string) webhookforward.Status
@@ -68,8 +80,8 @@ type EventForwarding struct {
 
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
-	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	repo    string // lower-case owner/repo, or owner/ for an organization
+	subject string // "issue:<number>", "run:<id>" or "projects"
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -102,11 +114,19 @@ func (ef *EventForwarding) Close(ctx context.Context) error {
 	return ef.stop(ctx)
 }
 
-// forwardedTarget names the repository and the thing within it that a
-// subscription watches.
+// forwardedTarget names the repository, or with no repository the organization,
+// and the thing within it that a subscription watches.
 type forwardedTarget func(sub events.Subscription) (owner, repo, subject string, ok bool)
 
+func projectsTarget(sub events.Subscription) (string, string, string, bool) {
+	args, ok := sub.Arguments.(ProjectsV2Args)
+	return args.Owner, "", projectsSubject, ok
+}
+
 var forwardedTargets = map[string]forwardedTarget{
+	EventProjectsV2LifecycleChanged:    projectsTarget,
+	EventProjectsV2ItemChanged:         projectsTarget,
+	EventProjectsV2StatusUpdateChanged: projectsTarget,
 	EventWorkflowRunCompleted: func(sub events.Subscription) (string, string, string, bool) {
 		args, ok := sub.Arguments.(WorkflowRunCompletedArgs)
 		return args.Owner, args.Repo, "run:" + strconv.FormatInt(args.RunID, 10), ok
@@ -237,8 +257,9 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 }
 
 // deliverySubject names what a delivery may have changed, for the deliveries
-// that matter to a supported event: an issue's lifecycle actions and a workflow
-// run's completion. Other deliveries are ignored, so they never cause a read.
+// that matter to a supported event: an issue's lifecycle actions, a workflow
+// run's completion and any change to an organization's projects. Other
+// deliveries are ignored, so they never cause a read.
 func deliverySubject(d webhookforward.Delivery) (string, bool) {
 	switch d.Event {
 	case "issues":
@@ -263,6 +284,9 @@ func deliverySubject(d webhookforward.Delivery) (string, bool) {
 			return "", false
 		}
 		return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
+	case "projects_v2", "projects_v2_item", "projects_v2_status_update":
+		// Every action of these deliveries is one of the changes reported.
+		return projectsSubject, true
 	}
 	return "", false
 }

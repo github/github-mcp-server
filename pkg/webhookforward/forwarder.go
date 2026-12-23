@@ -10,6 +10,10 @@
 //     ws_url is the forwarder socket. A repository has at most one such hook
 //     (HTTP 422 otherwise), and creating it needs repository admin rights and
 //     a token that may manage repository webhooks.
+//   - The same holds for an organization at orgs/{org}/hooks, which needs
+//     organization owner rights and the admin:org_hook scope. A repository
+//     hook cannot carry the organization-only events, such as the Projects v2
+//     ones: GitHub answers 422 "These events are not allowed for this hook".
 //   - The socket is dialed with the bare token as the Authorization value and
 //     no Origin header, then the hook is activated with PATCH.
 //   - Each delivery arrives as a JSON frame {Header, Body}, answered by a
@@ -78,9 +82,9 @@ type Delivery struct {
 	Body []byte
 }
 
-// Handler receives the deliveries of a repository. It runs on the socket's
-// read loop, so it must return quickly. The owner and repo are as passed to
-// Watch.
+// Handler receives the deliveries of a repository, or of an organization when
+// it was watched with no repository. It runs on the socket's read loop, so it
+// must return quickly. The owner and repo are as passed to Watch.
 type Handler func(owner, repo string, d Delivery)
 
 // Status describes the forwarding link of one repository.
@@ -101,8 +105,11 @@ type Config struct {
 	// Token returns the credential for the forwarder socket. It is read at
 	// each connection, and an empty value disables forwarding.
 	Token func() string
-	// Events are the webhook events the hook subscribes to.
+	// Events are the webhook events a repository hook subscribes to.
 	Events []string
+	// OrgEvents are the webhook events an organization hook subscribes to.
+	// Organizations are not forwarded when it is empty.
+	OrgEvents []string
 	// Logger receives connection events. It never sees payloads or tokens.
 	Logger *slog.Logger
 	// IdleTimeout, when zero, is DefaultIdleTimeout.
@@ -155,10 +162,14 @@ func New(ctx context.Context, cfg Config, handle Handler) *Forwarder {
 }
 
 // Watch asks for the repository to be forwarded and reports the link's
-// status. It never blocks on the network: the first call starts connecting in
-// the background and reports a link that is not up. Calling it again keeps
-// the repository from going idle.
+// status. With an empty repo it asks for the organization to be forwarded
+// instead, which needs Config.OrgEvents. It never blocks on the network: the
+// first call starts connecting in the background and reports a link that is
+// not up. Calling it again keeps the repository from going idle.
 func (f *Forwarder) Watch(owner, repo string) Status {
+	if repo == "" && len(f.cfg.OrgEvents) == 0 {
+		return Status{}
+	}
 	key := strings.ToLower(owner + "/" + repo)
 
 	f.mu.Lock()
@@ -302,7 +313,7 @@ func (l *link) run(ctx context.Context) {
 			l.set(false, true)
 		}
 		failures++
-		l.f.log.Info("webhook forwarding unavailable; polling continues", "repo", l.owner+"/"+l.repo, "reason", err.Error(), "retryIn", wait.String())
+		l.f.log.Info("webhook forwarding unavailable; polling continues", "repo", l.name(), "reason", err.Error(), "retryIn", wait.String())
 		select {
 		case <-ctx.Done():
 			return
@@ -356,7 +367,7 @@ func (l *link) session(ctx context.Context) error {
 		return err
 	}
 	l.set(true, false)
-	l.f.log.Info("webhook forwarding connected", "repo", l.owner+"/"+l.repo)
+	l.f.log.Info("webhook forwarding connected", "repo", l.name())
 
 	pingCtx, stopPing := context.WithCancel(ctx)
 	defer stopPing()
@@ -409,7 +420,7 @@ type reply struct {
 func (l *link) deliver(ctx context.Context, conn *websocket.Conn, raw []byte) {
 	var fr frame
 	if err := json.Unmarshal(raw, &fr); err != nil {
-		l.f.log.Warn("ignoring malformed webhook frame", "repo", l.owner+"/"+l.repo)
+		l.f.log.Warn("ignoring malformed webhook frame", "repo", l.name())
 		return
 	}
 	ack, _ := json.Marshal(reply{Status: http.StatusOK, Header: http.Header{}, Body: []byte("OK")})
@@ -430,7 +441,27 @@ type hook struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// name identifies what the link forwards in logs: owner/repo, or the
+// organization's login.
+func (l *link) name() string {
+	if l.repo == "" {
+		return l.owner
+	}
+	return l.owner + "/" + l.repo
+}
+
+// events are the webhook events the link's hook subscribes to.
+func (l *link) events() []string {
+	if l.repo == "" {
+		return l.f.cfg.OrgEvents
+	}
+	return l.f.cfg.Events
+}
+
 func (l *link) hooksPath() string {
+	if l.repo == "" {
+		return fmt.Sprintf("orgs/%s/hooks", url.PathEscape(l.owner))
+	}
 	return fmt.Sprintf("repos/%s/%s/hooks", url.PathEscape(l.owner), url.PathEscape(l.repo))
 }
 
@@ -454,8 +485,7 @@ func (l *link) acquireHook(ctx context.Context) (hook, error) {
 	var h hook
 	resp, err := l.call(ctx, http.MethodPost, l.hooksPath(), map[string]any{
 		"name":   hookName,
-		"events": l.f.cfg.Events,
-		"active": false,
+		"events": l.events(),
 		"config": map[string]string{"content_type": "json", "insecure_ssl": "0"},
 	}, &h)
 	if err == nil {
@@ -487,7 +517,7 @@ func (l *link) reuseAbandonedHook(ctx context.Context) (hook, error) {
 }
 
 func (l *link) activate(ctx context.Context, id int64) error {
-	resp, err := l.call(ctx, http.MethodPatch, l.hookPath(id), map[string]any{"events": l.f.cfg.Events, "active": true}, nil)
+	resp, err := l.call(ctx, http.MethodPatch, l.hookPath(id), map[string]any{"events": l.events(), "active": true}, nil)
 	if err != nil {
 		return classify("activating the forwarding hook", resp, err)
 	}
@@ -502,7 +532,7 @@ func (l *link) deleteHook(ctx context.Context, id int64) {
 	defer cancel()
 	resp, err := l.call(ctx, http.MethodDelete, l.hookPath(id), nil, nil)
 	if err != nil && (resp == nil || resp.StatusCode != http.StatusNotFound) {
-		l.f.log.Warn("could not delete the forwarding hook", "repo", l.owner+"/"+l.repo, "hook", id, "error", err.Error())
+		l.f.log.Warn("could not delete the forwarding hook", "repo", l.name(), "hook", id, "error", err.Error())
 	}
 }
 
@@ -569,7 +599,7 @@ func classify(operation string, resp *gogithub.Response, err error) error {
 	}
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return &unavailableError{reason: fmt.Sprintf("%s was refused (HTTP %d); repository admin rights and webhook access are required", operation, status), permanent: true}
+		return &unavailableError{reason: fmt.Sprintf("%s was refused (HTTP %d); admin rights and webhook access are required, and for an organization the admin:org_hook scope", operation, status), permanent: true}
 	case 0:
 		return &unavailableError{reason: fmt.Sprintf("%s failed: %v", operation, err)}
 	}

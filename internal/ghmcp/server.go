@@ -262,6 +262,10 @@ func newStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Se
 // webhooks.
 var hookScopes = []string{"repo", "admin:repo_hook", "write:repo_hook"}
 
+// orgHookScope is the token scope organization webhooks need, which the
+// Projects v2 webhooks are on.
+const orgHookScope = "admin:org_hook"
+
 // newEventForwarding returns webhook forwarding for events, or nil when it is
 // not to be used. It is used only when explicitly enabled next to events, and
 // never where creating a webhook is not allowed: in read-only mode, with a
@@ -293,11 +297,18 @@ func newEventForwarding(ctx context.Context, cfg github.MCPServerConfig, deps gi
 		return cfg.Token
 	}
 	logger.Info("webhook forwarding for events is on: repositories being polled get a temporary webhook where the token has admin rights")
+	// Organizations are forwarded too, for their projects, unless the token is
+	// known not to be able to manage organization webhooks.
+	var orgEvents []string
+	if cfg.TokenScopes == nil || slices.Contains(cfg.TokenScopes, orgHookScope) {
+		orgEvents = github.ForwardedOrgWebhookEvents
+	}
 	return github.NewEventForwarding(ctx, webhookforward.Config{
-		Client: client,
-		Token:  token,
-		Events: github.ForwardedWebhookEvents,
-		Logger: logger,
+		Client:    client,
+		Token:     token,
+		Events:    github.ForwardedWebhookEvents,
+		OrgEvents: orgEvents,
+		Logger:    logger,
 	})
 }
 
