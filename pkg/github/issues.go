@@ -3347,6 +3347,45 @@ func unappliedIssueLabelsError(requested []string, issue *github.Issue) error {
 	)
 }
 
+// GitHub silently drops assignees and type for callers without push access,
+// so verify them against the write response like labels (#4238).
+func unappliedIssueAssigneesError(requested []string, issue *github.Issue) error {
+	applied := make([]string, 0, len(issue.Assignees))
+	for _, assignee := range issue.Assignees {
+		if assignee != nil {
+			applied = append(applied, assignee.GetLogin())
+		}
+	}
+	missing := issueLabelDifference(requested, applied)
+	unexpected := issueLabelDifference(applied, requested)
+	if len(missing) == 0 && len(unexpected) == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"requested=%q, applied=%q, missing=%q, unexpected=%q, issue_url=%q; the caller may lack push access to set assignees",
+		requested, applied, missing, unexpected, issue.GetHTMLURL(),
+	)
+}
+
+func unappliedIssueTypeError(requested string, issue *github.Issue) error {
+	var requestedList, applied []string
+	if requested != "" {
+		requestedList = []string{requested}
+	}
+	if issue.Type != nil && issue.Type.GetName() != "" {
+		applied = []string{issue.Type.GetName()}
+	}
+	missing := issueLabelDifference(requestedList, applied)
+	unexpected := issueLabelDifference(applied, requestedList)
+	if len(missing) == 0 && len(unexpected) == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"requested=%q, applied=%q, missing=%q, unexpected=%q, issue_url=%q; the caller may lack push access to set the issue type",
+		requestedList, applied, missing, unexpected, issue.GetHTMLURL(),
+	)
+}
+
 func issueLabelDifference(labels, other []string) []string {
 	var difference []string
 	for _, label := range labels {
@@ -3416,6 +3455,16 @@ func createIssue(ctx context.Context, client *github.Client, owner string, repo 
 			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested labels were not fully applied", resp, err), nil, nil
 		}
 	}
+	if len(assignees) > 0 {
+		if err := unappliedIssueAssigneesError(assignees, &issue.Issue); err != nil {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested assignees were not fully applied", resp, err), nil, nil
+		}
+	}
+	if issueType != "" {
+		if err := unappliedIssueTypeError(issueType, &issue.Issue); err != nil {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue created but requested type was not fully applied", resp, err), nil, nil
+		}
+	}
 
 	applied := ""
 	if planningStatus := issue.planningStatus(); planningStatus != nil {
@@ -3448,6 +3497,7 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 	updateOptions := UpdateIssueOptions{
 		AssigneesProvided: len(assignees) > 0,
 		LabelsProvided:    len(labels) > 0,
+		IssueTypeProvided: issueType != "",
 	}
 	for _, opt := range opts {
 		updateOptions.AssigneesProvided = updateOptions.AssigneesProvided || opt.AssigneesProvided
@@ -3643,6 +3693,16 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 	if updateOptions.LabelsProvided {
 		if err := unappliedIssueLabelsError(labels, updatedIssue); err != nil {
 			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue updated but requested labels were not fully applied", resp, err), nil, nil
+		}
+	}
+	if updateOptions.AssigneesProvided {
+		if err := unappliedIssueAssigneesError(assignees, updatedIssue); err != nil {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue updated but requested assignees were not fully applied", resp, err), nil, nil
+		}
+	}
+	if updateOptions.IssueTypeProvided {
+		if err := unappliedIssueTypeError(issueType, updatedIssue); err != nil {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx, "issue updated but requested type was not fully applied", resp, err), nil, nil
 		}
 	}
 
