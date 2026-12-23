@@ -328,7 +328,7 @@ func Test_UIGet(t *testing.T) {
 										"fullDatabaseId": "42",
 										"name":           "DRI",
 										"description":    "Directly responsible individual",
-										"dataType":       "text",
+										"dataType":       "TEXT",
 										"visibility":     "ORG_ONLY",
 									},
 								},
@@ -542,7 +542,7 @@ func Test_marshalUIGetIssueFields_TrimsForUI(t *testing.T) {
 			DatabaseID:  123,
 			Name:        "Priority",
 			Description: "How urgent this is",
-			DataType:    "single_select",
+			DataType:    "SINGLE_SELECT",
 			Visibility:  "public",
 			Options: []IssueSingleSelectFieldOption{
 				{ID: "option-2", Name: "High", Description: "High priority", Color: "red", Priority: &priorityHigh},
@@ -558,7 +558,7 @@ func Test_marshalUIGetIssueFields_TrimsForUI(t *testing.T) {
 		{
 			ID:       "field-3",
 			Name:     "Notes",
-			DataType: "text",
+			DataType: "TEXT",
 		},
 	})
 	require.NoError(t, err)
@@ -570,6 +570,7 @@ func Test_marshalUIGetIssueFields_TrimsForUI(t *testing.T) {
 	assert.Equal(t, float64(2), response["totalCount"])
 
 	singleSelectField := fields[0].(map[string]any)
+	assert.Equal(t, "single_select", singleSelectField["data_type"])
 	assert.NotContains(t, singleSelectField, "full_database_id")
 	assert.NotContains(t, singleSelectField, "visibility")
 	options := singleSelectField["options"].([]any)
@@ -581,6 +582,7 @@ func Test_marshalUIGetIssueFields_TrimsForUI(t *testing.T) {
 	assert.NotContains(t, options[0].(map[string]any), "priority")
 
 	textField := fields[1].(map[string]any)
+	assert.Equal(t, "text", textField["data_type"])
 	assert.NotContains(t, textField, "options")
 }
 

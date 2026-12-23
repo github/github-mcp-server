@@ -403,18 +403,21 @@ func uiGetIssueFields(ctx context.Context, deps ToolDependencies, args map[strin
 func marshalUIGetIssueFields(fields []IssueField) (*mcp.CallToolResult, any, error) {
 	resultFields := make([]map[string]any, 0, len(fields))
 	for _, field := range fields {
-		if !uiSupportedIssueFieldDataType(field.DataType) {
+		// The GraphQL IssueFieldDataType enum is uppercase (TEXT, NUMBER,
+		// DATE, SINGLE_SELECT); normalize to the lowercase form the UI expects.
+		dataType := strings.ToLower(field.DataType)
+		if !uiSupportedIssueFieldDataType(dataType) {
 			continue
 		}
 
 		fieldResult := map[string]any{
 			"id":          field.ID,
 			"name":        field.Name,
-			"data_type":   field.DataType,
+			"data_type":   dataType,
 			"description": field.Description,
 		}
 
-		if field.DataType == "single_select" {
+		if dataType == "single_select" {
 			fieldOptions := append([]IssueSingleSelectFieldOption(nil), field.Options...)
 			sort.SliceStable(fieldOptions, func(i, j int) bool {
 				left, leftOK := issueFieldOptionPriority(fieldOptions[i])
