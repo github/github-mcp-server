@@ -12,51 +12,74 @@ permissions:
 jobs:
   mcp-diff:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.diff.outputs.report_artifact_name }}
+      artifact_url: ${{ steps.diff.outputs.report_artifact_url }}
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
-      - name: Run MCP Server Diff
-        uses: SamMorrowDrums/mcp-server-diff@v2.3.5
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          setup_go: "true"
-          install_command: go mod download
+          go-version-file: go.mod
+
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+
+      - name: Stash UI artifacts for baseline checkout
+        # mcp-server-diff checks the baseline ref out into a separate working
+        # directory and runs install_command there. Without these prebuilt
+        # artifacts, pkg/github/ui_dist/ would be empty on the baseline side
+        # and UIAssetsAvailable() would return false, producing a false-positive
+        # diff that "adds" _meta.ui to MCP Apps tools on every PR.
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ui_dist"
+          cp pkg/github/ui_dist/*.html "${RUNNER_TEMP}/ui_dist/"
+
+      - name: Generate diff configurations
+        id: configs
+        # The generator imports pkg/github so any new entry in
+        # AllowedFeatureFlags is automatically diffed without touching this
+        # workflow. See script/print-mcp-diff-configs/main.go.
+        run: |
+          {
+            echo 'configurations<<MCP_DIFF_EOF'
+            go run ./script/print-mcp-diff-configs
+            echo 'MCP_DIFF_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run MCP Server Diff
+        id: diff
+        # Pinned to the cross-spec-aware mcp-server-diff (full SHA required —
+        # Actions rejects shortened SHAs): normalizes _meta plumbing, cache hints,
+        # initialize envelope, tool-annotation default hints; probes each server at its
+        # own newest spec via the stateless SEP-2575 server/discover path. Keeps the
+        # go-sdk v1.6.1 -> v1.7.0-pre.1 bump an honest, signal-only diff. github/copilot-mcp-core#1709.
+        uses: SamMorrowDrums/mcp-server-diff@9a3d5b2b4d1c88255f632522ad8bc04875c119bd # v3.1.0
+        with:
+          report_artifact_name: mcp-diff-stdio
+          setup_go: "false"
+          install_command: |
+            go mod download
+            mkdir -p pkg/github/ui_dist
+            cp "${RUNNER_TEMP}"/ui_dist/*.html pkg/github/ui_dist/
           start_command: go run ./cmd/github-mcp-server stdio
           env_vars: |
             GITHUB_PERSONAL_ACCESS_TOKEN=test-token
-          configurations: |
-            [
-              {"name": "default", "args": ""},
-              {"name": "read-only", "args": "--read-only"},
-              {"name": "dynamic-toolsets", "args": "--dynamic-toolsets"},
-              {"name": "read-only+dynamic", "args": "--read-only --dynamic-toolsets"},
-              {"name": "toolsets-repos", "args": "--toolsets=repos"},
-              {"name": "toolsets-issues", "args": "--toolsets=issues"},
-              {"name": "toolsets-context", "args": "--toolsets=context"},
-              {"name": "toolsets-pull_requests", "args": "--toolsets=pull_requests"},
-              {"name": "toolsets-repos,issues", "args": "--toolsets=repos,issues"},
-              {"name": "toolsets-issues,context", "args": "--toolsets=issues,context"},
-              {"name": "toolsets-all", "args": "--toolsets=all"},
-              {"name": "tools-get_me", "args": "--tools=get_me"},
-              {"name": "tools-get_me,list_issues", "args": "--tools=get_me,list_issues"},
-              {"name": "toolsets-repos+read-only", "args": "--toolsets=repos --read-only"},
-              {"name": "toolsets-all+dynamic", "args": "--toolsets=all --dynamic-toolsets"},
-              {"name": "toolsets-repos+dynamic", "args": "--toolsets=repos --dynamic-toolsets"},
-              {"name": "toolsets-repos,issues+dynamic", "args": "--toolsets=repos,issues --dynamic-toolsets"},
-              {
-                "name": "dynamic-tool-calls",
-                "args": "--dynamic-toolsets",
-                "custom_messages": [
-                  {"id": 10, "name": "list_toolsets_before", "message": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "list_available_toolsets", "arguments": {}}}},
-                  {"id": 11, "name": "get_toolset_tools", "message": {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "get_toolset_tools", "arguments": {"toolset": "repos"}}}},
-                  {"id": 12, "name": "enable_toolset", "message": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "enable_toolset", "arguments": {"toolset": "repos"}}}},
-                  {"id": 13, "name": "list_toolsets_after", "message": {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "list_available_toolsets", "arguments": {}}}}
-                ]
-              }
-            ]
+          configurations: ${{ steps.configs.outputs.configurations }}
+
+      - name: Upload MCP Diff JSON report (stdio)
+        if: always() && github.event_name == 'pull_request' && steps.diff.outputs.json_report_path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-diff-pr-${{ github.event.pull_request.number }}-head-${{ github.event.pull_request.head.sha }}-base-${{ github.event.pull_request.base.sha }}-stdio
+          path: ${{ steps.diff.outputs.json_report_path }}
+          if-no-files-found: warn
 
       - name: Add interpretation note
         if: always()
@@ -70,3 +93,155 @@ jobs:
           echo "- New tools/toolsets added" >> $GITHUB_STEP_SUMMARY
           echo "- Tool descriptions updated" >> $GITHUB_STEP_SUMMARY
           echo "- Capability changes (intentional improvements)" >> $GITHUB_STEP_SUMMARY
+
+  mcp-diff-http:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.diff.outputs.report_artifact_name }}
+      artifact_url: ${{ steps.diff.outputs.report_artifact_url }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+
+      - name: Stash UI artifacts for baseline checkout
+        # See the stdio job above for rationale: the action's baseline checkout
+        # has no UI artifacts unless we hand them over via RUNNER_TEMP.
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ui_dist"
+          cp pkg/github/ui_dist/*.html "${RUNNER_TEMP}/ui_dist/"
+
+      - name: Generate diff configurations
+        id: configs
+        # See script/print-mcp-diff-configs/main.go. The http-headers variant
+        # points every config at a shared HTTP server started by the action
+        # and carries per-config settings via X-MCP-* headers, mirroring how
+        # the remote server is invoked in production (server-side defaults +
+        # per-user header overrides).
+        run: |
+          {
+            echo 'configurations<<MCP_DIFF_EOF'
+            go run ./script/print-mcp-diff-configs -transport http-headers
+            echo 'MCP_DIFF_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run MCP Server Diff (streamable-http)
+        id: diff
+        # The action sleeps http_startup_wait_ms and then probes, with no
+        # readiness check. Build the binary in install_command (which runs to
+        # completion on both the current and baseline checkouts before the
+        # server is started) so the wait only covers process startup, not
+        # compilation. Using `go run` here let compile time on the uncached
+        # baseline checkout exceed the wait, so every baseline probe failed.
+        uses: SamMorrowDrums/mcp-server-diff@9a3d5b2b4d1c88255f632522ad8bc04875c119bd # v3.1.0
+        with:
+          report_artifact_name: mcp-diff-http
+          setup_go: "false"
+          install_command: |
+            go mod download
+            mkdir -p pkg/github/ui_dist
+            cp "${RUNNER_TEMP}"/ui_dist/*.html pkg/github/ui_dist/
+            go build -o bin/github-mcp-server ./cmd/github-mcp-server
+          http_start_command: ./bin/github-mcp-server http --port 8082
+          http_startup_wait_ms: "5000"
+          configurations: ${{ steps.configs.outputs.configurations }}
+
+      - name: Verify both sides were probed
+        # mcp-server-diff treats a configuration that fails on only one side as
+        # "missing on that ref" (non-fatal) and diffs against an empty
+        # baseline, so fail_on_error does not catch an unreachable server.
+        # With a single shared HTTP server, a one-sided failure always means
+        # that side's server never came up, so fail the job explicitly.
+        env:
+          REPORT: ${{ steps.diff.outputs.json_report_path }}
+        run: |
+          jq -e 'all(.results[]; .configMissing == null)' "$REPORT" > /dev/null || {
+            jq -r '.results[] | select(.configMissing) | "::error::\(.configName): server unreachable on \(.configMissing.side) side: \(.configMissing.error)"' "$REPORT"
+            exit 1
+          }
+          jq -r '.results[] | "\(.configName): base=\(.baseProtocolVersion) head=\(.branchProtocolVersion) tools base=\(.baseCounts.tools) head=\(.branchCounts.tools)"' "$REPORT"
+
+      - name: Upload MCP Diff JSON report (streamable-http)
+        if: always() && github.event_name == 'pull_request' && steps.diff.outputs.json_report_path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-diff-pr-${{ github.event.pull_request.number }}-head-${{ github.event.pull_request.head.sha }}-base-${{ github.event.pull_request.base.sha }}-http
+          path: ${{ steps.diff.outputs.json_report_path }}
+          if-no-files-found: warn
+
+      - name: Add interpretation note
+        if: always()
+        run: |
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "---" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "ℹ️ **Note:** This job exercises the streamable-http transport against a shared server, with per-config settings supplied via X-MCP-* request headers." >> $GITHUB_STEP_SUMMARY
+
+  comment-stdio:
+    needs: mcp-diff
+    if: >-
+      !cancelled() &&
+      needs.mcp-diff.outputs.artifact_url != '' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: mcp-diff-comment-${{ github.event.pull_request.number }}-stdio
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.mcp-diff.outputs.artifact_name }}
+          path: mcp-diff-report
+      - uses: SamMorrowDrums/mcp-server-diff/comment@9a3d5b2b4d1c88255f632522ad8bc04875c119bd # v3.1.0
+        with:
+          github_token: ${{ github.token }}
+          pull_request_number: ${{ github.event.pull_request.number }}
+          report_path: mcp-diff-report/MCP_DIFF_REPORT.md
+          artifact_url: ${{ needs.mcp-diff.outputs.artifact_url }}
+          comment_key: mcp-diff-stdio
+          pr_artifact: true
+
+  comment-http:
+    needs: mcp-diff-http
+    if: >-
+      !cancelled() &&
+      needs.mcp-diff-http.outputs.artifact_url != '' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: mcp-diff-comment-${{ github.event.pull_request.number }}-http
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.mcp-diff-http.outputs.artifact_name }}
+          path: mcp-diff-report
+      - uses: SamMorrowDrums/mcp-server-diff/comment@9a3d5b2b4d1c88255f632522ad8bc04875c119bd # v3.1.0
+        with:
+          github_token: ${{ github.token }}
+          pull_request_number: ${{ github.event.pull_request.number }}
+          report_path: mcp-diff-report/MCP_DIFF_REPORT.md
+          artifact_url: ${{ needs.mcp-diff-http.outputs.artifact_url }}
+          comment_key: mcp-diff-http
+          pr_artifact: true

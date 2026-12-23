@@ -23,10 +23,13 @@ jobs:
           git config --global core.eol lf
 
       - name: Check out code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build UI
+        uses: ./.github/actions/build-ui
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: "go.mod"
 
@@ -34,7 +37,37 @@ jobs:
         run: go mod tidy -diff
 
       - name: Run unit tests
+        shell: bash
         run: script/test
 
       - name: Build
         run: go build -v ./cmd/github-mcp-server
+
+      - name: Set up Node.js for Inspector
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ui/package.json
+
+      - name: Smoke test with MCP Inspector
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GITHUB_PERSONAL_ACCESS_TOKEN: ""
+          GITHUB_APP_ID: ""
+          GITHUB_APP_INSTALLATION_ID: ""
+          GITHUB_APP_PRIVATE_KEY: ""
+        run: |
+          # OAuth is lazy: a placeholder client ID permits initialization without credentials.
+          inspector=(timeout 60s npx --yes @modelcontextprotocol/inspector@2.19.0 --cli)
+          server=(./github-mcp-server stdio --oauth-client-id inspector-smoke-test --gh-host http://127.0.0.1:9)
+          # Inspector uses a separate session for each command; print sanitized JSONL response summaries.
+          "${inspector[@]}" --format json --method initialize "${server[@]}" |
+            jq -ce '.result | select(.serverInfo.name == "github-mcp-server" and (.protocolVersion | type == "string" and length > 0) and (.capabilities.tools | type == "object")) | {method: "initialize", result: {server: .serverInfo.name, protocolVersion, toolsCapability: true}}'
+          "${inspector[@]}" --format json --method tools/list "${server[@]}" |
+            jq -ce '.result | select((.tools | type == "array" and length > 0) and all(.tools[]; .name | type == "string") and any(.tools[]; .name == "get_me")) | {method: "tools/list", result: {tools: [.tools[].name]}}'
+
+          # A failed server process must not be reported as a successful inspection.
+          status=0
+          "${inspector[@]}" --method tools/list ./github-mcp-server definitely-invalid-command || status=$?
+          test "$status" -eq 14

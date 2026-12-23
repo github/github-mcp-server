@@ -1,0 +1,14 @@
+{
+  "entries": {
+    "actions/setup-node@v7.2.0": {
+      "repo": "actions/setup-node",
+      "version": "v7.2.0",
+      "sha": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
+    },
+    "github/gh-aw-actions/setup@v1.4.5": {
+      "repo": "github/gh-aw-actions/setup",
+      "version": "v1.4.5",
+      "sha": "a83eaf07e756a15e65f669eb32d00787cf5a2569"
+    }
+  }
+}
