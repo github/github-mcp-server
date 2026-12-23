@@ -650,8 +650,8 @@ function CreatePRApp() {
               <ActionMenu.Button
                 size="small"
                 leadingVisual={GitBranchIcon}
-                style={{ width: "100%" }}
-                className={styles.truncateChildren}
+                className={styles.branchPicker}
+                title={baseBranch || undefined}
               >
                 {baseBranch || "Select base"}
               </ActionMenu.Button>
@@ -711,8 +711,8 @@ function CreatePRApp() {
               <ActionMenu.Button
                 size="small"
                 leadingVisual={GitBranchIcon}
-                style={{ width: "100%" }}
-                className={styles.truncateChildren}
+                className={styles.branchPicker}
+                title={headBranch || undefined}
               >
                 {headBranch || "Select head"}
               </ActionMenu.Button>
