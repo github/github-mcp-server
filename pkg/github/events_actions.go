@@ -3,27 +3,21 @@ package github
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	gogithub "github.com/google/go-github/v92/github"
 )
 
-// eventsClientFunc returns the REST client for the caller of the current
-// request, so a poll reads with exactly the access the caller's token grants.
-type eventsClientFunc func(ctx context.Context) (*gogithub.Client, error)
-
-func (f eventsClientFunc) resolve(ctx context.Context) (*gogithub.Client, error) {
-	client, err := f(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("creating GitHub client: %w", err)
-	}
-	if client == nil {
-		return nil, errors.New("no GitHub client is available")
-	}
-	return client, nil
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: WorkflowRunCompletedContract, reader: "actions_get"},
+		},
+		rest: func(client eventsClientFunc) EventBackends {
+			return EventBackends{EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)}}
+		},
+	})
 }
 
 const (
@@ -141,10 +135,4 @@ func (p *restWorkflowRunPoller) poll(ctx context.Context, args WorkflowRunComple
 		result.NextPoll = 0
 	}
 	return result, nil
-}
-
-func encodeEventState(state any) json.RawMessage {
-	// State types are small structs of integers, which always encode.
-	raw, _ := json.Marshal(state)
-	return raw
 }

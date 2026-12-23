@@ -5,15 +5,26 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
 
-// Subjects of the issue and label events, which webhook deliveries mark. An
-// issue's own subject is "issue:<number>".
-const (
-	forwardedRepositoryIssues = "issues"
-	forwardedRepositoryLabels = "labels"
-)
+func init() {
+	registerEventForwarding(forwardedArea{
+		webhooks: []string{"issues", "issue_comment", "sub_issues", "issue_dependencies"},
+		targets: map[string]forwardedTarget{
+			EventIssueLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
+				args, ok := sub.Arguments.(IssueLifecycleChangedArgs)
+				return args.Owner, args.Repo, issueSubject(args.IssueNumber), ok
+			},
+		},
+		subjects: issueDeliverySubjects,
+	})
+}
+
+// forwardedRepositoryIssues is the subject of a subscription to every issue of
+// a repository. An issue's own subject is "issue:<number>".
+const forwardedRepositoryIssues = "issues"
 
 // issuesWebhookActions are the actions of the issues webhook after which an
 // issue's events, representation or fields may have changed in a way
@@ -26,21 +37,27 @@ var issuesWebhookActions = []string{
 	"pinned", "unpinned",
 }
 
-// forwardedIssueSubject is the subject of a subscription to
-// issues.lifecycle.changed: one issue, or every issue of the repository.
-func forwardedIssueSubject(issueNumber int) string {
+// issueSubject is the subject of a subscription to issues.lifecycle.changed:
+// one issue, or every issue of the repository.
+func issueSubject(issueNumber int) string {
 	if issueNumber > 0 {
 		return "issue:" + strconv.Itoa(issueNumber)
 	}
 	return forwardedRepositoryIssues
 }
 
-// issueDeliverySubjects names what a delivery of an issue or label webhook may
-// have changed: each issue it concerns, which an issue-scoped subscription
-// watches, and the repository's issues or labels, which a repository-scoped
-// one does. A delivery only wakes a poll, so naming too much costs a read and
-// naming too little delays an event until the periodic reconciliation.
-func issueDeliverySubjects(d webhookforward.Delivery) ([]string, bool) {
+// issueDeliverySubjects names what a delivery of an issue webhook may have
+// changed: each issue it concerns, which an issue-scoped subscription watches,
+// and the repository's issues, which a repository-scoped one does. A delivery
+// only wakes a poll, so naming too much costs a read and naming too little
+// delays an event until the periodic reconciliation. A delivery that concerns
+// no issue, or a pull request, names nothing.
+func issueDeliverySubjects(d webhookforward.Delivery) []string {
+	switch d.Event {
+	case "issues", "issue_comment", "sub_issues", "issue_dependencies":
+	default:
+		return nil
+	}
 	var payload struct {
 		Action string `json:"action"`
 		Issue  struct {
@@ -53,39 +70,35 @@ func issueDeliverySubjects(d webhookforward.Delivery) ([]string, bool) {
 		BlockingIssue struct{ Number int } `json:"blocking_issue"`
 	}
 	if json.Unmarshal(d.Body, &payload) != nil {
-		return nil, false
+		return nil
 	}
 
 	var numbers []int
 	switch d.Event {
 	case "issues":
 		if !slices.Contains(issuesWebhookActions, payload.Action) {
-			return nil, false
+			return nil
 		}
 		numbers = []int{payload.Issue.Number}
 	case "issue_comment":
 		if (payload.Action != "created" && payload.Action != "edited") || len(payload.Issue.PullRequest) > 0 {
-			return nil, false
+			return nil
 		}
 		numbers = []int{payload.Issue.Number}
 	case "sub_issues":
 		numbers = []int{payload.ParentIssue.Number, payload.SubIssue.Number}
 	case "issue_dependencies":
 		numbers = []int{payload.BlockedIssue.Number, payload.BlockingIssue.Number}
-	case "label":
-		if payload.Action != "created" && payload.Action != "edited" && payload.Action != "deleted" {
-			return nil, false
-		}
-		return []string{forwardedRepositoryLabels}, true
-	default:
-		return nil, false
 	}
 
 	subjects := []string{forwardedRepositoryIssues}
 	for _, number := range numbers {
 		if number > 0 {
-			subjects = append(subjects, forwardedIssueSubject(number))
+			subjects = append(subjects, issueSubject(number))
 		}
 	}
-	return subjects, len(subjects) > 1
+	if len(subjects) == 1 {
+		return nil
+	}
+	return subjects
 }

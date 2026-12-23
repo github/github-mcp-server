@@ -1,28 +1,47 @@
-# Issue and label events
+# Issues events
 
-The [MCP events](feature-flags.md#mcp-events) extension offers two events for
-the `issues` and `labels` toolsets. Both are read by polling the REST API with
-conditional requests; with [webhook forwarding](feature-flags.md#webhook-forwarding-stdio-optional)
-a webhook only wakes a poll early. They need the `events` feature flag.
+These events are served with the `events` feature flag. See [MCP
+events](../feature-flags.md#mcp-events) for how to enable them, how polling
+works, and how events are gated.
 
-| Event | Arguments | Offered when |
-|-------|-----------|--------------|
-| `issues.lifecycle.changed` | `owner`, `repo` (both `x-mcp-header`), optional `issue_number` | `issue_read` is available and lockdown mode is off |
-| `labels.lifecycle.changed` | `owner`, `repo` (both `x-mcp-header`) | `list_label` is available |
+The `issues` and `labels` toolsets offer two events. Both are read by polling
+the REST API with conditional requests; with [webhook
+forwarding](../feature-flags.md#webhook-forwarding-stdio-optional) a webhook
+only wakes a poll early.
+
+| Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool |
+|-------|------------------------|-------------------|-----------|------------|
+| `issues.lifecycle.changed` | `owner`, `repo` (both `x-mcp-header`), optional `issue_number` | `owner`, `repo`, `issue_number`, `issue_id`, `action` (see below), plus the fields the action describes | decimal GitHub issue event ID, or a derived ID | `issue_read` |
+| `labels.lifecycle.changed` | `owner`, `repo` (both `x-mcp-header`) | `owner`, `repo`, `action` (`created`, `edited`, `deleted`), plus the label's fields | derived | `list_label` |
+
+```json
+{"name":"issues.lifecycle.changed","arguments":{"owner":"octo","repo":"widgets","issue_number":42},"cursor":null,"maxEvents":50}
+```
 
 Without `issue_number`, `issues.lifecycle.changed` reports every issue in the
-repository; with it, one issue. Pull requests are never reported. Payloads
-carry identifiers and the names a consumer filters on (labels, issue types,
-statuses, milestones), never titles, bodies, label descriptions or actors.
+repository; with it, one issue. Every transition is its own occurrence, so
+repeated closes and reopens are never collapsed. Pull requests share the issue
+number space but are never reported: subscribing to one fails with `NotFound`,
+and repository-wide feeds drop them. Payloads carry identifiers and the names a
+consumer filters on (labels, issue types, statuses, milestones), never titles,
+bodies, label descriptions or actors.
 
-`issues.lifecycle.changed` keeps the `owner`, `repo` and `issue_number`
-arguments, and the `issue_number`, `issue_id` and `action` payload fields, of
-its first version. Cursors issued by it keep working. Its payload schema
-matches the one the hosted GitHub MCP server publishes for the same event
-(`action`, `state_reason`, `label`, `assignee_id`, `comment_id`, `issue_type`,
+Issue events are withheld in lockdown mode, where `issue_read` restricts what
+it returns, so a locked down connection never receives issue data a normal read
+would withhold.
+
+## Compatibility
+
+`issues.lifecycle.changed` extends its first version without changing what that
+version reported. `issue_number` was required and is now optional; the
+`issue_number`, `action`, `label` and `assignee_id` payload fields, the event
+IDs of the actions it already reported and the cursors it issued all keep
+working. Its arguments and payload schema match the ones the hosted GitHub MCP
+server publishes for the same event (`owner`, `repo`, `issue_id`, `action`,
+`state_reason`, `label`, `assignee_id`, `comment_id`, `issue_type`,
 `issue_type_id`, `field_id`, `operation`, `status`, `status_id`,
 `previous_status`, `previous_status_id`, `category`, `related_issue_number` and
-`related_issue_id`), and extends it with more actions and with `milestone`,
+`related_issue_id`), and extend it with more actions and with `milestone`,
 `lock_reason`, `previous_issue_type`, `previous_issue_type_id` and `changes`.
 `related_issue_number` is set only when the other issue is in the same
 repository, as the caller was checked for access to this one.
@@ -99,19 +118,21 @@ Consequently:
 
 ## Webhook forwarding
 
-With `events_forwarding`, the forwarding hook also subscribes to `issue_comment`,
-`sub_issues`, `issue_dependencies` and `label`. A delivery wakes the poll of the
-subscriptions it can affect: the `issues` actions `opened`, `edited`, `closed`,
-`reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`, `milestoned`,
-`demilestoned`, `locked`, `unlocked`, `transferred`, `typed`, `untyped`,
-`status_changed`, `field_added`, `field_removed`, `pinned` and `unpinned`;
-`issue_comment` `created` and `edited` on issues; every `sub_issues` and
-`issue_dependencies` delivery, for both issues it names; and `label` `created`,
-`edited` and `deleted`. A delivery wakes the subscription of the issue it names
-and repository-wide subscriptions of that repository. Occurrences always come
-from the REST pollers. `sub_issues_reprioritized` has no webhook, so it is seen
-at the periodic reconciliation (every 5 minutes) when forwarding covers a
-subscription.
+With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional),
+the repository's hook also subscribes to `issue_comment`, `sub_issues`,
+`issue_dependencies` and `label`, besides `issues`. A delivery wakes the poll of
+the subscriptions it can affect: the `issues` actions `opened`, `edited`,
+`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`,
+`milestoned`, `demilestoned`, `locked`, `unlocked`, `transferred`, `typed`,
+`untyped`, `status_changed`, `field_added`, `field_removed`, `pinned` and
+`unpinned`; `issue_comment` `created` and `edited` on issues; every
+`sub_issues` and `issue_dependencies` delivery, for both issues it names; and
+`label` `created`, `edited` and `deleted`. A delivery wakes the subscription of
+the issue it names and repository-wide subscriptions of that repository. Other
+deliveries, deliveries about pull requests and deliveries that cannot be read
+wake nothing. Occurrences always come from the REST pollers.
+`sub_issues_reprioritized` has no webhook, so it is seen at the periodic
+reconciliation (every 5 minutes) when forwarding covers a subscription.
 
 ## Limits and gaps
 

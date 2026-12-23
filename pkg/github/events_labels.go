@@ -17,6 +17,17 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: LabelLifecycleChangedContract, reader: "list_label"},
+		},
+		rest: func(client eventsClientFunc) EventBackends {
+			return EventBackends{EventLabelLifecycleChange: {Poller: newRESTLabelLifecyclePoller(client)}}
+		},
+	})
+}
+
 // EventLabelLifecycleChange is the event reporting changes to a repository's
 // set of labels.
 const EventLabelLifecycleChange = "labels.lifecycle.changed"
@@ -156,7 +167,7 @@ type labelItem struct {
 }
 
 func (l labelItem) digest() string {
-	return digest(l.Name, l.Color, l.Description)[:8]
+	return issueDigest(l.Name, l.Color, l.Description)[:8]
 }
 
 // labelSnapshot is a set of labels, ordered by ID.
@@ -172,7 +183,7 @@ func newLabelSnapshot(items []labelItem) *labelSnapshot {
 	for _, item := range items {
 		parts = append(parts, strconv.FormatInt(item.ID, 10), item.Name, item.Color, item.Description)
 	}
-	return &labelSnapshot{items: items, digest: digest(parts...)}
+	return &labelSnapshot{items: items, digest: issueDigest(parts...)}
 }
 
 // labelSnapshotStore keeps snapshots for the pollers that compare against them,
@@ -270,7 +281,7 @@ func (p *restLabelPoller) poll(ctx context.Context, args LabelLifecycleChangedAr
 		return result, finish(after, read.etags)
 	}
 
-	at := serverNow(read.serverTime)
+	at := issueServerNow(read.serverTime)
 	changes := diffLabels(before, after, at)
 	if len(changes) == 0 {
 		return result, finish(after, read.etags)
@@ -388,7 +399,7 @@ type labelRead struct {
 // cost, and if none changed there is nothing to report.
 func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycleChangedArgs, etags []string) (labelRead, error) {
 	var read labelRead
-	path := restPath(args.Owner, args.Repo, "labels")
+	path := issueRESTPath(args.Owner, args.Repo, "labels")
 	pages := map[int][]labelWire{}
 	fresh := map[int]string{}
 	var stale []int
@@ -398,7 +409,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 		if page <= len(etags) {
 			etag = etags[page-1]
 		}
-		pg, resp, err := listRESTPage[labelWire](ctx, client, path, url.Values{
+		pg, resp, err := listIssueRESTPage[labelWire](ctx, client, path, url.Values{
 			"per_page": {strconv.Itoa(labelsPerPage)},
 			"page":     {strconv.Itoa(page)},
 		}, etag)
@@ -437,7 +448,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 	// Pages that did not change are read again, in full, so that the labels are
 	// complete.
 	for _, page := range stale {
-		pg, resp, err := listRESTPage[labelWire](ctx, client, path, url.Values{
+		pg, resp, err := listIssueRESTPage[labelWire](ctx, client, path, url.Values{
 			"per_page": {strconv.Itoa(labelsPerPage)},
 			"page":     {strconv.Itoa(page)},
 		}, "")
@@ -450,7 +461,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 	read.etags = make([]string, 0, last)
 	for page := 1; page <= last; page++ {
 		for _, wire := range pages[page] {
-			read.items = append(read.items, labelItem{ID: wire.ID, Name: wire.Name, Color: wire.Color, Description: ptrString(wire.Description)})
+			read.items = append(read.items, labelItem{ID: wire.ID, Name: wire.Name, Color: wire.Color, Description: labelPtrString(wire.Description)})
 		}
 		read.etags = append(read.etags, fresh[page])
 	}
@@ -460,7 +471,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 	return read, nil
 }
 
-func ptrString(s *string) string {
+func labelPtrString(s *string) string {
 	if s == nil {
 		return ""
 	}

@@ -169,9 +169,9 @@ func sameRepositoryNumber(ref *issueRefWire, owner, repo string) int {
 	return ref.Number
 }
 
-// digest is a short stable fingerprint of a value, kept in a cursor to notice
+// issueDigest is a short stable fingerprint of a value, kept in a cursor to notice
 // that the value has changed without keeping it.
-func digest(parts ...string) string {
+func issueDigest(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:8])
 }

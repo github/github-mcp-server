@@ -50,12 +50,12 @@ type issueFeed struct {
 // issueEventsFeed reads the events of one issue, which the API lists oldest
 // first. Each poll resumes from the page the last one ended on.
 func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFeed, error) {
-	path := restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "events")
+	path := issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "events")
 	budget := maxIssueEventPagesPerPoll
 	etags := map[int]string{}
-	list := func(page int, etag string) (restPage[issueEventWire], error) {
+	list := func(page int, etag string) (issueRESTPage[issueEventWire], error) {
 		budget--
-		pg, resp, err := listRESTPage[issueEventWire](r.ctx, r.client, path, url.Values{
+		pg, resp, err := listIssueRESTPage[issueEventWire](r.ctx, r.client, path, url.Values{
 			"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(issueEventsPerPage)},
 		}, etag)
 		if err != nil {
@@ -67,7 +67,7 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 	}
 	// idle is the entity tag to keep when nothing is left to read after this
 	// page: only a page that has room cannot be followed by another one.
-	idle := func(page int, pg restPage[issueEventWire]) string {
+	idle := func(page int, pg issueRESTPage[issueEventWire]) string {
 		if pg.NextPage == 0 && len(pg.Items) < issueEventsPerPage {
 			return etags[page]
 		}
@@ -163,9 +163,9 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 // repositoryEventsFeed reads the events of a whole repository, which the API
 // lists newest first, and attributes them to their issues.
 func (r *issueRun) repositoryEventsFeed(st *issueLifecycleState, start bool) (issueFeed, error) {
-	path := restPath(r.args.Owner, r.args.Repo, "issues", "events")
-	list := func(page int, etag string) (restPage[issueEventWire], error) {
-		pg, resp, err := listRESTPage[issueEventWire](r.ctx, r.client, path, url.Values{
+	path := issueRESTPath(r.args.Owner, r.args.Repo, "issues", "events")
+	list := func(page int, etag string) (issueRESTPage[issueEventWire], error) {
+		pg, resp, err := listIssueRESTPage[issueEventWire](r.ctx, r.client, path, url.Values{
 			"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(issueEventsPerPage)},
 		}, etag)
 		if err != nil {
@@ -187,7 +187,7 @@ func (r *issueRun) repositoryEventsFeed(st *issueLifecycleState, start bool) (is
 		return issueFeed{}, nil
 	}
 
-	newer, first, truncated, err := scanNewest(list, func(ev issueEventWire) int64 { return ev.ID }, st.ID, st.ETag, maxIssueEventPagesPerPoll)
+	newer, first, truncated, err := scanNewestIssueItems(list, func(ev issueEventWire) int64 { return ev.ID }, st.ID, st.ETag, maxIssueEventPagesPerPoll)
 	if err != nil || first.NotModified {
 		return issueFeed{}, err
 	}
@@ -214,19 +214,19 @@ func (r *issueRun) eventOccurrence(ev *issueEventWire, data IssueLifecycleChange
 	return &occurrence
 }
 
-// scanNewest reads a list that is ordered newest first, from its first page
+// scanNewestIssueItems reads a list that is ordered newest first, from its first page
 // until it reaches an entry at or before after, and returns the entries that
 // are newer, oldest first. Only the first page is read conditionally. When the
 // pages budget runs out before the list reaches after, the older entries are
 // skipped and truncated is set.
-func scanNewest[T any](list func(page int, etag string) (restPage[T], error), key func(T) int64, after int64, etag string, pages int) (newer []T, first restPage[T], truncated bool, err error) {
+func scanNewestIssueItems[T any](list func(page int, etag string) (issueRESTPage[T], error), key func(T) int64, after int64, etag string, pages int) (newer []T, first issueRESTPage[T], truncated bool, err error) {
 	page := 1
 	for {
 		tag := ""
 		if page == 1 {
 			tag = etag
 		}
-		var pg restPage[T]
+		var pg issueRESTPage[T]
 		if pg, err = list(page, tag); err != nil {
 			return nil, first, false, err
 		}
@@ -268,9 +268,9 @@ type openedPosition struct {
 // openedFeed reports issues created in a repository, which have no issue event,
 // by reading the repository's issues newest first.
 func (r *issueRun) openedFeed(st *issueLifecycleState) (issueFeed, error) {
-	path := restPath(r.args.Owner, r.args.Repo, "issues")
-	list := func(page int, etag string) (restPage[issueWire], error) {
-		pg, resp, err := listRESTPage[issueWire](r.ctx, r.client, path, url.Values{
+	path := issueRESTPath(r.args.Owner, r.args.Repo, "issues")
+	list := func(page int, etag string) (issueRESTPage[issueWire], error) {
+		pg, resp, err := listIssueRESTPage[issueWire](r.ctx, r.client, path, url.Values{
 			"state": {"all"}, "sort": {"created"}, "direction": {"desc"},
 			"page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(issueEventsPerPage)},
 		}, etag)
@@ -294,7 +294,7 @@ func (r *issueRun) openedFeed(st *issueLifecycleState) (issueFeed, error) {
 		return issueFeed{}, nil
 	}
 
-	newer, first, truncated, err := scanNewest(list, func(i issueWire) int64 { return int64(i.Number) }, int64(pos.Number), pos.ETag, maxOpenedPagesPerPoll)
+	newer, first, truncated, err := scanNewestIssueItems(list, func(i issueWire) int64 { return int64(i.Number) }, int64(pos.Number), pos.ETag, maxOpenedPagesPerPoll)
 	if err != nil || first.NotModified {
 		return issueFeed{}, err
 	}
@@ -359,10 +359,10 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 	}
 
 	issueScope := r.args.IssueNumber > 0
-	path := restPath(r.args.Owner, r.args.Repo, "issues", "comments")
+	path := issueRESTPath(r.args.Owner, r.args.Repo, "issues", "comments")
 	query := url.Values{"since": {pos.At.UTC().Format(time.RFC3339)}, "per_page": {strconv.Itoa(issueEventsPerPage)}}
 	if issueScope {
-		path = restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "comments")
+		path = issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "comments")
 	} else {
 		query.Set("sort", "updated")
 		query.Set("direction", "asc")
@@ -370,14 +370,14 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 
 	var comments []commentWire
 	feed := issueFeed{}
-	var first restPage[commentWire]
+	var first issueRESTPage[commentWire]
 	for page := 1; ; {
 		query.Set("page", strconv.Itoa(page))
 		tag := ""
 		if page == 1 {
 			tag = pos.ETag
 		}
-		pg, resp, err := listRESTPage[commentWire](r.ctx, r.client, path, query, tag)
+		pg, resp, err := listIssueRESTPage[commentWire](r.ctx, r.client, path, query, tag)
 		if err != nil {
 			return issueFeed{}, issueAPIError("listing issue comments", "issue", resp, err)
 		}

@@ -51,7 +51,7 @@ type issueStatusSnapshot struct {
 }
 
 func newIssueSnapshot(issue *issueWire, etag string) *issueSnapshot {
-	snap := &issueSnapshot{ID: issue.ID, ETag: etag, Body: digest(issue.Body), SubIssues: issue.subIssueCount()}
+	snap := &issueSnapshot{ID: issue.ID, ETag: etag, Body: issueDigest(issue.Body), SubIssues: issue.subIssueCount()}
 	if issue.Status != nil {
 		snap.Status = &issueStatusSnapshot{ID: issue.Status.ID, Name: issue.Status.Name}
 	}
@@ -83,7 +83,7 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 		}})
 	}
 
-	if body := digest(issue.Body); snap.Body != "" && snap.Body != body {
+	if body := issueDigest(issue.Body); snap.Body != "" && snap.Body != body {
 		add("issue-edited:"+strconv.FormatInt(issue.ID, 10)+":"+stamp,
 			IssueLifecycleChangedData{Action: IssueActionEdited, Changes: []string{"body"}},
 			func(s *issueSnapshot) { s.Body = body })
@@ -104,15 +104,15 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 			func(s *issueSnapshot) { s.Status = status })
 	}
 
-	body, count := digest(issue.Body), issue.subIssueCount()
+	body, count := issueDigest(issue.Body), issue.subIssueCount()
 	feed.done = func(s *issueLifecycleState) {
 		s.Issue.ETag, s.Issue.Body, s.Issue.Status, s.Issue.SubIssues = etag, body, status, count
 	}
 	return feed
 }
 
-// idWire is an object of which only the identifier is read.
-type idWire struct {
+// issueIDWire is an object of which only the identifier is read.
+type issueIDWire struct {
 	ID int64 `json:"id"`
 }
 
@@ -132,8 +132,8 @@ func (r *issueRun) subIssuesFeed(st *issueLifecycleState, issue *issueWire) (iss
 		return issueFeed{}, nil
 	}
 
-	pg, resp, err := listRESTPage[idWire](r.ctx, r.client,
-		restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "sub_issues"),
+	pg, resp, err := listIssueRESTPage[issueIDWire](r.ctx, r.client,
+		issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "sub_issues"),
 		url.Values{"per_page": {strconv.Itoa(subIssuesPerPage)}}, snap.SubETag)
 	if err != nil {
 		return issueFeed{}, issueAPIError("listing sub-issues", "issue", resp, err)
@@ -147,9 +147,9 @@ func (r *issueRun) subIssuesFeed(st *issueLifecycleState, issue *issueWire) (iss
 	for i, sub := range pg.Items {
 		ids[i] = strconv.FormatInt(sub.ID, 10)
 	}
-	order := digest(ids...)
+	order := issueDigest(ids...)
 	slices.Sort(ids)
-	set, previous := digest(ids...), *snap
+	set, previous := issueDigest(ids...), *snap
 	feed := issueFeed{done: func(s *issueLifecycleState) { s.Issue.SubOrder, s.Issue.SubSet, s.Issue.SubETag = order, set, pg.ETag }}
 	if previous.SubSet == set && previous.SubOrder != order {
 		at := r.now()
@@ -166,11 +166,11 @@ func (r *issueRun) subIssuesFeed(st *issueLifecycleState, issue *issueWire) (iss
 }
 
 type issueFieldValueWire struct {
-	FieldID            int64    `json:"issue_field_id"`
-	DataType           string   `json:"data_type"`
-	Value              any      `json:"value"`
-	SingleSelectOption *idWire  `json:"single_select_option"`
-	MultiSelectOptions []idWire `json:"multi_select_options"`
+	FieldID            int64         `json:"issue_field_id"`
+	DataType           string        `json:"data_type"`
+	Value              any           `json:"value"`
+	SingleSelectOption *issueIDWire  `json:"single_select_option"`
+	MultiSelectOptions []issueIDWire `json:"multi_select_options"`
 }
 
 func (v *issueFieldValueWire) digest() string {
@@ -181,7 +181,7 @@ func (v *issueFieldValueWire) digest() string {
 	for _, option := range v.MultiSelectOptions {
 		parts = append(parts, strconv.FormatInt(option.ID, 10))
 	}
-	return digest(parts...)[:8]
+	return issueDigest(parts...)[:8]
 }
 
 // issueFieldsFeed reports changes of an issue's field values, which have no
@@ -192,12 +192,12 @@ func (r *issueRun) issueFieldsFeed(st *issueLifecycleState) (issueFeed, error) {
 	if snap.FieldsOff {
 		return issueFeed{}, nil
 	}
-	pg, resp, err := listRESTPage[issueFieldValueWire](r.ctx, r.client,
-		restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "issue-field-values"),
+	pg, resp, err := listIssueRESTPage[issueFieldValueWire](r.ctx, r.client,
+		issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber), "issue-field-values"),
 		url.Values{"per_page": {strconv.Itoa(100)}}, snap.FieldsETag)
 	if err != nil {
 		if resp != nil && resp.Response != nil && slices.Contains([]int{http.StatusNotFound, http.StatusForbidden, http.StatusGone}, resp.StatusCode) &&
-			!isRateLimit(err) {
+			!isIssueRateLimit(err) {
 			snap.FieldsOff, snap.Fields, snap.FieldsRead, snap.FieldsETag = true, nil, false, ""
 			return issueFeed{}, nil
 		}

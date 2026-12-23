@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func labelDoc(id int, name, color, description string) obj {
-	return obj{"id": id, "name": name, "color": color, "description": description}
+func labelDoc(id int, name, color, description string) issueObj {
+	return issueObj{"id": id, "name": name, "color": color, "description": description}
 }
 
 func labelData(t *testing.T, o events.Occurrence) LabelLifecycleChangedData {
@@ -30,13 +30,13 @@ func labelData(t *testing.T, o events.Occurrence) LabelLifecycleChangedData {
 
 func TestLabelsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	api.set("labels", []obj{labelDoc(1, "bug", "d73a4a", "Broken"), labelDoc(2, "docs", "0075ca", ""), labelDoc(3, "old", "ffffff", "Retired")})
+	api, client := newScriptedIssueAPI(t)
+	api.set("labels", []issueObj{labelDoc(1, "bug", "d73a4a", "Broken"), labelDoc(2, "docs", "0075ca", ""), labelDoc(3, "old", "ffffff", "Retired")})
 	reg := restRegistry(t, client)
-	sub := subscribe(t, reg, EventLabelLifecycleChange, repoArgs())
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
 
 	api.advance(time.Minute)
-	api.set("labels", []obj{
+	api.set("labels", []issueObj{
 		labelDoc(4, "new", "00ff00", "Fresh"),
 		labelDoc(1, "defect", "b60205", "Broken"),
 		labelDoc(2, "docs", "0075ca", ""),
@@ -59,7 +59,7 @@ func TestLabelsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 	}, got)
 	assert.Empty(t, sub.poll(0, 0).Events, "each change is reported once")
 
-	api.set("labels", []obj{labelDoc(4, "new", "00ff00", "Changed"), labelDoc(1, "defect", "b60205", "Broken"), labelDoc(2, "docs", "0075ca", "")})
+	api.set("labels", []issueObj{labelDoc(4, "new", "00ff00", "Changed"), labelDoc(1, "defect", "b60205", "Broken"), labelDoc(2, "docs", "0075ca", "")})
 	out = sub.poll(0, 0)
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, LabelLifecycleChangedData{Owner: "fixture", Repo: "widgets", LabelID: 4, Action: "edited", Label: "new", Color: "00ff00", Changes: []string{"description"}}, labelData(t, out.Events[0]))
@@ -67,14 +67,14 @@ func TestLabelsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 
 func TestAQuietLabelSetCostsNoRateLimit(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	var labels []obj
+	api, client := newScriptedIssueAPI(t)
+	var labels []issueObj
 	for i := 1; i <= 150; i++ {
 		labels = append(labels, labelDoc(i, fmt.Sprintf("label-%03d", i), "ededed", ""))
 	}
 	api.set("labels", labels)
 	reg := restRegistry(t, client)
-	sub := subscribe(t, reg, EventLabelLifecycleChange, repoArgs())
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
 	cursor := *sub.cursor
 	api.take()
 
@@ -102,14 +102,14 @@ func TestAQuietLabelSetCostsNoRateLimit(t *testing.T) {
 
 func TestALabelAddedPastAFullPageIsFound(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	var labels []obj
+	api, client := newScriptedIssueAPI(t)
+	var labels []issueObj
 	for i := 1; i <= labelsPerPage; i++ {
 		labels = append(labels, labelDoc(i, fmt.Sprintf("label-%03d", i), "ededed", ""))
 	}
 	api.set("labels", labels)
 	reg := restRegistry(t, client)
-	sub := subscribe(t, reg, EventLabelLifecycleChange, repoArgs())
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
 
 	api.set("labels", append(labels, labelDoc(900, "zzz", "ededed", "")))
 	out := sub.poll(0, 0)
@@ -118,12 +118,12 @@ func TestALabelAddedPastAFullPageIsFound(t *testing.T) {
 
 func TestLabelChangesAreReportedAcrossPollsWhenThereAreMany(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	api.set("labels", []obj{})
+	api, client := newScriptedIssueAPI(t)
+	api.set("labels", []issueObj{})
 	reg := restRegistry(t, client)
-	sub := subscribe(t, reg, EventLabelLifecycleChange, repoArgs())
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
 
-	var labels []obj
+	var labels []issueObj
 	for i := 1; i <= 5; i++ {
 		labels = append(labels, labelDoc(i, fmt.Sprintf("l%d", i), "ededed", ""))
 	}
@@ -143,8 +143,8 @@ func TestLabelChangesAreReportedAcrossPollsWhenThereAreMany(t *testing.T) {
 
 func TestALostLabelSnapshotIsReportedAsAGap(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	api.set("labels", []obj{labelDoc(1, "bug", "d73a4a", "")})
+	api, client := newScriptedIssueAPI(t)
+	api.set("labels", []issueObj{labelDoc(1, "bug", "d73a4a", "")})
 	clientFunc := func() eventsClientFunc {
 		return func(context.Context) (*gogithub.Client, error) { return client, nil }
 	}
@@ -160,7 +160,7 @@ func TestALostLabelSnapshotIsReportedAsAGap(t *testing.T) {
 	assert.Empty(t, res.Events)
 	assert.False(t, res.Truncated)
 
-	api.set("labels", []obj{labelDoc(1, "bug", "d73a4a", ""), labelDoc(2, "new", "ededed", "")})
+	api.set("labels", []issueObj{labelDoc(1, "bug", "d73a4a", ""), labelDoc(2, "new", "ededed", "")})
 	// A process that never saw the earlier labels cannot say what changed.
 	restarted, err := newPoller().Poll(t.Context(), sub, events.PollRequest{State: res.State, MaxEvents: 10})
 	require.NoError(t, err)
@@ -179,34 +179,34 @@ func TestALostLabelSnapshotIsReportedAsAGap(t *testing.T) {
 
 func TestLabelUpstreamFailures(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
+	api, client := newScriptedIssueAPI(t)
 	reg := restRegistry(t, client)
 
-	_, err := (&eventsSubscription{t: t, reg: reg, name: EventLabelLifecycleChange, args: repoArgs()}).pollErr(0, 0)
+	_, err := (&eventsSubscription{t: t, reg: reg, name: EventLabelLifecycleChange, args: issueRepoArgs()}).pollErr(0, 0)
 	code, _ := rpcCode(t, err)
 	assert.Equal(t, int64(events.CodeNotFound), code)
 
-	var labels []obj
+	var labels []issueObj
 	for i := 1; i <= (maxLabelPages+1)*labelsPerPage; i++ {
 		labels = append(labels, labelDoc(i, fmt.Sprintf("label-%d", i), "ededed", ""))
 	}
 	api.set("labels", labels)
-	_, err = (&eventsSubscription{t: t, reg: reg, name: EventLabelLifecycleChange, args: repoArgs()}).pollErr(0, 0)
+	_, err = (&eventsSubscription{t: t, reg: reg, name: EventLabelLifecycleChange, args: issueRepoArgs()}).pollErr(0, 0)
 	code, _ = rpcCode(t, err)
 	assert.Equal(t, int64(events.CodeResourceExhausted), code, "more labels than can be watched")
 }
 
 func TestALabelChangedAndChangedBackReportsEachTime(t *testing.T) {
 	t.Parallel()
-	api, client := newScriptedAPI(t)
-	api.set("labels", []obj{labelDoc(1, "bug", "d73a4a", "")})
+	api, client := newScriptedIssueAPI(t)
+	api.set("labels", []issueObj{labelDoc(1, "bug", "d73a4a", "")})
 	reg := restRegistry(t, client)
-	sub := subscribe(t, reg, EventLabelLifecycleChange, repoArgs())
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
 
 	seen := map[string]bool{}
 	for _, color := range []string{"ffffff", "d73a4a", "ffffff"} {
 		api.advance(time.Minute)
-		api.set("labels", []obj{labelDoc(1, "bug", color, "")})
+		api.set("labels", []issueObj{labelDoc(1, "bug", color, "")})
 		out := sub.poll(0, 0)
 		require.Len(t, out.Events, 1)
 		assert.False(t, seen[out.Events[0].EventID], "event IDs are not reused: %s", out.Events[0].EventID)

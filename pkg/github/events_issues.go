@@ -14,6 +14,17 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+		},
+		rest: func(client eventsClientFunc) EventBackends {
+			return EventBackends{EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)}}
+		},
+	})
+}
+
 // maxCachedIssueKinds bounds how many issues a poller remembers the kind of.
 const maxCachedIssueKinds = 4096
 
@@ -112,7 +123,7 @@ func (r *issueRun) see(serverTime time.Time, pollEvery time.Duration) {
 
 // now is the time on GitHub's clock when a response has told it, so that a
 // position taken from it does not depend on the local clock.
-func (r *issueRun) now() time.Time { return serverNow(r.serverTime) }
+func (r *issueRun) now() time.Time { return issueServerNow(r.serverTime) }
 
 func (r *issueRun) orNow(t time.Time) time.Time {
 	if t.IsZero() {
@@ -132,7 +143,7 @@ func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, erro
 		etag = state.Issue.ETag
 	}
 
-	obj, resp, err := getRESTObject[issueWire](r.ctx, r.client, restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber)), etag)
+	obj, resp, err := getIssueRESTObject[issueWire](r.ctx, r.client, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber)), etag)
 	if err != nil {
 		return events.PollResult{}, issueAPIError("reading issue", "issue", resp, err)
 	}
@@ -323,7 +334,7 @@ func (r *issueRun) issueKind(number int) (issueKind, error) {
 		return kind, nil
 	}
 
-	obj, resp, err := getRESTObject[issueWire](r.ctx, r.client, restPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(number)), "")
+	obj, resp, err := getIssueRESTObject[issueWire](r.ctx, r.client, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(number)), "")
 	if err != nil {
 		if resp != nil && resp.Response != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) {
 			return issueKind{}, nil
@@ -349,7 +360,7 @@ func issueAPIError(operation, target string, resp *gogithub.Response, err error)
 	return eventsAPIError(operation, target, resp, err)
 }
 
-func isRateLimit(err error) bool {
+func isIssueRateLimit(err error) bool {
 	var rateLimit *gogithub.RateLimitError
 	var secondaryLimit *gogithub.AbuseRateLimitError
 	return errors.As(err, &rateLimit) || errors.As(err, &secondaryLimit)

@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,84 @@ const (
 	maxForwardedSubscriptions = 256
 )
 
-// ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
-// to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "issue_comment", "sub_issues", "issue_dependencies", "label", "workflow_run"}
+// ForwardedWebhookEvents are the webhook events a repository's forwarding hook
+// subscribes to: those that can change a supported event type. Areas add
+// theirs with registerEventForwarding; the list is sorted and names each
+// webhook event once, however many areas use it.
+var ForwardedWebhookEvents []string
+
+// ForwardedOrgWebhookEvents are the webhook events an organization's
+// forwarding hook subscribes to, for event types whose webhooks only
+// organizations have. Organizations are not forwarded while it is empty.
+var ForwardedOrgWebhookEvents []string
+
+// forwardedArea is one area's contribution to webhook forwarding: which
+// deliveries can change its events, and how a subscription and a delivery name
+// what they concern. An area registers it with registerEventForwarding from an
+// init function in its own files. Forwarding only decides when a poll reads
+// the API, so an area's contracts and pollers do not depend on it.
+type forwardedArea struct {
+	// webhooks are the repository webhook events that can change the area's
+	// events.
+	webhooks []string
+	// orgWebhooks are the organization webhook events that can.
+	orgWebhooks []string
+	// targets names what a subscription to each event watches. An event
+	// without a target is always polled.
+	targets map[string]forwardedTarget
+	// subjects names everything a delivery may have changed, in the terms the
+	// area's targets use, and nothing for a delivery the area ignores. Every
+	// area sees every delivery, so areas can share a webhook event.
+	subjects func(webhookforward.Delivery) []string
+}
+
+// forwardingCatalog is what the areas have registered for forwarding.
+type forwardingCatalog struct {
+	webhooks    []string
+	orgWebhooks []string
+	targets     map[string]forwardedTarget
+	subjects    []func(webhookforward.Delivery) []string
+}
+
+var registeredForwarding = forwardingCatalog{targets: map[string]forwardedTarget{}}
+
+func registerEventForwarding(area forwardedArea) {
+	registeredForwarding.register(area)
+	ForwardedWebhookEvents = slices.Clone(registeredForwarding.webhooks)
+	ForwardedOrgWebhookEvents = slices.Clone(registeredForwarding.orgWebhooks)
+}
+
+// register adds an area. Two targets for one event are a programming error and
+// panic when the package is initialized.
+func (c *forwardingCatalog) register(area forwardedArea) {
+	for name := range area.targets {
+		if _, dup := c.targets[name]; dup {
+			panic(fmt.Sprintf("github: event %q has two forwarding targets", name))
+		}
+	}
+	maps.Copy(c.targets, area.targets)
+	c.webhooks = mergeWebhookEvents(c.webhooks, area.webhooks)
+	c.orgWebhooks = mergeWebhookEvents(c.orgWebhooks, area.orgWebhooks)
+	if area.subjects != nil {
+		c.subjects = append(c.subjects, area.subjects)
+	}
+}
+
+func mergeWebhookEvents(list, add []string) []string {
+	merged := slices.Concat(list, add)
+	slices.Sort(merged)
+	return slices.Compact(merged)
+}
+
+// deliverySubjects names everything a delivery may have changed, across the
+// areas. A delivery no area recognizes names nothing, so it never causes a read.
+func (c *forwardingCatalog) deliverySubjects(d webhookforward.Delivery) []string {
+	var subjects []string
+	for _, area := range c.subjects {
+		subjects = append(subjects, area(d)...)
+	}
+	return subjects
+}
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -61,6 +137,7 @@ type EventForwarding struct {
 	watcher eventWatcher
 	stop    func(context.Context) error
 	now     func() time.Time
+	areas   *forwardingCatalog
 
 	mu   sync.Mutex
 	subs map[string]*forwardedSub
@@ -68,8 +145,8 @@ type EventForwarding struct {
 
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
-	repo    string // lower-case owner/repo
-	subject string // "issue:<number>", "issues", "labels" or "run:<id>"
+	repo    string // lower-case owner/repo, or owner/ for an organization
+	subject string // what the subscription watches, as its area's target names it
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -90,7 +167,7 @@ func NewEventForwarding(ctx context.Context, cfg webhookforward.Config) *EventFo
 }
 
 func newEventForwarding(watcher eventWatcher) *EventForwarding {
-	return &EventForwarding{watcher: watcher, now: time.Now, subs: map[string]*forwardedSub{}}
+	return &EventForwarding{watcher: watcher, now: time.Now, areas: &registeredForwarding, subs: map[string]*forwardedSub{}}
 }
 
 // Close stops forwarding and waits, until ctx is done, for its hooks to be
@@ -102,31 +179,18 @@ func (ef *EventForwarding) Close(ctx context.Context) error {
 	return ef.stop(ctx)
 }
 
-// forwardedTarget names the repository and the thing within it that a
-// subscription watches.
+// forwardedTarget names the repository, or with an empty repo the
+// organization, and the thing within it that a subscription watches. Its
+// subject is matched against the subjects deliveries name; it is not ok for a
+// subscription forwarding cannot cover, which is then always polled.
 type forwardedTarget func(sub events.Subscription) (owner, repo, subject string, ok bool)
-
-var forwardedTargets = map[string]forwardedTarget{
-	EventWorkflowRunCompleted: func(sub events.Subscription) (string, string, string, bool) {
-		args, ok := sub.Arguments.(WorkflowRunCompletedArgs)
-		return args.Owner, args.Repo, "run:" + strconv.FormatInt(args.RunID, 10), ok
-	},
-	EventIssueLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
-		args, ok := sub.Arguments.(IssueLifecycleChangedArgs)
-		return args.Owner, args.Repo, forwardedIssueSubject(args.IssueNumber), ok
-	},
-	EventLabelLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
-		args, ok := sub.Arguments.(LabelLifecycleChangedArgs)
-		return args.Owner, args.Repo, forwardedRepositoryLabels, ok
-	},
-}
 
 // Wrap returns backends whose pollers are gated by forwarding. Events without
 // a forwarded target, and backends that cannot poll, are returned unchanged.
 func (ef *EventForwarding) Wrap(backends EventBackends) EventBackends {
 	wrapped := make(EventBackends, len(backends))
 	for name, backend := range backends {
-		if target, ok := forwardedTargets[name]; ok && backend.Poller != nil {
+		if target, ok := ef.areas.targets[name]; ok && backend.Poller != nil {
 			backend.Poller = &forwardedPoller{ef: ef, read: backend.Poller, target: target}
 		}
 		wrapped[name] = backend
@@ -224,10 +288,11 @@ func (ef *EventForwarding) evictOldest() {
 	delete(ef.subs, oldest)
 }
 
-// onDelivery marks the subscriptions a webhook delivery may change.
+// onDelivery marks the subscriptions a webhook delivery may change. An
+// organization's deliveries come with an empty repo.
 func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Delivery) {
-	subjects, ok := deliverySubjects(d)
-	if !ok {
+	subjects := ef.areas.deliverySubjects(d)
+	if len(subjects) == 0 {
 		return
 	}
 	repoKey := strings.ToLower(owner + "/" + repo)
@@ -238,36 +303,4 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 			sub.dirty = true
 		}
 	}
-}
-
-// deliverySubjects names what a delivery may have changed, for the deliveries
-// that matter to a supported event: the issue and label webhooks, and a
-// workflow run's completion. Other deliveries are ignored, so they never cause
-// a read.
-func deliverySubjects(d webhookforward.Delivery) ([]string, bool) {
-	if subjects, ok := issueDeliverySubjects(d); ok {
-		return subjects, true
-	}
-	if subject, ok := deliverySubject(d); ok {
-		return []string{subject}, true
-	}
-	return nil, false
-}
-
-// deliverySubject names the subject of the deliveries that concern one thing:
-// a workflow run's completion.
-func deliverySubject(d webhookforward.Delivery) (string, bool) {
-	if d.Event != "workflow_run" {
-		return "", false
-	}
-	var payload struct {
-		Action      string `json:"action"`
-		WorkflowRun struct {
-			ID int64 `json:"id"`
-		} `json:"workflow_run"`
-	}
-	if json.Unmarshal(d.Body, &payload) != nil || payload.WorkflowRun.ID <= 0 || payload.Action != "completed" {
-		return "", false
-	}
-	return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
 }
