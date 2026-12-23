@@ -368,6 +368,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		ActionsGet(t),
 		ActionsRunTrigger(t),
 		ActionsGetJobLogs(t),
+		GetActionsBilling(t),
 
 		// Security advisories tools
 		ListGlobalSecurityAdvisories(t),

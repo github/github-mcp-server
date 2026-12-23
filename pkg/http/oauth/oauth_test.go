@@ -682,6 +682,7 @@ func TestSupportedScopes(t *testing.T) {
 		"notifications",
 		"workflow",
 		"codespace",
+		"user",
 	}
 
 	assert.Equal(t, expectedScopes, SupportedScopes)
@@ -701,6 +702,8 @@ func TestDefaultScopesRequireExplicitOptIn(t *testing.T) {
 	assert.NotContains(t, DefaultScopes, "read:enterprise")
 	assert.Contains(t, SupportedScopes, "admin:enterprise")
 	assert.NotContains(t, DefaultScopes, "admin:enterprise")
+	assert.Contains(t, SupportedScopes, "user")
+	assert.NotContains(t, DefaultScopes, "user")
 	assert.Contains(t, DefaultScopes, "repo")
 }
 
