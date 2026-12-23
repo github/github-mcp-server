@@ -67,6 +67,10 @@ everything; both are covered under confirmation below.
 - `files` on `push_files` — an array of objects, each with `path` and `content`. This
   is the atomic option; use it.
 - `from_branch` on `create_branch` — what the new branch is based on.
+- `issue_number` on `create_branch` — optional positive issue number in the same
+  repository. Creates a new branch linked to that issue in its Development section.
+  Omit it for ordinary branch creation. If creation returns an uncertain outcome,
+  verify the branch and issue linkage before retrying.
 - `autoInit` and `private` on `create_repository` — `private` defaults to true. A
   repository created without `autoInit` has no default branch, and nothing can be
   branched from it until the first commit lands.

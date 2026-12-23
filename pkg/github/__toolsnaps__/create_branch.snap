@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Create branch"
   },
-  "description": "Create a new branch in a GitHub repository",
+  "description": "Create a new branch in a GitHub repository, optionally linked to an issue",
   "icons": [
     {
       "mimeType": "image/png",
@@ -26,6 +26,12 @@
       "from_branch": {
         "description": "Source branch (defaults to repo default)",
         "type": "string"
+      },
+      "issue_number": {
+        "description": "Issue number in the same repository to link the new branch to",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
       },
       "owner": {
         "description": "Repository owner",

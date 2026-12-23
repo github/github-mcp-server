@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1550,7 +1551,7 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 		ToolsetMetadataRepos,
 		mcp.Tool{
 			Name:        "create_branch",
-			Description: t("TOOL_CREATE_BRANCH_DESCRIPTION", "Create a new branch in a GitHub repository"),
+			Description: t("TOOL_CREATE_BRANCH_DESCRIPTION", "Create a new branch in a GitHub repository, optionally linked to an issue"),
 			Annotations: &mcp.ToolAnnotations{
 				Title:        t("TOOL_CREATE_BRANCH_USER_TITLE", "Create branch"),
 				ReadOnlyHint: false,
@@ -1574,6 +1575,12 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 						Type:        "string",
 						Description: "Source branch (defaults to repo default)",
 					},
+					"issue_number": {
+						Type:        "integer",
+						Description: "Issue number in the same repository to link the new branch to",
+						Minimum:     new(1.0),
+						Maximum:     new(float64(math.MaxInt32)),
+					},
 				},
 				Required: []string{"owner", "repo", "branch"},
 			},
@@ -1592,6 +1599,10 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			if branch == "" {
 				return utils.NewToolResultError("missing required parameter: branch"), nil, nil
 			}
+			if input.IssueNumber != nil && (*input.IssueNumber < 1 || *input.IssueNumber > math.MaxInt32) {
+				return utils.NewToolResultError("issue_number must be between 1 and 2147483647"), nil, nil
+			}
+
 			fromBranch := input.FromBranch
 
 			client, err := deps.GetClient(ctx)
@@ -1628,6 +1639,14 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			}
 			defer func() { _ = resp.Body.Close() }()
 
+			if input.IssueNumber != nil {
+				if ref == nil || ref.Object == nil || ref.Object.GetSHA() == "" {
+					return utils.NewToolResultError("source branch has no commit SHA"), nil, nil
+				}
+
+				return createIssueLinkedBranch(ctx, deps, client, owner, repo, branch, ref.Object.GetSHA(), *input.IssueNumber)
+			}
+
 			// Create new branch
 			newRef := github.CreateRef{
 				Ref: "refs/heads/" + branch,
@@ -1652,6 +1671,91 @@ func CreateBranch(t translations.TranslationHelperFunc) inventory.ServerTool {
 			return utils.NewToolResultText(string(r)), repositoryReferenceOutput(createdRef), nil
 		},
 	)
+}
+
+// createIssueLinkedBranch creates a branch linked to an issue using GraphQL.
+func createIssueLinkedBranch(
+	ctx context.Context,
+	deps ToolDependencies,
+	client *github.Client,
+	owner, repo, branch, sha string,
+	issueNumber int,
+) (*mcp.CallToolResult, *RepositoryReferenceOutput, error) {
+	gqlClient, err := deps.GetGQLClient(ctx)
+	if err != nil {
+		return utils.NewToolResultErrorFromErr("failed to get GitHub GraphQL client", err), nil, nil
+	}
+
+	issueID, err := resolveIssueNodeID(ctx, gqlClient, owner, repo, issueNumber)
+	if err != nil {
+		return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to get issue", err), nil, nil
+	}
+
+	if issueID == nil || issueID == "" {
+		return utils.NewToolResultError("issue not found"), nil, nil
+	}
+
+	name := githubv4.String(branch)
+	mutationInput := githubv4.CreateLinkedBranchInput{
+		IssueID: issueID,
+		Oid:     githubv4.GitObjectID(sha),
+		Name:    &name,
+	}
+
+	var mutation struct {
+		CreateLinkedBranch struct {
+			LinkedBranch struct {
+				ID  githubv4.ID
+				Ref struct {
+					ID     githubv4.ID
+					Name   githubv4.String
+					Prefix githubv4.String
+					Target struct {
+						Typename githubv4.String `graphql:"__typename"`
+						Oid      githubv4.GitObjectID
+					}
+				}
+			}
+		} `graphql:"createLinkedBranch(input: $input)"`
+	}
+
+	if err := gqlClient.Mutate(ctx, &mutation, mutationInput, nil); err != nil {
+		return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "failed to create linked branch; the branch may have been created; verify branch state before retrying", err), nil, nil
+	}
+
+	linked := mutation.CreateLinkedBranch.LinkedBranch
+	if linked.ID == nil || linked.ID == "" ||
+		linked.Ref.ID == nil || linked.Ref.ID == "" ||
+		string(linked.Ref.Name) != branch ||
+		string(linked.Ref.Prefix) != "refs/heads/" ||
+		string(linked.Ref.Target.Typename) != "Commit" ||
+		string(linked.Ref.Target.Oid) != sha {
+		return utils.NewToolResultError("GitHub did not return a complete linked branch; the branch may have been created; verify branch state before retrying"), nil, nil
+	}
+
+	// Retrieve the created reference to preserve the existing REST output format.
+	createdRef, resp, err := client.Git.GetRef(ctx, owner, repo, "refs/heads/"+branch)
+	if err != nil {
+		return ghErrors.NewGitHubAPIErrorResponse(ctx,
+			"linked branch created but failed to retrieve reference",
+			resp,
+			err,
+		), nil, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if createdRef == nil || createdRef.GetRef() != "refs/heads/"+branch ||
+		createdRef.Object == nil || createdRef.Object.GetSHA() != sha ||
+		createdRef.Object.GetType() != "commit" {
+		return utils.NewToolResultError("linked branch created but reference verification failed"), nil, nil
+	}
+
+	r, err := json.Marshal(createdRef)
+	if err != nil {
+		return nil, nil, fmt.Errorf("linked branch created but failed to marshal response: %w", err)
+	}
+
+	return utils.NewToolResultText(string(r)), repositoryReferenceOutput(createdRef), nil
 }
 
 // PushFiles creates a tool to push multiple files in a single commit to a GitHub repository.

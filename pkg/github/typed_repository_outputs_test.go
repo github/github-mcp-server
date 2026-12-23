@@ -594,3 +594,214 @@ func TestRepositoryPaginationCompatibility(t *testing.T) {
 		assert.True(t, input.StartLine != nil || input.EndLine != nil || input.PerPage != nil, "blame preserves explicit zero for validation")
 	}
 }
+
+func TestTypedLinkedBranchOutput(t *testing.T) {
+	for _, protocol := range []string{
+		"2025-11-25",
+		inventory.ProtocolVersionMultiRoundTrip,
+	} {
+		t.Run(protocol, func(t *testing.T) {
+			const sha = "abc123def456"
+
+			queries, mutations, readbacks, creates := 0, 0, 0, 0
+			restCalls := 0
+
+			ref := &github.Reference{
+				Ref: new("refs/heads/new-feature"),
+				URL: new("ref-url"),
+				Object: &github.GitObject{
+					Type: new("commit"),
+					SHA:  new(sha),
+					URL:  new("commit-url"),
+				},
+			}
+
+			restClient := &http.Client{
+				Transport: recorderTransport{
+					handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						restCalls++
+						switch {
+						case r.Method == http.MethodGet &&
+							r.URL.Path == "/repos/owner/repo/git/ref/heads/main":
+							mockResponse(t, http.StatusOK, &github.Reference{
+								Ref: new("refs/heads/main"),
+								Object: &github.GitObject{
+									Type: new("commit"),
+									SHA:  new(sha),
+								},
+							})(w, r)
+
+						case r.Method == http.MethodGet &&
+							r.URL.Path == "/repos/owner/repo/git/ref/heads/new-feature":
+							readbacks++
+							mockResponse(t, http.StatusOK, ref)(w, r)
+
+						case r.Method == http.MethodPost &&
+							r.URL.Path == "/repos/owner/repo/git/refs":
+							creates++
+							mockResponse(t, http.StatusCreated, ref)(w, r)
+
+						default:
+							t.Errorf("unexpected REST request: %s %s", r.Method, r.URL.Path)
+							w.WriteHeader(http.StatusNotFound)
+						}
+					}),
+				},
+			}
+
+			gqlClient := &http.Client{
+				Transport: recorderTransport{
+					handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var request struct {
+							Query string `json:"query"`
+						}
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+						w.Header().Set("Content-Type", "application/json")
+
+						if strings.HasPrefix(request.Query, "query") {
+							queries++
+							_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"id":"I_1"}}}}`))
+							return
+						}
+
+						mutations++
+						assert.Contains(t, request.Query, "createLinkedBranch(")
+						_, _ = w.Write([]byte(`{"data":{"createLinkedBranch":{"linkedBranch":{"id":"LB_1","ref":{"id":"REF_1","name":"new-feature","prefix":"refs/heads/","target":{"__typename":"Commit","oid":"abc123def456"}}}}}}`))
+					}),
+				},
+			}
+
+			deps := BaseDeps{
+				Client:    mustNewGHClient(t, restClient),
+				GQLClient: githubv4.NewClient(gqlClient),
+			}
+
+			tool := CreateBranch(translations.NullTranslationHelper)
+
+			inv, err := inventory.NewBuilder().
+				SetTools([]inventory.ServerTool{tool}).
+				WithToolsets([]string{"all"}).
+				WithFeatureChecker(func(context.Context, string) (bool, error) {
+					return true, nil
+				}).Build()
+			require.NoError(t, err)
+
+			server := mcp.NewServer(&mcp.Implementation{
+				Name:    "linked-branch-test",
+				Version: "v1",
+			}, nil)
+
+			server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+			inv.RegisterTools(context.Background(), server, deps)
+
+			session := connectCommentVisibilityClient(t, server, protocol)
+
+			listed, err := session.ListTools(context.Background(), nil)
+			require.NoError(t, err)
+			require.Len(t, listed.Tools, 1)
+			require.Equal(t, "create_branch", listed.Tools[0].Name)
+
+			var resolvedSchema *jsonschema.Resolved
+
+			if protocol == inventory.ProtocolVersionMultiRoundTrip {
+				require.NotNil(t, listed.Tools[0].OutputSchema)
+
+				var schema jsonschema.Schema
+				require.NoError(t, json.Unmarshal(
+					[]byte(mustMarshalJSON(t, listed.Tools[0].OutputSchema)),
+					&schema,
+				))
+
+				resolvedSchema, err = schema.Resolve(nil)
+				require.NoError(t, err)
+			} else {
+				assert.Nil(t, listed.Tools[0].OutputSchema)
+			}
+
+			args := map[string]any{
+				"owner":        "owner",
+				"repo":         "repo",
+				"branch":       "new-feature",
+				"from_branch":  "main",
+				"issue_number": 42,
+			}
+
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name:      "create_branch",
+				Arguments: args,
+			})
+
+			require.NoError(t, err)
+			require.False(t, result.IsError, result)
+
+			assert.Equal(t, 1, queries)
+			assert.Equal(t, 1, mutations)
+			assert.Equal(t, 1, readbacks)
+			assert.Zero(t, creates)
+
+			if protocol == inventory.ProtocolVersionMultiRoundTrip {
+				const expected = `{"ref":"refs/heads/new-feature","object":{"type":"commit","sha":"abc123def456"}}`
+				assert.JSONEq(t, expected, mustMarshalJSON(t, result.StructuredContent))
+				assert.JSONEq(t, expected, getTextResult(t, result).Text)
+			} else {
+				assert.Nil(t, result.StructuredContent)
+				assert.Equal(t, mustMarshalJSON(t, ref), getTextResult(t, result).Text)
+			}
+
+			if resolvedSchema != nil {
+				var output any
+				require.NoError(t, json.Unmarshal(
+					[]byte(mustMarshalJSON(t, result.StructuredContent)),
+					&output,
+				))
+				require.NoError(t, resolvedSchema.Validate(output))
+			}
+
+			assert.Equal(t, 2, restCalls)
+
+			// Invalid issue numbers must fail without further API calls.
+			args["issue_number"] = 0
+
+			result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name:      "create_branch",
+				Arguments: args,
+			})
+
+			require.NoError(t, err)
+			require.True(t, result.IsError, result)
+			assert.Nil(t, result.StructuredContent)
+			assert.Equal(t, 1, queries)
+			assert.Equal(t, 1, mutations)
+			assert.Equal(t, 1, readbacks)
+			assert.Zero(t, creates)
+
+			assert.Equal(t, 2, restCalls,
+				"invalid input must not make REST requests")
+
+			// Ordinary branch creation must not use GraphQL.
+			delete(args, "issue_number")
+
+			result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name:      "create_branch",
+				Arguments: args,
+			})
+
+			require.NoError(t, err)
+			require.False(t, result.IsError, result)
+
+			assert.Equal(t, 1, creates)
+			assert.Equal(t, 1, queries)
+			assert.Equal(t, 1, mutations)
+			assert.Equal(t, 1, readbacks)
+
+			if protocol == inventory.ProtocolVersionMultiRoundTrip {
+				assert.JSONEq(t,
+					`{"ref":"refs/heads/new-feature","object":{"type":"commit","sha":"abc123def456"}}`,
+					mustMarshalJSON(t, result.StructuredContent))
+			} else {
+				assert.Nil(t, result.StructuredContent)
+				assert.Equal(t, mustMarshalJSON(t, ref), getTextResult(t, result).Text)
+			}
+		})
+	}
+}

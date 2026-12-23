@@ -1465,6 +1465,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - **OAuth Challenge Scopes**: `repo`
   - `branch`: Name for new branch (string, required)
   - `from_branch`: Source branch (defaults to repo default) (string, optional)
+  - `issue_number`: Issue number in the same repository to link the new branch to (integer, optional)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
