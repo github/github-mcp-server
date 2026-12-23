@@ -1,0 +1,15 @@
+/*
+ * Paint the page with the active Primer theme. Primer's BaseStyles sets no
+ * background, so without this rule the view shows the browser canvas. In a
+ * dark host, that canvas is opaque white when the document color scheme is
+ * light. AppProvider sets data-color-mode on <html>.
+ */
+html {
+  color-scheme: light;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+}
+
+html[data-color-mode="dark"] {
+  color-scheme: dark;
+}
