@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -256,7 +257,12 @@ func TestGetRepoAccessCacheIsolatesTrustDecisionsPerIdentity(t *testing.T) {
 		testExporters(),
 	)
 
-	ctxAlice := ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: "token-for-alice"})
+	// The repo access cache table is process-wide and outlives this test, so
+	// use identities that an earlier run (go test -count=N) has not warmed.
+	aliceToken := "token-for-alice-" + rand.Text()
+	bobToken := "token-for-bob-" + rand.Text()
+
+	ctxAlice := ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: aliceToken})
 	cacheAlice, err := deps.GetRepoAccessCache(ctxAlice)
 	require.NoError(t, err)
 	require.NotNil(t, cacheAlice)
@@ -268,7 +274,7 @@ func TestGetRepoAccessCacheIsolatesTrustDecisionsPerIdentity(t *testing.T) {
 	require.Equal(t, 1, gqlN)
 	require.Equal(t, 1, restN)
 
-	ctxBob := ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: "token-for-bob"})
+	ctxBob := ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: bobToken})
 	cacheBob, err := deps.GetRepoAccessCache(ctxBob)
 	require.NoError(t, err)
 	require.NotNil(t, cacheBob)
