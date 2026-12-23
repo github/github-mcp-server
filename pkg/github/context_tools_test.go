@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,8 +199,8 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		}),
 	)
 	membersMatcher := githubv4mock.NewQueryMatcher(
-		"query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}",
-		map[string]any{"org": "testorg", "teamSlug": "testteam"},
+		"query($endCursor:String$org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100, after: $endCursor){nodes{login},pageInfo{hasNextPage,endCursor}}}}}",
+		map[string]any{"org": "testorg", "teamSlug": "testteam", "endCursor": nil},
 		githubv4mock.DataResponse(map[string]any{
 			"organization": map[string]any{
 				"team": map[string]any{
@@ -227,8 +228,8 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		}),
 	)
 	emptyMembersMatcher := githubv4mock.NewQueryMatcher(
-		"query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}",
-		map[string]any{"org": "testorg", "teamSlug": "emptyteam"},
+		"query($endCursor:String$org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100, after: $endCursor){nodes{login},pageInfo{hasNextPage,endCursor}}}}}",
+		map[string]any{"org": "testorg", "teamSlug": "emptyteam", "endCursor": nil},
 		githubv4mock.DataResponse(map[string]any{
 			"organization": map[string]any{"team": map[string]any{"members": map[string]any{"nodes": []any{}}}},
 		}),
@@ -819,10 +820,11 @@ func Test_GetTeamMembers(t *testing.T) {
 
 	// Create GQL clients for different test scenarios
 	gqlClientWithMembers := func() *githubv4.Client {
-		queryStr := "query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}"
+		queryStr := "query($endCursor:String$org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100, after: $endCursor){nodes{login},pageInfo{hasNextPage,endCursor}}}}}"
 		vars := map[string]any{
-			"org":      "testorg",
-			"teamSlug": "testteam",
+			"org":       "testorg",
+			"teamSlug":  "testteam",
+			"endCursor": nil,
 		}
 		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockTeamMembersResponse)
 		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
@@ -830,10 +832,11 @@ func Test_GetTeamMembers(t *testing.T) {
 	}
 
 	gqlClientNoMembers := func() *githubv4.Client {
-		queryStr := "query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}"
+		queryStr := "query($endCursor:String$org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100, after: $endCursor){nodes{login},pageInfo{hasNextPage,endCursor}}}}}"
 		vars := map[string]any{
-			"org":      "testorg",
-			"teamSlug": "emptyteam",
+			"org":       "testorg",
+			"teamSlug":  "emptyteam",
+			"endCursor": nil,
 		}
 		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockNoMembersResponse)
 		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
@@ -915,6 +918,43 @@ func Test_GetTeamMembers(t *testing.T) {
 	}
 }
 
+func Test_GetTeamMembers_FollowsPagination(t *testing.T) {
+	t.Parallel()
+
+	// A GraphQL page holds at most 100 members, so larger teams span several pages.
+	var cursors []any
+	deps := BaseDeps{GQLClient: githubv4.NewClient(&http.Client{
+		Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			cursor := body.Variables["endCursor"]
+			cursors = append(cursors, cursor)
+			login, hasNextPage := "user1", true
+			if cursor == "cursor1" {
+				login, hasNextPage = "user2", false
+			}
+			members := map[string]any{"nodes": []map[string]any{{"login": login}}}
+			if strings.Contains(body.Query, "pageInfo") {
+				members["pageInfo"] = map[string]any{"hasNextPage": hasNextPage, "endCursor": "cursor1"}
+			}
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"organization": map[string]any{"team": map[string]any{"members": members}},
+			}}))
+		})},
+	})}
+
+	serverTool := GetTeamMembers(translations.NullTranslationHelper)
+	request := createMCPRequest(map[string]any{"org": "testorg", "team_slug": "bigteam"})
+	result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError, getTextResult(t, result).Text)
+	assert.JSONEq(t, `["user1","user2"]`, getTextResult(t, result).Text)
+	assert.Equal(t, []any{nil, "cursor1"}, cursors)
+}
+
 func Test_GetTeams_NullUserForDirectHandler(t *testing.T) {
 	t.Parallel()
 
@@ -985,8 +1025,8 @@ func TestContextToolsExactRoutingKeys(t *testing.T) {
 							}),
 						),
 						githubv4mock.NewQueryMatcher(
-							"query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}",
-							map[string]any{"org": "testorg", "teamSlug": "testteam"},
+							"query($endCursor:String$org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100, after: $endCursor){nodes{login},pageInfo{hasNextPage,endCursor}}}}}",
+							map[string]any{"org": "testorg", "teamSlug": "testteam", "endCursor": nil},
 							githubv4mock.DataResponse(map[string]any{
 								"organization": map[string]any{"team": map[string]any{"members": map[string]any{"nodes": []any{}}}},
 							}),
