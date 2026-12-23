@@ -65,6 +65,11 @@ const FeatureFlagLocalizedToolTitles = "localized_tool_titles"
 // FeatureFlagFilesExtension enables experimental public file download targets.
 const FeatureFlagFilesExtension = "files_extension"
 
+// FeatureFlagDisableEmbeddedResources makes get_file_contents return text and
+// image files as plain MCP content instead of embedded resources, for clients
+// that do not support embedded resources.
+const FeatureFlagDisableEmbeddedResources = "disable_embedded_resources"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -88,6 +93,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagSkillsExtension,
 	FeatureFlagLocalizedToolTitles,
 	FeatureFlagFilesExtension,
+	FeatureFlagDisableEmbeddedResources,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.

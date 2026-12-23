@@ -1149,7 +1149,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					}
 					message := fmt.Sprintf("successfully downloaded empty file (SHA: %s)%s", fileSHA, successNote)
 					message = repositoryReadMessage(read, message, successNote)
-					return repositoryContentResult(attachIFC(utils.NewToolResultResource(message, result)))
+					return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 				}
 
 				// For files >= 1MB, return a ResourceLink instead of content
@@ -1197,7 +1197,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					}
 					message := fmt.Sprintf("successfully downloaded text file (SHA: %s)%s", fileSHA, successNote)
 					message = repositoryReadMessage(read, message, successNote)
-					return repositoryContentResult(attachIFC(utils.NewToolResultResource(message, result)))
+					return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 				}
 
 				result := &mcp.ResourceContents{
@@ -1207,7 +1207,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				}
 				message := fmt.Sprintf("successfully downloaded binary file (SHA: %s)%s", fileSHA, successNote)
 				message = repositoryReadMessage(read, message, successNote)
-				return repositoryContentResult(attachIFC(utils.NewToolResultResource(message, result)))
+				return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 			} else if dirContent != nil {
 				// file content or file SHA is nil which means it's a directory
 				filtered := false
@@ -1243,6 +1243,15 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 		},
 		normalizeRepositoryFieldsArguments,
 	)
+}
+
+// fileContentResult returns file contents as an embedded resource, or as plain
+// content when the disable_embedded_resources feature flag is enabled.
+func fileContentResult(ctx context.Context, deps ToolDependencies, message string, contents *mcp.ResourceContents) *mcp.CallToolResult {
+	if deps.IsFeatureEnabled(ctx, FeatureFlagDisableEmbeddedResources) {
+		return utils.NewToolResultFileContent(message, contents)
+	}
+	return utils.NewToolResultResource(message, contents)
 }
 
 // recordDirContentsFieldsUsage emits fields telemetry for a get_file_contents

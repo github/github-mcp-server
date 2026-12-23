@@ -110,6 +110,20 @@ automatically in Insiders Mode. Opt in explicitly with
 locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
 query parameter) on remote servers. Other status codes are not retried.
 
+## `get_file_contents` without embedded resources
+
+The `disable_embedded_resources` flag makes `get_file_contents` return file
+contents as plain MCP content for clients that do not support embedded
+resources. It is off by default and is not enabled automatically in Insiders
+Mode. Opt in with `--features=disable_embedded_resources` or
+`GITHUB_FEATURES=disable_embedded_resources` locally, or with
+`X-MCP-Features: disable_embedded_resources` (or the `features` URL query
+parameter) on remote servers.
+
+- Text files are returned as `TextContent`, with the MIME type and URI in `_meta`.
+- Image files are returned as `ImageContent`.
+- Other binary files remain embedded resources, since they are not images.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
