@@ -100,7 +100,7 @@ Alternatively, to manually configure VS Code, choose the appropriate JSON block 
 - **[OpenCode](/docs/installation-guides/install-opencode.md)** - Installation guide for the OpenCode terminal agent
 - **[Windsurf](/docs/installation-guides/install-windsurf.md)** - Installation guide for Windsurf IDE
 - **[Zed](/docs/installation-guides/install-zed.md)** - Installation guide for Zed editor
-- **[Rovo Dev CLI](/docs/installation-guides/install-rovo-dev-cli.md)** - Installation guide for Rovo Dev CLI
+- **[Rovo CLI](/docs/installation-guides/install-rovo-dev-cli.md)** - Installation guide for Atlassian Rovo CLI
 
 > **Note:** Each MCP host application needs to configure a GitHub App or OAuth App to support remote access via OAuth. Any host application that supports remote MCP servers should support the remote GitHub server with PAT authentication. Configuration details and support levels vary by host. Make sure to refer to the host application's documentation for more info.
 
@@ -764,6 +764,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **list_code_scanning_alerts** - List code scanning alerts
   - **OAuth Challenge Scopes**: `security_events`
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'rule.id'). Use this to reduce response size when you only need specific fields; omitting 'rule' and 'most_recent_instance' in particular drops the largest per-alert data. (string[], optional)
   - `owner`: The owner of the repository. (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
@@ -861,6 +862,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 - **list_dependabot_alerts** - List dependabot alerts
   - **OAuth Challenge Scopes**: `security_events`
   - `after`: Cursor for pagination. Use the cursor from the previous response. (string, optional)
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data. (string[], optional)
   - `owner`: The owner of the repository. (string, required)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
   - `repo`: The name of the repository. (string, required)
@@ -1513,6 +1515,17 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `repo`: Repository name (string, required)
   - `sha`: Commit SHA, branch name, or tag name (string, required)
 
+- **get_file_blame** - Get file blame information
+  - **OAuth Challenge Scopes**: `repo`
+  - `after`: Cursor for pagination. Use the cursor from the previous response. (string, optional)
+  - `end_line`: Optional 1-based ending line of the window of interest. Must be >= start_line when both are provided. (number, optional)
+  - `owner`: Repository owner (username or organization) (string, required)
+  - `path`: Path to the file in the repository, relative to the repository root (string, required)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `ref`: Git reference (branch, tag, or commit SHA). Defaults to the repository's default branch (HEAD). (string, optional)
+  - `repo`: Repository name (string, required)
+  - `start_line`: Optional 1-based starting line of the window of interest. Only ranges overlapping [start_line, end_line] are returned, clamped to the window. (number, optional)
+
 - **get_file_contents** - Get file or directory contents
   - **OAuth Challenge Scopes**: `repo`
   - `fields`: Subset of fields to return for each entry when the path is a directory. If omitted, all fields are returned. Ignored when the path is a single file. Use this to reduce response size when listing directories and you only need specific fields, e.g. just 'name' and 'type'. (string[], optional)
@@ -1631,6 +1644,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **list_secret_scanning_alerts** - List secret scanning alerts
   - **OAuth Challenge Scopes**: `security_events`
+  - `fields`: Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'first_location_detected.path'). Use this to reduce response size when you only need specific fields; omitting fields such as 'secret' and 'first_location_detected' in particular drops the largest per-alert data. (string[], optional)
   - `hide_secret`: Whether to exclude secret values from the response. Defaults to false. (boolean, optional)
   - `owner`: The owner of the repository. (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)

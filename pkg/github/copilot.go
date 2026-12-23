@@ -279,7 +279,7 @@ func AssignCopilotToIssue(t translations.TranslationHelperFunc) inventory.Server
 					}
 				}
 
-				if !query.Repository.SuggestedActors.PageInfo.HasNextPage {
+				if copilotAssignee != nil || !query.Repository.SuggestedActors.PageInfo.HasNextPage {
 					break
 				}
 				variables["endCursor"] = githubv4.String(query.Repository.SuggestedActors.PageInfo.EndCursor)
@@ -911,8 +911,7 @@ type UpdateIssueInput struct {
 }
 
 // RequestCopilotReview creates a tool to request a Copilot review for a pull request.
-// Note that this tool will not work on GHES where this feature is unsupported. In future, we should not expose this
-// tool if the configured host does not support it.
+// AllTools disables this tool on GHES, where Copilot code review is unavailable.
 func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.ServerTool {
 	schema := &jsonschema.Schema{
 		Type: "object",
@@ -968,7 +967,7 @@ func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.Server
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), CopilotReviewOutput{}, nil
 			}
 
-			_, resp, err := client.PullRequests.RequestReviewers(
+			pullRequest, resp, err := client.PullRequests.RequestReviewers(
 				ctx,
 				owner,
 				repo,
@@ -993,6 +992,19 @@ func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.Server
 					return utils.NewToolResultErrorFromErr("failed to read response body", err), CopilotReviewOutput{}, nil
 				}
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to request copilot review", resp, bodyBytes), CopilotReviewOutput{}, nil
+			}
+
+			copilotReviewerAdded := false
+			if pullRequest != nil {
+				for _, reviewer := range pullRequest.RequestedReviewers {
+					if reviewer.GetLogin() == "copilot-pull-request-reviewer[bot]" {
+						copilotReviewerAdded = true
+						break
+					}
+				}
+			}
+			if !copilotReviewerAdded {
+				return utils.NewToolResultError("Copilot code review was not added to the pull request's requested reviewers. This GitHub host may not support Copilot code review (for example, GitHub Enterprise Server); verify host support and try again on a supported host."), CopilotReviewOutput{}, nil
 			}
 
 			// Return nothing on success, as there's not much value in returning the Pull Request itself

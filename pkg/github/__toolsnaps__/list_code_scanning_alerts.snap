@@ -7,6 +7,39 @@
   "description": "List code scanning alerts in a GitHub repository.",
   "inputSchema": {
     "properties": {
+      "fields": {
+        "description": "Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'rule.id'). Use this to reduce response size when you only need specific fields; omitting 'rule' and 'most_recent_instance' in particular drops the largest per-alert data.",
+        "items": {
+          "enum": [
+            "number",
+            "state",
+            "html_url",
+            "dismissed_reason",
+            "dismissed_comment",
+            "rule",
+            "rule.id",
+            "rule.severity",
+            "rule.description",
+            "rule.name",
+            "rule.security_severity_level",
+            "rule.help",
+            "most_recent_instance",
+            "most_recent_instance.ref",
+            "most_recent_instance.state",
+            "most_recent_instance.commit_sha",
+            "most_recent_instance.message",
+            "most_recent_instance.location",
+            "most_recent_instance.location.path",
+            "most_recent_instance.location.start_line",
+            "most_recent_instance.location.end_line",
+            "most_recent_instance.location.start_column",
+            "most_recent_instance.location.end_column",
+            "most_recent_instance.html_url"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "owner": {
         "description": "The owner of the repository.",
         "type": "string"
