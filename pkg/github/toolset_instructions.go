@@ -39,6 +39,8 @@ func generateProjectsToolsetInstructions(_ *inventory.Inventory) string {
 
 Workflow: 1) list_project_fields (get field IDs), 2) list_project_items (with pagination), 3) optional updates.
 
+Items: Use add_project_item to add an existing issue or pull request. Use add_project_draft_issue (title, optional markdown body) for an item that lives only on the project. Both return item_id; pass it to update_project_item to set fields such as Status.
+
 Project lifecycle: Use create_project to create a new ProjectsV2 for a user or organization (requires owner_type and title). Returns the new project's id, number, title, and url; pass the returned number as project_number to subsequent project tools.
 
 Views: Use list_project_views and get_project_view to inspect views. Use create_project_view, update_project_view, and delete_project_view for basic name, layout, and filter management; visible_fields is create-only and unavailable for roadmap views.

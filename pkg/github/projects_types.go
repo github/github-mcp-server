@@ -408,7 +408,7 @@ func projectsGetOutputSchema() *jsonschema.Schema {
 
 func projectsWriteOutputSchema() *jsonschema.Schema {
 	schema := projectOutputSchema[ProjectsWriteOutput]()
-	schema.Properties["method"].Enum = []any{projectsMethodAddProjectItem, projectsMethodUpdateProjectItem, projectsMethodUpdateProjectItems, projectsMethodDeleteProjectItem, projectsMethodCreateProjectStatusUpdate, projectsMethodCreateProjectView, projectsMethodUpdateProjectView, projectsMethodDeleteProjectView, projectsMethodCreateProject, projectsMethodCreateIterationField}
+	schema.Properties["method"].Enum = []any{projectsMethodAddProjectItem, projectsMethodAddProjectDraftIssue, projectsMethodUpdateProjectItem, projectsMethodUpdateProjectItems, projectsMethodDeleteProjectItem, projectsMethodCreateProjectStatusUpdate, projectsMethodCreateProjectView, projectsMethodUpdateProjectView, projectsMethodDeleteProjectView, projectsMethodCreateProject, projectsMethodCreateIterationField}
 	return schema
 }
 
@@ -508,7 +508,7 @@ func decodeProjectsWriteOutput(method string, raw []byte) (*ProjectsWriteOutput,
 		return out, nil
 	}
 	switch method {
-	case projectsMethodAddProjectItem:
+	case projectsMethodAddProjectItem, projectsMethodAddProjectDraftIssue:
 		return out, json.Unmarshal(raw, &out.Added)
 	case projectsMethodUpdateProjectItem:
 		var discriminator struct {

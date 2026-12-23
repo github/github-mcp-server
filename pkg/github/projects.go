@@ -28,6 +28,7 @@ import (
 const (
 	ProjectUpdateFailedError             = "failed to update a project item"
 	ProjectAddFailedError                = "failed to add a project item"
+	ProjectDraftIssueAddFailedError      = "failed to add a draft issue to the project"
 	ProjectDeleteFailedError             = "failed to delete a project item"
 	ProjectListFailedError               = "failed to list project items"
 	ProjectStatusUpdateListFailedError   = "failed to list project status updates"
@@ -52,6 +53,7 @@ const (
 	projectsMethodGetProjectField           = "get_project_field"
 	projectsMethodGetProjectItem            = "get_project_item"
 	projectsMethodAddProjectItem            = "add_project_item"
+	projectsMethodAddProjectDraftIssue      = "add_project_draft_issue"
 	projectsMethodUpdateProjectItem         = "update_project_item"
 	projectsMethodUpdateProjectItems        = "update_project_items"
 	projectsMethodDeleteProjectItem         = "delete_project_item"
@@ -737,7 +739,7 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 		mcp.Tool{
 			Name:         "projects_write",
 			OutputSchema: projectsWriteOutputSchema(),
-			Description:  t("TOOL_PROJECTS_WRITE_DESCRIPTION", "Create and manage GitHub Projects: create projects, add/update/delete items, bulk-update many items at once, manage views, create status updates, and add iteration fields."),
+			Description:  t("TOOL_PROJECTS_WRITE_DESCRIPTION", "Create and manage GitHub Projects: create projects, add/update/delete items, add draft issues, bulk-update many items at once, manage views, create status updates, and add iteration fields."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:           t("TOOL_PROJECTS_WRITE_USER_TITLE", "Manage GitHub Projects"),
 				ReadOnlyHint:    false,
@@ -751,6 +753,7 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 						Description: "The method to execute",
 						Enum: []any{
 							projectsMethodAddProjectItem,
+							projectsMethodAddProjectDraftIssue,
 							projectsMethodUpdateProjectItem,
 							projectsMethodUpdateProjectItems,
 							projectsMethodDeleteProjectItem,
@@ -777,7 +780,7 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 					},
 					"title": {
 						Type:        "string",
-						Description: "The project title. Required for 'create_project' method.",
+						Description: "The project title for 'create_project', or the draft issue title for 'add_project_draft_issue'. Required for both methods.",
 					},
 					"view_id": {
 						Type:        "string",
@@ -846,7 +849,7 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 					},
 					"body": {
 						Type:        "string",
-						Description: "The body of the status update (markdown). Used for 'create_project_status_update' method.",
+						Description: "Markdown body. The status update body for 'create_project_status_update', or the draft issue body for 'add_project_draft_issue'. Optional for both methods.",
 					},
 					"status": {
 						Type:        "string",
@@ -928,6 +931,19 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 
+			// Validate the draft title before owner detection. Detection calls
+			// GitHub when owner_type is omitted, and a blank title should fail
+			// without that lookup.
+			if method == projectsMethodAddProjectDraftIssue {
+				title, err := RequiredParam[string](args, "title")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				if strings.TrimSpace(title) == "" {
+					return utils.NewToolResultError("title must not be blank"), nil, nil
+				}
+			}
+
 			client, err := deps.GetClient(ctx)
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
@@ -978,6 +994,21 @@ func ProjectsWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 				}
 
 				return addProjectItem(ctx, gqlClient, owner, ownerType, projectNumber, itemOwner, itemRepo, itemNumber, itemType)
+			case projectsMethodAddProjectDraftIssue:
+				title, err := RequiredParam[string](args, "title")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				// GitHub rejects a blank title only after the project lookup, with a
+				// less specific mutation error, so catch it here.
+				if strings.TrimSpace(title) == "" {
+					return utils.NewToolResultError("title must not be blank"), nil, nil
+				}
+				body, err := OptionalParam[string](args, "body")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				return addProjectDraftIssue(ctx, gqlClient, owner, ownerType, projectNumber, title, body)
 			case projectsMethodUpdateProjectItem:
 				var itemID int64
 				if _, hasItemID := args["item_id"]; hasItemID {
@@ -1680,6 +1711,57 @@ func addProjectItem(ctx context.Context, gqlClient *githubv4.Client, owner, owne
 		"message": fmt.Sprintf("Successfully added %s %s/%s#%d to project %s/%d", itemType, itemOwner, itemRepo, itemNumber, owner, projectNumber),
 	}
 	if fullDatabaseID := mutation.AddProjectV2ItemByID.Item.FullDatabaseID; fullDatabaseID != "" {
+		result["full_database_id"] = fullDatabaseID
+		if itemID, err := strconv.ParseInt(fullDatabaseID, 10, 64); err == nil {
+			result["item_id"] = itemID
+		}
+	}
+
+	r, err := json.Marshal(result)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to marshal response: %w", err)
+	}
+
+	return utils.NewToolResultText(string(r)), nil, nil
+}
+
+// addProjectDraftIssue creates a draft issue directly on a project. A draft
+// issue belongs to the project only, so unlike addProjectItem there is no
+// repository content to resolve first.
+func addProjectDraftIssue(ctx context.Context, gqlClient *githubv4.Client, owner, ownerType string, projectNumber int, title, body string) (*mcp.CallToolResult, any, error) {
+	projectID, err := resolveProjectNodeID(ctx, gqlClient, owner, ownerType, projectNumber)
+	if err != nil {
+		return utils.NewToolResultError(err.Error()), nil, nil
+	}
+
+	var mutation struct {
+		AddProjectV2DraftIssue struct {
+			ProjectItem struct {
+				ID             githubv4.ID
+				FullDatabaseID string `graphql:"fullDatabaseId"`
+			}
+		} `graphql:"addProjectV2DraftIssue(input: $input)"`
+	}
+
+	input := githubv4.AddProjectV2DraftIssueInput{
+		ProjectID: projectID,
+		Title:     githubv4.String(title),
+	}
+	if body != "" {
+		b := githubv4.String(body)
+		input.Body = &b
+	}
+
+	err = gqlClient.Mutate(ctx, &mutation, input, nil)
+	if err != nil {
+		return utils.NewToolResultError(fmt.Sprintf(ProjectDraftIssueAddFailedError+": %v", err)), nil, nil
+	}
+
+	result := map[string]any{
+		"id":      mutation.AddProjectV2DraftIssue.ProjectItem.ID,
+		"message": fmt.Sprintf("Successfully added draft issue %q to project %s/%d", title, owner, projectNumber),
+	}
+	if fullDatabaseID := mutation.AddProjectV2DraftIssue.ProjectItem.FullDatabaseID; fullDatabaseID != "" {
 		result["full_database_id"] = fullDatabaseID
 		if itemID, err := strconv.ParseInt(fullDatabaseID, 10, 64); err == nil {
 			result["item_id"] = itemID

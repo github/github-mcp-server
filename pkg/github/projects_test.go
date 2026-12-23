@@ -934,6 +934,7 @@ func Test_ProjectsWrite(t *testing.T) {
 	assert.Contains(t, inputSchema.Properties["method"].Enum, projectsMethodCreateProjectView)
 	assert.Contains(t, inputSchema.Properties["method"].Enum, projectsMethodUpdateProjectView)
 	assert.Contains(t, inputSchema.Properties["method"].Enum, projectsMethodDeleteProjectView)
+	assert.Contains(t, inputSchema.Properties["method"].Enum, projectsMethodAddProjectDraftIssue)
 	assert.ElementsMatch(t, []string{"method", "owner"}, inputSchema.Required)
 
 	// Verify DestructiveHint is set
@@ -1273,6 +1274,279 @@ func Test_ProjectsWrite_AddProjectItem(t *testing.T) {
 		require.True(t, result.IsError)
 		textContent := getTextResult(t, result)
 		assert.Contains(t, textContent.Text, "unknown method: unknown_method")
+	})
+}
+
+func Test_ProjectsWrite_AddProjectDraftIssue(t *testing.T) {
+	toolDef := ProjectsWrite(translations.NullTranslationHelper)
+
+	draftIssueMutation := struct {
+		AddProjectV2DraftIssue struct {
+			ProjectItem struct {
+				ID             githubv4.ID
+				FullDatabaseID string `graphql:"fullDatabaseId"`
+			}
+		} `graphql:"addProjectV2DraftIssue(input: $input)"`
+	}{}
+
+	t.Run("success organization with body", func(t *testing.T) {
+		body := githubv4.String("Details of the work")
+		mockedClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				struct {
+					Organization struct {
+						ProjectV2 struct {
+							ID githubv4.ID
+						} `graphql:"projectV2(number: $projectNumber)"`
+					} `graphql:"organization(login: $owner)"`
+				}{},
+				map[string]any{
+					"owner":         githubv4.String("octo-org"),
+					"projectNumber": githubv4.Int(1),
+				},
+				githubv4mock.DataResponse(map[string]any{
+					"organization": map[string]any{
+						"projectV2": map[string]any{
+							"id": "PVT_project1",
+						},
+					},
+				}),
+			),
+			githubv4mock.NewMutationMatcher(
+				draftIssueMutation,
+				githubv4.AddProjectV2DraftIssueInput{
+					ProjectID: githubv4.ID("PVT_project1"),
+					Title:     githubv4.String("Plan the next release"),
+					Body:      &body,
+				},
+				nil,
+				githubv4mock.DataResponse(map[string]any{
+					"addProjectV2DraftIssue": map[string]any{
+						"projectItem": map[string]any{
+							"id":             "PVTI_draft1",
+							"fullDatabaseId": "2001",
+						},
+					},
+				}),
+			),
+		)
+
+		client := githubv4.NewClient(mockedClient)
+		deps := BaseDeps{
+			GQLClient: client,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(1),
+			"title":          "Plan the next release",
+			"body":           "Details of the work",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		textContent := getTextResult(t, result)
+		var response map[string]any
+		err = json.Unmarshal([]byte(textContent.Text), &response)
+		require.NoError(t, err)
+		assert.Equal(t, "PVTI_draft1", response["id"])
+		assert.Equal(t, float64(2001), response["item_id"])
+		assert.Equal(t, "2001", response["full_database_id"])
+		assert.Contains(t, response["message"], "Successfully added draft issue")
+	})
+
+	t.Run("success user without body", func(t *testing.T) {
+		mockedClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				struct {
+					User struct {
+						ProjectV2 struct {
+							ID githubv4.ID
+						} `graphql:"projectV2(number: $projectNumber)"`
+					} `graphql:"user(login: $owner)"`
+				}{},
+				map[string]any{
+					"owner":         githubv4.String("octo-user"),
+					"projectNumber": githubv4.Int(2),
+				},
+				githubv4mock.DataResponse(map[string]any{
+					"user": map[string]any{
+						"projectV2": map[string]any{
+							"id": "PVT_project2",
+						},
+					},
+				}),
+			),
+			// The matcher compares inputs exactly, so this also proves that an
+			// omitted body is not sent as an empty string.
+			githubv4mock.NewMutationMatcher(
+				draftIssueMutation,
+				githubv4.AddProjectV2DraftIssueInput{
+					ProjectID: githubv4.ID("PVT_project2"),
+					Title:     githubv4.String("Spike: try the new API"),
+				},
+				nil,
+				githubv4mock.DataResponse(map[string]any{
+					"addProjectV2DraftIssue": map[string]any{
+						"projectItem": map[string]any{
+							"id":             "PVTI_draft2",
+							"fullDatabaseId": "2002",
+						},
+					},
+				}),
+			),
+		)
+
+		client := githubv4.NewClient(mockedClient)
+		deps := BaseDeps{
+			GQLClient: client,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-user",
+			"owner_type":     "user",
+			"project_number": float64(2),
+			"title":          "Spike: try the new API",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		textContent := getTextResult(t, result)
+		var response map[string]any
+		err = json.Unmarshal([]byte(textContent.Text), &response)
+		require.NoError(t, err)
+		assert.Equal(t, "PVTI_draft2", response["id"])
+		assert.Equal(t, float64(2002), response["item_id"])
+	})
+
+	t.Run("missing title", func(t *testing.T) {
+		mockedClient := githubv4mock.NewMockedHTTPClient()
+		client := githubv4.NewClient(mockedClient)
+		deps := BaseDeps{
+			GQLClient: client,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(1),
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		textContent := getTextResult(t, result)
+		assert.Contains(t, textContent.Text, "missing required parameter: title")
+	})
+
+	t.Run("blank title", func(t *testing.T) {
+		mockedClient := githubv4mock.NewMockedHTTPClient()
+		client := githubv4.NewClient(mockedClient)
+		deps := BaseDeps{
+			GQLClient: client,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(1),
+			"title":          "   ",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		textContent := getTextResult(t, result)
+		assert.Contains(t, textContent.Text, "title must not be blank")
+	})
+
+	t.Run("blank title without owner_type makes no API call", func(t *testing.T) {
+		restClient := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+			"": func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected REST call: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			},
+		})
+		gqlClient := githubv4.NewClient(githubv4mock.NewMockedHTTPClient())
+		deps := BaseDeps{
+			Client:    mustNewGHClient(t, restClient),
+			GQLClient: gqlClient,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"project_number": float64(1),
+			"title":          "   ",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		textContent := getTextResult(t, result)
+		assert.Contains(t, textContent.Text, "title must not be blank")
+	})
+
+	t.Run("mutation error", func(t *testing.T) {
+		mockedClient := githubv4mock.NewMockedHTTPClient(
+			githubv4mock.NewQueryMatcher(
+				struct {
+					Organization struct {
+						ProjectV2 struct {
+							ID githubv4.ID
+						} `graphql:"projectV2(number: $projectNumber)"`
+					} `graphql:"organization(login: $owner)"`
+				}{},
+				map[string]any{
+					"owner":         githubv4.String("octo-org"),
+					"projectNumber": githubv4.Int(1),
+				},
+				githubv4mock.DataResponse(map[string]any{
+					"organization": map[string]any{
+						"projectV2": map[string]any{
+							"id": "PVT_project1",
+						},
+					},
+				}),
+			),
+			githubv4mock.NewMutationMatcher(
+				draftIssueMutation,
+				githubv4.AddProjectV2DraftIssueInput{
+					ProjectID: githubv4.ID("PVT_project1"),
+					Title:     githubv4.String("Plan the next release"),
+				},
+				nil,
+				githubv4mock.ErrorResponse("Resource not accessible by integration"),
+			),
+		)
+
+		client := githubv4.NewClient(mockedClient)
+		deps := BaseDeps{
+			GQLClient: client,
+		}
+		handler := toolDef.Handler(deps)
+		request := createMCPRequest(map[string]any{
+			"method":         "add_project_draft_issue",
+			"owner":          "octo-org",
+			"owner_type":     "org",
+			"project_number": float64(1),
+			"title":          "Plan the next release",
+		})
+		result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		textContent := getTextResult(t, result)
+		assert.Contains(t, textContent.Text, ProjectDraftIssueAddFailedError)
 	})
 }
 
