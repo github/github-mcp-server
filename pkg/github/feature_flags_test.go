@@ -286,6 +286,43 @@ func TestResolveFeatureFlags(t *testing.T) {
 	}
 }
 
+func TestGHESExplicitCopilotReview(t *testing.T) {
+	inv, err := NewInventory(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)).
+		WithToolsets([]string{}).
+		WithTools([]string{"get_me", "request_copilot_review"}).
+		Build()
+	require.NoError(t, err)
+	tools := inv.AvailableTools(context.Background())
+	require.Len(t, tools, 1)
+	assert.Equal(t, "get_me", tools[0].Tool.Name)
+}
+
+func TestCopilotReviewAvailabilityByHost(t *testing.T) {
+	for _, host := range []utils.HostType{utils.HostTypeDotcom, utils.HostTypeGHEC, utils.HostTypeGHES} {
+		for _, granular := range []bool{false, true} {
+			var flags []inventory.FeatureFlag
+			if granular {
+				flags = append(flags, inventory.FeatureFlag(FeatureFlagPullRequestsGranular))
+			}
+			inv, err := NewInventory(translations.NullTranslationHelper, WithHost(host)).
+				WithToolsets([]string{"all"}).
+				WithFeatureChecker(featureCheckerFor(flags...)).
+				Build()
+			require.NoError(t, err)
+			var names []string
+			for _, tool := range inv.AvailableTools(context.Background()) {
+				names = append(names, tool.Tool.Name)
+			}
+			assert.Contains(t, names, "get_me")
+			if host == utils.HostTypeGHES {
+				assert.NotContains(t, names, "request_copilot_review")
+			} else {
+				assert.Contains(t, names, "request_copilot_review")
+			}
+		}
+	}
+}
+
 func TestThreadResolutionReasonToolVariants(t *testing.T) {
 	tests := []struct {
 		name      string
