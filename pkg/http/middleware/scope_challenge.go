@@ -83,10 +83,17 @@ func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInter
 			// Get OAuth scopes for Token. First check if scopes are already in context,  then fetch from GitHub if not present.
 			// This allows Remote Server to pass scope info to avoid redundant GitHub API calls.
 			activeScopes, ok := ghcontext.GetTokenScopes(ctx)
-			if !ok || (len(activeScopes) == 0 && tokenInfo.Token != "") {
+			if !ok {
 				fetchedScopes, err := scopeFetcher.FetchTokenScopes(ctx, tokenInfo.Token)
 				if err != nil {
-					next.ServeHTTP(w, r)
+					if scopes.IsInvalidToken(err) {
+						resourcePath := oauth.ResolveResourcePath(r, oauthCfg)
+						resourceMetadataURL := oauth.BuildResourceMetadataURL(r, oauthCfg, resourcePath)
+						w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="invalid_token", resource_metadata=%q`, resourceMetadataURL))
+						http.Error(w, "Unauthorized: invalid or expired token", http.StatusUnauthorized)
+					} else {
+						http.Error(w, "Scope verification unavailable", http.StatusServiceUnavailable)
+					}
 					return
 				}
 				activeScopes = fetchedScopes

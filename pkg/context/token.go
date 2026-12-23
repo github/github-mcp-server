@@ -30,7 +30,23 @@ type tokenScopesKey struct{}
 
 // WithTokenScopes adds token scopes to the context
 func WithTokenScopes(ctx context.Context, scopes []string) context.Context {
+	if scopes == nil {
+		scopes = []string{}
+	}
 	return context.WithValue(ctx, tokenScopesKey{}, scopes)
+}
+
+type tokenScopesFetchFailedKey struct{}
+
+// WithTokenScopesFetchFailed records an unsuccessful scope lookup for this request.
+func WithTokenScopesFetchFailed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, tokenScopesFetchFailedKey{}, true)
+}
+
+// TokenScopesFetchFailed reports whether scope verification already failed.
+func TokenScopesFetchFailed(ctx context.Context) bool {
+	failed, _ := ctx.Value(tokenScopesFetchFailedKey{}).(bool)
+	return failed
 }
 
 // GetTokenScopes retrieves token scopes from the context
