@@ -7,19 +7,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/google/jsonschema-go/jsonschema"
 )
 
 var (
 	// ErrUnknownTools is returned when tools specified via WithTools() are not recognized.
 	ErrUnknownTools = errors.New("unknown tools specified in WithTools")
 )
-
-// mcpAppsFeatureFlag is the feature flag name that controls MCP Apps UI metadata.
-// This is defined here to avoid importing pkg/github (which imports pkg/inventory).
-// The value must match github.MCPAppsFeatureFlag.
-const mcpAppsFeatureFlag = "remote_mcp_ui_apps"
 
 // ToolFilter is a function that determines if a tool should be included.
 // Returns true if the tool should be included, false to exclude it.
@@ -67,19 +60,19 @@ func NewBuilder() *Builder {
 
 // SetTools sets the tools for the inventory. Returns self for chaining.
 func (b *Builder) SetTools(tools []ServerTool) *Builder {
-	b.tools = tools
+	b.tools = slices.Clone(tools)
 	return b
 }
 
 // SetResources sets the resource templates for the inventory. Returns self for chaining.
 func (b *Builder) SetResources(resources []ServerResourceTemplate) *Builder {
-	b.resourceTemplates = resources
+	b.resourceTemplates = slices.Clone(resources)
 	return b
 }
 
 // SetPrompts sets the prompts for the inventory. Returns self for chaining.
 func (b *Builder) SetPrompts(prompts []ServerPrompt) *Builder {
-	b.prompts = prompts
+	b.prompts = slices.Clone(prompts)
 	return b
 }
 
@@ -127,15 +120,10 @@ func (b *Builder) WithTools(toolNames []string) *Builder {
 	return b
 }
 
-// WithFeatureChecker sets the feature flag checker function.
-// The checker receives a context (for actor extraction) and feature flag name,
-// and returns (enabled, error). Errors are logged and treated as "not enabled".
-//
-// When the checker is non-nil, Build() installs a feature-flag ToolFilter
-// at the head of the filter pipeline so that tools annotated with
-// FeatureFlagEnable / FeatureFlagDisable are gated accordingly. Resources
-// and prompts use the same checker via an explicit guard at their iteration
-// site.
+// WithFeatureChecker sets the feature flag checker function. Inventory items
+// declare their feature dependencies and functional availability rules through
+// FeatureRule. Checks are deduplicated into request-owned resolution state;
+// errors are logged and treated as disabled.
 //
 // When the checker is nil, no feature-flag filter is installed; tools,
 // resources, and prompts pass through feature-flag gating unchanged. The
@@ -161,12 +149,13 @@ func (b *Builder) WithFilter(filter ToolFilter) *Builder {
 // WithExcludeTools specifies tools that should be disabled regardless of other settings.
 // These tools will be excluded even if their toolset is enabled or they are in the
 // additional tools list. This takes precedence over all other tool enablement settings.
-// Input is cleaned (trimmed, deduplicated) before applying.
+// Input is cleaned (trimmed, deduplicated) before applying. Deprecated tool
+// aliases are resolved to their canonical names, regardless of builder call order.
 // Returns self for chaining.
 func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
 	cleaned := cleanTools(toolNames)
 	if len(cleaned) > 0 {
-		b.filters = append(b.filters, CreateExcludeToolsFilter(cleaned))
+		b.filters = append(b.filters, createExcludeToolsFilter(cleaned, b.deprecatedAliases))
 	}
 	return b
 }
@@ -175,13 +164,24 @@ func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
 // Any tool whose name appears in the excluded list will be filtered out.
 // The input slice should already be cleaned (trimmed, deduplicated).
 func CreateExcludeToolsFilter(excluded []string) ToolFilter {
+	return createExcludeToolsFilter(excluded, nil)
+}
+
+func createExcludeToolsFilter(excluded []string, aliases map[string]string) ToolFilter {
 	set := make(map[string]struct{}, len(excluded))
 	for _, name := range excluded {
 		set[name] = struct{}{}
 	}
 	return func(_ context.Context, tool *ServerTool) (bool, error) {
-		_, blocked := set[tool.Tool.Name]
-		return !blocked, nil
+		if _, blocked := set[tool.Tool.Name]; blocked {
+			return false, nil
+		}
+		for name := range set {
+			if canonical, isAlias := aliases[name]; isAlias && canonical == tool.Tool.Name {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 }
 
@@ -214,15 +214,7 @@ func cleanTools(tools []string) []string {
 func (b *Builder) Build() (*Inventory, error) {
 	tools := b.tools
 
-	// Install the feature-flag filter at the head of the pipeline so that
-	// flag-gated tools are excluded before any user-supplied WithFilter sees
-	// them. Doing this in Build() (rather than inside WithFeatureChecker)
-	// keeps the install idempotent — repeated WithFeatureChecker calls
-	// replace the checker without stacking duplicate filters.
 	filters := b.filters
-	if b.featureChecker != nil {
-		filters = append([]ToolFilter{createFeatureFlagFilter(b.featureChecker)}, filters...)
-	}
 
 	r := &Inventory{
 		tools:             tools,
@@ -389,16 +381,21 @@ func (b *Builder) processToolsets() (map[ToolsetID]bool, []string, []ToolsetID, 
 	return enabledToolsets, unrecognized, allToolsetIDs, validIDs, defaultToolsetIDList, descriptions
 }
 
-// mcpAppsMetaKeys lists the Meta keys controlled by the remote_mcp_ui_apps feature flag.
+// mcpAppsMetaKeys lists the Meta keys that carry MCP Apps UI metadata.
 var mcpAppsMetaKeys = []string{
 	"ui", // MCP Apps UI metadata
 }
 
 // stripMCPAppsMetadata removes MCP Apps UI metadata from tools when the
-// remote_mcp_ui_apps feature flag is not enabled.
+// client does not support MCP Apps UI. App-only tools (ui.visibility without
+// "model") are omitted entirely rather than being exposed as ordinary
+// model-visible tools.
 func stripMCPAppsMetadata(tools []ServerTool) []ServerTool {
 	result := make([]ServerTool, 0, len(tools))
 	for _, tool := range tools {
+		if isAppOnlyTool(&tool) {
+			continue
+		}
 		if stripped := stripMetaKeys(tool, mcpAppsMetaKeys); stripped != nil {
 			result = append(result, *stripped)
 		} else {
@@ -408,95 +405,28 @@ func stripMCPAppsMetadata(tools []ServerTool) []ServerTool {
 	return result
 }
 
-// uiOnlySchemaProperties lists input-schema property names that should only
-// be visible to clients that advertise MCP Apps UI support. They live on the
-// static schema (so toolsnaps and the feature-flag / insiders docs document
-// the full UI-capable surface; the main README renders the stripped
-// non-UI schema) and are stripped per-request when the same gate that hides
-// _meta.ui is true.
-var uiOnlySchemaProperties = []string{
-	"show_ui", // explicit "render the MCP App form" toggle on form-backed write tools
-}
-
-// ConditionalSchemaPropertyDescriptions returns a map of schema property name
-// to a human-readable description of the condition under which the property
-// is visible to clients. The doc generator uses this to annotate conditional
-// parameters so readers can see at a glance which fields are not always
-// available. This is the single source of truth for the conditional-property
-// surface — entries here must correspond to a strip rule in
-// ToolsForRegistration.
-func ConditionalSchemaPropertyDescriptions() map[string]string {
-	const uiOnlyCondition = "visible when remote_mcp_ui_apps is enabled unless the client explicitly indicates it does not support io.modelcontextprotocol/ui"
-	out := make(map[string]string, len(uiOnlySchemaProperties))
-	for _, name := range uiOnlySchemaProperties {
-		out[name] = uiOnlyCondition
+// isAppOnlyTool reports whether a tool declares MCP Apps visibility that
+// excludes the model (e.g. `_meta.ui.visibility: ["app"]`). Such tools are
+// only meant to be called by MCP App views, never by the model directly.
+func isAppOnlyTool(tool *ServerTool) bool {
+	ui, ok := tool.Tool.Meta["ui"].(map[string]any)
+	if !ok {
+		return false
 	}
-	return out
-}
-
-// stripUIOnlySchemaProperties removes UI-capability-gated input-schema
-// properties (currently just "show_ui") from each tool's static schema.
-// Tools whose InputSchema is not a *jsonschema.Schema (e.g. json.RawMessage)
-// are passed through untouched — no such tool currently declares a gated
-// property, and inferring intent from an opaque schema is not safe.
-// Tools without any gated property are returned as-is so we only allocate
-// when a change is actually made (mirrors the stripMetaKeys pattern).
-func stripUIOnlySchemaProperties(tools []ServerTool) []ServerTool {
-	result := make([]ServerTool, 0, len(tools))
-	for _, tool := range tools {
-		if stripped := stripSchemaProperties(tool, uiOnlySchemaProperties); stripped != nil {
-			result = append(result, *stripped)
-		} else {
-			result = append(result, tool)
-		}
-	}
-	return result
-}
-
-// stripSchemaProperties removes the named keys from tool.Tool.InputSchema's
-// Properties map (and Required list, if present) and returns a modified copy.
-// Returns nil when the schema is not a *jsonschema.Schema or no listed key
-// is present, signalling no change.
-func stripSchemaProperties(tool ServerTool, keys []string) *ServerTool {
-	if tool.Tool.InputSchema == nil || len(keys) == 0 {
-		return nil
-	}
-	schema, ok := tool.Tool.InputSchema.(*jsonschema.Schema)
-	if !ok || schema == nil || len(schema.Properties) == 0 {
-		return nil
-	}
-
-	hasKey := false
-	for _, key := range keys {
-		if _, exists := schema.Properties[key]; exists {
-			hasKey = true
-			break
-		}
-	}
-	if !hasKey {
-		return nil
-	}
-
-	toolCopy := tool
-	schemaCopy := *schema
-	newProps := make(map[string]*jsonschema.Schema, len(schema.Properties))
-	for k, v := range schema.Properties {
-		if !slices.Contains(keys, k) {
-			newProps[k] = v
-		}
-	}
-	schemaCopy.Properties = newProps
-	if len(schemaCopy.Required) > 0 {
-		newRequired := make([]string, 0, len(schemaCopy.Required))
-		for _, r := range schemaCopy.Required {
-			if !slices.Contains(keys, r) {
-				newRequired = append(newRequired, r)
+	var visibility []string
+	switch v := ui["visibility"].(type) {
+	case []string:
+		visibility = v
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				visibility = append(visibility, s)
 			}
 		}
-		schemaCopy.Required = newRequired
+	default:
+		return false
 	}
-	toolCopy.Tool.InputSchema = &schemaCopy
-	return &toolCopy
+	return len(visibility) > 0 && !slices.Contains(visibility, "model")
 }
 
 // stripMetaKeys removes the specified Meta keys from a single tool.

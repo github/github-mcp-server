@@ -5,8 +5,9 @@ import type {
   McpUiHostContext,
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/client";
 import { useState, useCallback, useEffect } from "react";
+import { openExternalLink } from "../lib/links";
 
 interface UseMcpAppOptions {
   appName: string;
@@ -69,6 +70,13 @@ export function useMcpApp({
       app.ontoolinput = async (input) => {
         const args = (input.arguments ?? {}) as Record<string, unknown>;
         setToolInput(args);
+        // A tool-input notification marks a new invocation, and the spec
+        // guarantees it is delivered before that invocation's tool-result.
+        // Drop any prior result so a completed result from a previous
+        // invocation can't leak into the new render (e.g. a stale success card
+        // showing over a fresh, still-deferred form). The current invocation's
+        // result, if any, arrives next via ontoolresult.
+        setToolResult(null);
         onToolInput?.(args);
       };
       app.onhostcontextchanged = (params) => {
@@ -102,15 +110,14 @@ export function useMcpApp({
 
   const openLink = useCallback<UseMcpAppReturn["openLink"]>(
     async (url) => {
-      if (!app) {
-        window.open(url, "_blank", "noopener,noreferrer");
-        return;
-      }
-      const result = await app.openLink({ url });
-      // The host may deny the request (e.g. blocked domain or user cancelled).
-      // Fall back to a direct window.open so the link still works.
-      if (result?.isError) {
-        window.open(url, "_blank", "noopener,noreferrer");
+      try {
+        await openExternalLink(
+          url,
+          app ? (safeUrl) => app.openLink({ url: safeUrl }) : null,
+          (safeUrl) => { window.open(safeUrl, "_blank", "noopener,noreferrer"); },
+        );
+      } catch (error) {
+        console.error("Failed to open link:", error);
       }
     },
     [app]
