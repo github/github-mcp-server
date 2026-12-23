@@ -1,10 +1,13 @@
 package github
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"testing"
 
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -779,4 +782,30 @@ func TestUnknownMethodError(t *testing.T) {
 	txt := getErrorResult(t, res).Text
 	assert.Contains(t, txt, "unknown method: bogus")
 	assert.Contains(t, txt, "Supported methods are: create, submit_pending, delete_pending")
+}
+
+func TestUnknownMethodListsSupportedMethods(t *testing.T) {
+	deps := BaseDeps{}
+	tests := []struct {
+		name string
+		tool inventory.ServerTool
+		args map[string]any
+		want string
+	}{
+		{"issue_read", IssueRead(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": float64(1)}, "Supported methods are: get, get_comments, get_sub_issues, get_parent, get_labels"},
+		{"sub_issue_write", SubIssueWrite(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": float64(1), "sub_issue_id": float64(2)}, "Supported methods are: add, remove, reprioritize"},
+		{"actions_run_trigger", ActionsRunTrigger(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "run_id": float64(1)}, "Supported methods are: run_workflow, rerun_workflow_run, rerun_failed_jobs, cancel_workflow_run, delete_workflow_run_logs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request := createMCPRequest(tc.args)
+			result, err := tc.tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			if err != nil {
+				assert.Contains(t, err.Error(), tc.want)
+				return
+			}
+			require.True(t, result.IsError)
+			assert.Contains(t, getErrorResult(t, result).Text, "unknown method: bogus. "+tc.want)
+		})
+	}
 }
