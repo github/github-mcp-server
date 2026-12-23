@@ -585,12 +585,13 @@ func Test_MarkAllNotificationsRead(t *testing.T) {
 	assert.Empty(t, schema.Required)
 
 	tests := []struct {
-		name           string
-		mockedClient   *http.Client
-		requestArgs    map[string]any
-		expectError    bool
-		expectMarked   bool
-		expectedErrMsg string
+		name            string
+		mockedClient    *http.Client
+		requestArgs     map[string]any
+		expectError     bool
+		expectMarked    bool
+		expectedErrMsg  string
+		expectedMessage string
 	}{
 		{
 			name: "success (no params)",
@@ -623,6 +624,27 @@ func Test_MarkAllNotificationsRead(t *testing.T) {
 			},
 			expectError:  false,
 			expectMarked: true,
+		},
+		{
+			name: "accepted for asynchronous processing",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PutNotifications: mockResponse(t, http.StatusAccepted, `{"message": "Unread notifications couldn't be marked in a single request. Notifications are being marked as read in the background."}`),
+			}),
+			requestArgs:     map[string]any{},
+			expectError:     false,
+			expectedMessage: "Notifications are being marked as read in the background",
+		},
+		{
+			name: "accepted for asynchronous processing with owner and repo",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PutReposNotificationsByOwnerByRepo: mockResponse(t, http.StatusAccepted, `{"message": "Unread notifications couldn't be marked in a single request. Notifications are being marked as read in the background."}`),
+			}),
+			requestArgs: map[string]any{
+				"owner": "octocat",
+				"repo":  "hello-world",
+			},
+			expectError:     false,
+			expectedMessage: "Notifications are being marked as read in the background",
 		},
 		{
 			name: "API error",
@@ -658,6 +680,9 @@ func Test_MarkAllNotificationsRead(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, result.IsError)
 			textContent := getTextResult(t, result)
+			if tc.expectedMessage != "" {
+				assert.Equal(t, tc.expectedMessage, textContent.Text)
+			}
 			if tc.expectMarked {
 				assert.Contains(t, textContent.Text, "All notifications marked as read")
 			}
