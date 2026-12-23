@@ -921,7 +921,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 				t.Parallel()
 				session := newEventsServer(t, client, eventsServerOptions{flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown, tune: tc.tune, method: method})
 				assert.Equal(t, tc.want != nil, advertisesEvents(session))
-				assert.ElementsMatch(t, tc.want, listedEvents(t, session), "availability does not depend on how the request narrows the inventory")
+				assert.ElementsMatch(t, tc.want, withoutCopilotEvents(listedEvents(t, session)), "availability does not depend on how the request narrows the inventory")
 			})
 		}
 	}
@@ -1050,7 +1050,7 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 	list := func(session *mcp.ClientSession) []byte {
 		res, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), session, events.MethodList, &events.ListParams{})
 		require.NoError(t, err)
-		raw, err := json.Marshal(res.Events)
+		raw, err := json.Marshal(withoutCopilotDescriptors(res.Events))
 		require.NoError(t, err)
 		return raw
 	}
@@ -1092,7 +1092,7 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 		backends[EventIssueLifecycleChange] = events.Backend{}
 		cfg.EventBackends = backends
 	}})
-	assert.Equal(t, []string{EventWorkflowRunCompleted}, listedEvents(t, session))
+	assert.Equal(t, []string{EventWorkflowRunCompleted}, withoutCopilotEvents(listedEvents(t, session)))
 
 	onlyNonPolling := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		cfg.EventBackends = EventBackends{EventIssueLifecycleChange: {}}

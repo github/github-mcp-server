@@ -73,10 +73,13 @@ const CopilotAutomationDeleted = "deleted"
 // isTerminalCopilotState reports whether no further work is expected without a
 // new request: the task or session has finished, failed, timed out or been
 // cancelled. Idle and waiting_for_user are deliberately not terminal: they mean
-// the agent is paused until someone responds.
+// the agent is paused until someone responds, and archiving is not a state at
+// all (the API reports it as a separate archived_at time). The API spells the
+// last state "cancelled"; the American spelling and any letter case are
+// accepted so that a change of spelling cannot hide a cancellation.
 func isTerminalCopilotState(state string) bool {
-	switch state {
-	case CopilotStateCompleted, CopilotStateFailed, CopilotStateTimedOut, CopilotStateCancelled:
+	switch strings.ToLower(state) {
+	case CopilotStateCompleted, CopilotStateFailed, CopilotStateTimedOut, CopilotStateCancelled, "canceled":
 		return true
 	}
 	return false
@@ -128,9 +131,17 @@ type CopilotAutomationChangedArgs struct {
 	AutomationID string `json:"automation_id"`
 }
 
-// CopilotTaskUpdatedData is the payload of copilot.task.updated and
-// copilot.task.completed: the task and the state it reported.
+// CopilotTaskUpdatedData is the payload of copilot.task.updated: the task, the
+// state it reported and whether it is archived.
 type CopilotTaskUpdatedData struct {
+	TaskID   string `json:"task_id"`
+	State    string `json:"state"`
+	Archived bool   `json:"archived"`
+}
+
+// CopilotTaskCompletedData is the payload of copilot.task.completed: the task
+// and the terminal state it reported.
+type CopilotTaskCompletedData struct {
 	TaskID string `json:"task_id"`
 	State  string `json:"state"`
 }
@@ -192,6 +203,16 @@ func CopilotTaskEventID(taskID, state string, at time.Time) string {
 	return fmt.Sprintf("%s:task:%s:%s", taskID, state, copilotTimestamp(at))
 }
 
+// CopilotTaskArchiveEventID identifies a task being archived or restored while
+// its state stayed the same, so it cannot collide with the event of the state.
+func CopilotTaskArchiveEventID(taskID, state string, at time.Time, archived bool) string {
+	suffix := "unarchived"
+	if archived {
+		suffix = "archived"
+	}
+	return CopilotTaskEventID(taskID, state, at) + ":" + suffix
+}
+
 // CopilotSessionCompletedEventID identifies one terminal state of a session.
 func CopilotSessionCompletedEventID(taskID, sessionID, state string, at time.Time) string {
 	return fmt.Sprintf("%s:session:%s:%s:%s", taskID, sessionID, state, copilotTimestamp(at))
@@ -238,9 +259,9 @@ func newCopilotOccurrence(name, eventID string, at time.Time, data any) events.O
 }
 
 // copilotEventDefinitions are registered with the events registry alongside the
-// core definitions. Each is gated by a tool of the Copilot toolsets, so the
-// events follow the same toolset, read-only, allowlist and scope rules as the
-// tools that act on the same lifecycle.
+// core definitions. Each is gated by a read tool of the data it reports, so the
+// events follow the same toolset, read-only, allowlist, exclusion and scope
+// rules as the tools that read it, and are offered to read-only connections.
 var copilotEventDefinitions = []eventDefinition{
 	{contract: CopilotTaskUpdatedContract, reader: "get_copilot_task_status"},
 	{contract: CopilotTaskCompletedContract, reader: "get_copilot_task_status"},
@@ -249,10 +270,13 @@ var copilotEventDefinitions = []eventDefinition{
 	{contract: CopilotSessionCompletedContract, reader: "get_copilot_task_status"},
 	{contract: CopilotAutomationCreatedContract, reader: "list_automations"},
 	{contract: CopilotAutomationChangedContract, reader: "get_automation"},
-	// The issue and review events read data that lockdown mode restricts, and
-	// are gated by the Copilot tool that starts that work.
-	{contract: CopilotIssuePullRequestOpenedContract, reader: "assign_copilot_to_issue", withheldInLockdown: true},
-	{contract: CopilotCodeReviewCompletedContract, reader: "request_copilot_review", withheldInLockdown: true},
+	// No tool reads an issue's timeline or a pull request's reviews as such, so
+	// each event is gated by the read tool of the issue or pull request it
+	// follows (the same reader the issue lifecycle event uses). Both read data
+	// that lockdown mode restricts by author, and the pollers cannot apply that
+	// filter, so lockdown connections do not get them.
+	{contract: CopilotIssuePullRequestOpenedContract, reader: "issue_read", withheldInLockdown: true},
+	{contract: CopilotCodeReviewCompletedContract, reader: "pull_request_read", withheldInLockdown: true},
 }
 
 func init() {
@@ -361,8 +385,9 @@ var (
 	CopilotTaskUpdatedContract = events.MustContract(events.Definition{
 		Name:  EventCopilotTaskUpdated,
 		Title: "Copilot task state changed",
-		Description: "The state of a Copilot task changed, as the agent tasks API reports it: queued, in_progress, waiting_for_user, idle, completed, failed, timed_out or cancelled. " +
+		Description: "The state of a Copilot task changed, or the task was archived or restored, as the agent tasks API reports it: queued, in_progress, waiting_for_user, idle, completed, failed, timed_out or cancelled. " +
 			"idle and waiting_for_user mean the agent is paused for a person, not that the task is done; use copilot.task.completed for a terminal state. " +
+			"Archiving is not a state and not a completion: the state stays as it was and archived turns true. " +
 			"The state is sampled when polled, so a short-lived state between two polls can be missed.",
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{"task_id": uuidSchema("Exact task UUID, matching get_copilot_task_status or the task_id returned by run_automation")},
@@ -370,10 +395,11 @@ var (
 		),
 		PayloadSchema: objectSchema(
 			map[string]*jsonschema.Schema{
-				"task_id": stringSchema("ID of the task"),
-				"state":   stringSchema("State the task reported"),
+				"task_id":  stringSchema("ID of the task"),
+				"state":    stringSchema("State the task reported"),
+				"archived": {Type: "boolean", Description: "Whether the task is archived"},
 			},
-			"task_id", "state",
+			"task_id", "state", "archived",
 		),
 	}, normalizeCopilotTaskArgs)
 

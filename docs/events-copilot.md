@@ -10,20 +10,20 @@ payloads carry identifiers and outcomes only, never titles, prompts, branch
 names or actors.
 
 ```bash
-github-mcp-server stdio --features=events,agent_automations --toolsets=copilot,copilot_automations
+github-mcp-server stdio --features=events,agent_automations --toolsets=copilot_automations,issues,pull_requests
 ```
 
 ## Events
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool |
 |-------|------------------------|-------------------|-----------|------------|
-| `copilot.task.updated` | `task_id` | `task_id`, `state` | `<task_id>:task:<state>:<task updated_at>` | `get_copilot_task_status` |
+| `copilot.task.updated` | `task_id` | `task_id`, `state`, `archived` | `<task_id>:task:<state>:<task updated_at>`, or the same with `:archived` or `:unarchived` when only archiving changed | `get_copilot_task_status` |
 | `copilot.task.completed` | `task_id` | `task_id`, `state` (`completed`, `failed`, `timed_out` or `cancelled`) | same as above | `get_copilot_task_status` |
 | `copilot.task.pull_request_opened` | `task_id` | `task_id`, `pull_request_id`, `pull_request_node_id` | `<task_id>:pull:<pull_request_id>` | `get_copilot_task_status` |
 | `copilot.session.activity` | `task_id`, `session_id` | `session_id`, `activity` (`started` or `failed`) | `<session_id>:activity:<activity>:<timestamp>` | `get_copilot_task_status` |
 | `copilot.session.completed` | `task_id` | `task_id`, `session_id`, `state` | `<task_id>:session:<session_id>:<state>:<timestamp>` | `get_copilot_task_status` |
-| `copilot.issue.pull_request_opened` | `owner`, `repo`, `issue_number` | `issue_number`, `pull_number` | `copilot-pr:<owner>/<repo>#<issue>:<pull>` | `assign_copilot_to_issue` |
-| `copilot.code_review.completed` | `owner`, `repo`, `pull_number` | `pull_number`, `review_id`, `state` | `copilot-review:<review_id>` | `request_copilot_review` |
+| `copilot.issue.pull_request_opened` | `owner`, `repo`, `issue_number` | `issue_number`, `pull_number` | `copilot-pr:<owner>/<repo>#<issue>:<pull>` | `issue_read` |
+| `copilot.code_review.completed` | `owner`, `repo`, `pull_number` | `pull_number`, `review_id`, `state` | `copilot-review:<review_id>` | `pull_request_read` |
 | `copilot.automation.created` | `owner`, `repo` | `automation_id` | `automation:<id>:created` | `list_automations` |
 | `copilot.automation.changed` | `owner`, `repo`, `automation_id` | `automation_id`, `action` (`edited` or `deleted`), `revision_number` for edits | `automation:<id>:revision:<n>` or `automation:<id>:deleted` | `get_automation` |
 
@@ -40,16 +40,22 @@ IDs the hosted GitHub MCP server uses for the same names
 
 The agent tasks API reports a state for a task and for each of its sessions:
 `queued`, `in_progress`, `waiting_for_user`, `idle`, `completed`, `failed`,
-`timed_out` and `cancelled`. The events keep these apart:
+`timed_out` and `cancelled`. Archiving is not one of them: the task carries a
+separate `archived_at` time and keeps its state. The events keep these apart:
 
 - `copilot.task.updated` reports every state change of the task, including
   `waiting_for_user` and `idle`, which mean the agent is paused until somebody
   responds. This is the one to use to know a task is queued, running, waiting
-  for input or ended.
+  for input or ended. A task being archived or restored with its state
+  unchanged is reported too, with `archived` true or false and an event ID
+  ending `:archived` or `:unarchived`; archiving is a person tidying up, not the
+  task finishing, so it never produces `copilot.task.completed`.
 - `copilot.task.completed` reports only the end of the whole task:
-  `completed`, `failed`, `timed_out` or `cancelled`. `idle` and
-  `waiting_for_user` are **not** terminal, and a session ending does not end the
-  task.
+  `completed`, `failed`, `timed_out` or `cancelled`, whether or not it is
+  archived. `idle` and `waiting_for_user` are **not** terminal, and a session
+  ending does not end the task. The API spells the last state `cancelled`; the
+  other spelling and any letter case are accepted as the same state, and the
+  `state` in the payload is the one the API reported.
 - `copilot.session.completed` reports each session of the task that reaches one
   of those four states, once. A task with several sessions can produce several
   of these before, or without, `copilot.task.completed`. Sessions that had
@@ -90,15 +96,23 @@ task and session events above to follow the run.
 
 An event is offered only when the tool listed in the last column is available to
 the connection, so toolset selection, allowlists and exclusions, and token-scope
-filtering apply as they do to tools:
+filtering apply as they do to tools. Every one of those tools only reads, so all
+the events are offered in read-only mode, and excluding a tool that starts the
+work (such as `assign_copilot_to_issue`) changes nothing.
 
 - The task, session and automation events need the `agent_automations` feature
   flag and the `copilot_automations` toolset.
-- `copilot.issue.pull_request_opened` and `copilot.code_review.completed` need
-  the `copilot` toolset. They are gated by the Copilot tools that start that
-  work, which write, so read-only mode withholds them; lockdown mode withholds
-  them too, because they read issue and pull request data that `issue_read` and
-  `pull_request_read` restrict there.
+- `copilot.issue.pull_request_opened` needs `issue_read` (the `issues` toolset)
+  and `copilot.code_review.completed` needs `pull_request_read` (the
+  `pull_requests` toolset). No tool reads an issue's timeline or a pull
+  request's reviews as such, so each is gated by the read tool of the issue or
+  pull request it follows, as `issues.lifecycle.changed` is. The `copilot`
+  toolset alone offers neither.
+- Lockdown mode withholds both. It filters what `issue_read` and
+  `pull_request_read` return by the author's access to the repository (for
+  example, it drops reviews by authors without push access), and the pollers
+  have no way to apply that filter, so a lockdown connection does not get them
+  and cannot poll them by name.
 
 ## How they are read
 
@@ -127,6 +141,11 @@ rate limited to about 60 requests a minute. While a task is `queued` or
 - **Intermediate states can be missed.** The API reports a state, not a history,
   so `copilot.task.updated` sees the state at each poll. A task that moves
   through two states between polls reports the later one.
+- **A state the API does not document is reported but never terminal.**
+  `copilot.task.updated` passes any state through as the API reports it, while
+  `copilot.task.completed` and `copilot.session.completed` recognise only the
+  four terminal states above. A state added later therefore shows up in
+  `copilot.task.updated` first and needs a code change to count as an end.
 - **`turn_ended` is never emitted.** `copilot.session.activity` documents
   `turn_ended` on the hosted server, where a push source reports it. REST
   exposes `idle` but does not document it as the end of a turn, so only

@@ -78,6 +78,12 @@ func (s *copilotTaskSnapshot) updatedAt() time.Time {
 	return s.CreatedAt.UTC()
 }
 
+// archived reports whether the task has been archived. Archiving is a separate
+// time on the task, not a state.
+func (s *copilotTaskSnapshot) archived() bool {
+	return s.ArchivedAt != nil && !s.ArchivedAt.IsZero()
+}
+
 func (s *copilotTaskSnapshot) session(id string) (copilotTaskSessionStatus, bool) {
 	for _, session := range s.Sessions {
 		if session.ID == id {
@@ -332,9 +338,11 @@ type copilotTaskPollers struct {
 }
 
 // copilotStateCursor is the position of the task events that follow one state:
-// the state last reported or deliberately skipped.
+// the state last reported or deliberately skipped and, for a task, whether it
+// was archived.
 type copilotStateCursor struct {
-	State string `json:"s"`
+	State    string `json:"s"`
+	Archived bool   `json:"a,omitempty"`
 }
 
 // copilotSessionsCursor is the position of copilot.session.completed: the
@@ -379,45 +387,77 @@ func taskPollInterval(state string) time.Duration {
 	return 0
 }
 
-// pollTaskState serves copilot.task.updated and copilot.task.completed: both
-// report the task's state when it changes, the second only into a terminal
-// state.
-func (p *copilotTaskPollers) pollTaskState(name string, report func(state string) bool) events.TypedPoller[CopilotTaskArgs] {
+// copilotTaskChange decides whether a task going from one position to the next
+// is an occurrence, and what it reports.
+type copilotTaskChange func(taskID string, task *copilotTaskSnapshot, previous copilotStateCursor) (occurrence copilotTaskOccurrence, ok bool)
+
+// copilotTaskOccurrence is what a task event reports for one change.
+type copilotTaskOccurrence struct {
+	id   string
+	at   time.Time
+	data any
+}
+
+// pollTaskState serves copilot.task.updated and copilot.task.completed, which
+// follow the same position and differ in which changes they report.
+func (p *copilotTaskPollers) pollTaskState(name string, change copilotTaskChange) events.TypedPoller[CopilotTaskArgs] {
 	return func(ctx context.Context, args CopilotTaskArgs, req events.PollRequest) (events.PollResult, error) {
 		task, err := p.reader.read(ctx, args.TaskID)
 		if err != nil {
 			return events.PollResult{}, err
 		}
-		result := events.PollResult{NextPoll: taskPollInterval(task.State)}
+		current := copilotStateCursor{State: task.State, Archived: task.archived()}
+		result := events.PollResult{NextPoll: taskPollInterval(task.State), State: encodeEventState(current)}
 		if req.State == nil {
-			result.State = encodeEventState(copilotStateCursor{State: task.State})
 			return result, nil
 		}
 		previous, err := decodeCopilotCursor[copilotStateCursor](req.State, "task")
 		if err != nil || !previous.valid() {
 			return events.PollResult{}, events.InvalidParams("cursor does not match this task")
 		}
-		result.State = encodeEventState(copilotStateCursor{State: task.State})
-		if task.State == previous.State || !report(task.State) {
+		occurrence, ok := change(args.TaskID, task, previous)
+		if !ok {
 			return result, nil
 		}
-		at := task.updatedAt()
-		if floor := pollFloor(req); !floor.IsZero() && at.Before(floor) {
+		if floor := pollFloor(req); !floor.IsZero() && occurrence.at.Before(floor) {
 			result.Truncated = true
 			return result, nil
 		}
-		result.Events = []events.Occurrence{newCopilotOccurrence(name, CopilotTaskEventID(args.TaskID, task.State, at), at,
-			CopilotTaskUpdatedData{TaskID: args.TaskID, State: task.State})}
+		result.Events = []events.Occurrence{newCopilotOccurrence(name, occurrence.id, occurrence.at, occurrence.data)}
 		return result, nil
 	}
 }
 
+// updated reports each change of the task's state. A task archived or restored
+// with its state unchanged is reported too, under its own event ID: archiving
+// is neither a state nor a completion.
 func (p *copilotTaskPollers) updated() events.TypedPoller[CopilotTaskArgs] {
-	return p.pollTaskState(EventCopilotTaskUpdated, func(string) bool { return true })
+	return p.pollTaskState(EventCopilotTaskUpdated, func(taskID string, task *copilotTaskSnapshot, previous copilotStateCursor) (copilotTaskOccurrence, bool) {
+		data := CopilotTaskUpdatedData{TaskID: taskID, State: task.State, Archived: task.archived()}
+		at := task.updatedAt()
+		switch {
+		case task.State != previous.State:
+			return copilotTaskOccurrence{id: CopilotTaskEventID(taskID, task.State, at), at: at, data: data}, true
+		case task.archived() != previous.Archived:
+			if task.archived() {
+				at = task.ArchivedAt.UTC()
+			}
+			return copilotTaskOccurrence{id: CopilotTaskArchiveEventID(taskID, task.State, at, task.archived()), at: at, data: data}, true
+		}
+		return copilotTaskOccurrence{}, false
+	})
 }
 
+// completed reports the task reaching a terminal state, whether or not it is
+// archived.
 func (p *copilotTaskPollers) completed() events.TypedPoller[CopilotTaskArgs] {
-	return p.pollTaskState(EventCopilotTaskCompleted, isTerminalCopilotState)
+	return p.pollTaskState(EventCopilotTaskCompleted, func(taskID string, task *copilotTaskSnapshot, previous copilotStateCursor) (copilotTaskOccurrence, bool) {
+		if task.State == previous.State || !isTerminalCopilotState(task.State) {
+			return copilotTaskOccurrence{}, false
+		}
+		at := task.updatedAt()
+		return copilotTaskOccurrence{id: CopilotTaskEventID(taskID, task.State, at), at: at, data: CopilotTaskCompletedData{TaskID: taskID, State: task.State}}, true
+	})
 }
 
 // sessionCompleted serves copilot.session.completed. A session is reported each

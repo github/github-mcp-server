@@ -168,6 +168,29 @@ func copilotTaskBody(state, updatedAt string, sessions []string, artifacts ...st
 		copilotTask, state, updatedAt, strings.Join(sessions, ","), strings.Join(artifacts, ","))
 }
 
+// copilotArchivedTaskBody is a task that has been archived at archivedAt.
+func copilotArchivedTaskBody(state, updatedAt, archivedAt string) string {
+	return fmt.Sprintf(`{"id":%q,"state":%q,"created_at":"2026-12-01T10:00:00Z","updated_at":%q,"archived_at":%q,"sessions":[],"artifacts":[]}`,
+		copilotTask, state, updatedAt, archivedAt)
+}
+
+func isCopilotEventName(name string) bool { return strings.HasPrefix(name, "copilot.") }
+
+// onlyCopilotEvents keeps the Copilot events of a listing.
+func onlyCopilotEvents(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !isCopilotEventName(name) })
+}
+
+// withoutCopilotEvents drops the Copilot events from a listing, for tests of
+// the core events whose toolsets also read what the Copilot events follow.
+func withoutCopilotEvents(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), isCopilotEventName)
+}
+
+func withoutCopilotDescriptors(descriptors []events.Descriptor) []events.Descriptor {
+	return slices.DeleteFunc(slices.Clone(descriptors), func(d events.Descriptor) bool { return isCopilotEventName(d.Name) })
+}
+
 // copilotRegistry serves every event from the fake, sharing no task reads
 // unless a test asks to.
 func copilotRegistry(t *testing.T, client *gogithub.Client, taskReadTTL time.Duration) *events.Registry {
@@ -264,7 +287,13 @@ func TestCopilotOccurrencesMatchTheirPayloadSchemas(t *testing.T) {
 		json       string
 	}{
 		{CopilotTaskUpdatedContract, newCopilotOccurrence(EventCopilotTaskUpdated, CopilotTaskEventID(copilotTask, "idle", at), at, CopilotTaskUpdatedData{TaskID: copilotTask, State: "idle"}),
-			copilotTask + ":task:idle:2026-12-01T10:30:00Z", `{"task_id":"` + copilotTask + `","state":"idle"}`},
+			copilotTask + ":task:idle:2026-12-01T10:30:00Z", `{"task_id":"` + copilotTask + `","state":"idle","archived":false}`},
+		{CopilotTaskUpdatedContract, newCopilotOccurrence(EventCopilotTaskUpdated, CopilotTaskArchiveEventID(copilotTask, "idle", at, true), at, CopilotTaskUpdatedData{TaskID: copilotTask, State: "idle", Archived: true}),
+			copilotTask + ":task:idle:2026-12-01T10:30:00Z:archived", `{"task_id":"` + copilotTask + `","state":"idle","archived":true}`},
+		{CopilotTaskUpdatedContract, newCopilotOccurrence(EventCopilotTaskUpdated, CopilotTaskArchiveEventID(copilotTask, "idle", at, false), at, CopilotTaskUpdatedData{TaskID: copilotTask, State: "idle"}),
+			copilotTask + ":task:idle:2026-12-01T10:30:00Z:unarchived", `{"task_id":"` + copilotTask + `","state":"idle","archived":false}`},
+		{CopilotTaskCompletedContract, newCopilotOccurrence(EventCopilotTaskCompleted, CopilotTaskEventID(copilotTask, "timed_out", at), at, CopilotTaskCompletedData{TaskID: copilotTask, State: "timed_out"}),
+			copilotTask + ":task:timed_out:2026-12-01T10:30:00Z", `{"task_id":"` + copilotTask + `","state":"timed_out"}`},
 		{CopilotSessionCompletedContract, newCopilotOccurrence(EventCopilotSessionCompleted, CopilotSessionCompletedEventID(copilotTask, "s1", "failed", at), at, CopilotSessionCompletedData{TaskID: copilotTask, SessionID: "s1", State: "failed"}),
 			copilotTask + ":session:s1:failed:2026-12-01T10:30:00Z", `{"task_id":"` + copilotTask + `","session_id":"s1","state":"failed"}`},
 		{CopilotSessionActivityContract, newCopilotOccurrence(EventCopilotSessionActivity, CopilotSessionActivityEventID("s1", CopilotActivityStarted, at), at, CopilotSessionActivityData{SessionID: "s1", Activity: CopilotActivityStarted}),
@@ -356,12 +385,44 @@ func TestCopilotTaskUpdatedReportsEveryStateTheTaskReaches(t *testing.T) {
 		out := sub.poll(0, 0)
 		require.Len(t, out.Events, 1, step.state)
 		assert.Equal(t, fmt.Sprintf("%s:task:%s:%s", copilotTask, step.state, step.updated), out.Events[0].EventID)
-		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q}`, copilotTask, step.state), payloads(t, out.Events)[0])
+		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q,"archived":false}`, copilotTask, step.state), payloads(t, out.Events)[0])
 	}
 
 	// Another change to the task that leaves its state alone reports nothing.
 	f.set(copilotTaskURL, copilotTaskBody("timed_out", "2026-12-01T11:00:00Z", []string{copilotSession("s1", "timed_out", "")}))
 	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
+func TestCopilotTaskUpdatedReportsArchivingWithoutCallingItACompletion(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+
+	// The API reports archiving as a time beside the state, which stays as it was.
+	f.set(copilotTaskURL, copilotTaskBody("idle", "2026-12-01T10:00:00Z", nil))
+	updated := subscribe(t, reg, EventCopilotTaskUpdated, taskArgs(copilotTask))
+	completed := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
+
+	f.set(copilotTaskURL, copilotArchivedTaskBody("idle", "2026-12-01T10:10:00Z", "2026-12-01T10:09:00Z"))
+	out := updated.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, copilotTask+":task:idle:2026-12-01T10:09:00Z:archived", out.Events[0].EventID)
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"idle","archived":true}`, payloads(t, out.Events)[0])
+	assert.Empty(t, completed.poll(0, 0).Events, "an archived idle task has not completed")
+	assert.Empty(t, updated.poll(0, 0).Events, "nothing is reported twice")
+
+	// A state change of an archived task still reports, and says it is archived.
+	f.set(copilotTaskURL, copilotArchivedTaskBody("failed", "2026-12-01T10:20:00Z", "2026-12-01T10:09:00Z"))
+	out = updated.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":true}`, payloads(t, out.Events)[0])
+	require.Len(t, completed.poll(0, 0).Events, 1, "a terminal state completes the task, archived or not")
+
+	f.set(copilotTaskURL, copilotTaskBody("failed", "2026-12-01T10:30:00Z", nil))
+	out = updated.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, copilotTask+":task:failed:2026-12-01T10:30:00Z:unarchived", out.Events[0].EventID)
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":false}`, payloads(t, out.Events)[0])
 }
 
 func TestCopilotTaskSubscriptionsDoNotReplayTheCurrentState(t *testing.T) {
@@ -387,12 +448,16 @@ func TestCopilotTaskCompletedIgnoresPausesAndNeverMistakesThemForCompletion(t *t
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "in_progress", "")}))
 	sub := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
 
-	for i, state := range []string{"waiting_for_user", "in_progress", "idle", "queued"} {
+	// Archiving is the API's archived_at, not a state, so no state called
+	// archived is a completion either.
+	for i, state := range []string{"waiting_for_user", "in_progress", "idle", "queued", "archived"} {
 		f.set(copilotTaskURL, copilotTaskBody(state, fmt.Sprintf("2026-12-01T10:0%d:00Z", i+1), []string{copilotSession("s1", state, "")}))
 		assert.Empty(t, sub.poll(0, 0).Events, "%s is not a terminal state", state)
 	}
 
-	for _, terminal := range []string{"completed", "failed", "timed_out", "cancelled"} {
+	// The API spells the last one cancelled; the other spelling and any case are
+	// still a cancellation, and the state is passed through as reported.
+	for _, terminal := range []string{"completed", "failed", "timed_out", "cancelled", "canceled", "Cancelled"} {
 		f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T11:00:00Z", []string{copilotSession("s1", "in_progress", "")}))
 		assert.Empty(t, sub.poll(0, 0).Events)
 		f.set(copilotTaskURL, copilotTaskBody(terminal, "2026-12-01T11:05:00Z", []string{copilotSession("s1", terminal, "2026-12-01T11:05:00Z")}))
@@ -411,20 +476,24 @@ func TestCopilotSessionCompletedIsNotTaskCompletion(t *testing.T) {
 		copilotSession("s1", "completed", "2026-12-01T10:00:00Z"),
 		copilotSession("s2", "in_progress", ""),
 		copilotSession("s3", "in_progress", ""),
+		copilotSession("s4", "in_progress", ""),
 	}))
 	sessions := subscribe(t, reg, EventCopilotSessionCompleted, taskArgs(copilotTask))
 	task := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
 
-	// Two sessions end while the task, which still has work to do, goes on.
+	// Three sessions end, one of them by timing out, while the task, which
+	// still has work to do, goes on.
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:10:00Z", []string{
 		copilotSession("s1", "completed", "2026-12-01T10:00:00Z"),
 		copilotSession("s2", "failed", "2026-12-01T10:09:00Z"),
 		copilotSession("s3", "cancelled", "2026-12-01T10:08:00Z"),
+		copilotSession("s4", "timed_out", "2026-12-01T10:07:00Z"),
 	}))
 	first := sessions.poll(0, 0)
 	assert.Equal(t, []string{
 		copilotTask + ":session:s2:failed:2026-12-01T10:09:00Z",
 		copilotTask + ":session:s3:cancelled:2026-12-01T10:08:00Z",
+		copilotTask + ":session:s4:timed_out:2026-12-01T10:07:00Z",
 	}, ids(first.Events), "only the sessions that ended in this task are reported, and s1, which had ended before, is not")
 	assert.Empty(t, task.poll(0, 0).Events, "the task has not ended")
 	assert.Empty(t, sessions.poll(0, 0).Events, "nothing is reported twice")
@@ -963,34 +1032,78 @@ func TestCopilotEventsFollowTheirToolsOverMCP(t *testing.T) {
 		EventCopilotTaskUpdated, EventCopilotTaskCompleted, EventCopilotTaskPullRequestOpened,
 		EventCopilotSessionActivity, EventCopilotSessionCompleted, EventCopilotAutomationCreated, EventCopilotAutomationChanged,
 	}
-	assigned := []string{EventCopilotIssuePullRequestOpened, EventCopilotCodeReviewCompleted}
+	issueEvent := []string{EventCopilotIssuePullRequestOpened}
+	reviewEvent := []string{EventCopilotCodeReviewCompleted}
+	githubEvents := append(slices.Clone(issueEvent), reviewEvent...)
+	allEvents := append(slices.Clone(taskAndAutomation), githubEvents...)
+	readers := []string{"issues", "pull_requests"}
+	type tuning = func(*MCPServerConfig, *inventory.Builder)
+	exclude := func(tools ...string) tuning {
+		return func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools(tools) }
+	}
 	tests := []struct {
 		name     string
 		flags    []string
 		toolsets []string
 		lockdown bool
-		readOnly bool
+		tune     tuning
 		want     []string
 	}{
-		{name: "events off", flags: []string{FeatureFlagAgentAutomations}, toolsets: []string{"copilot", "copilot_automations"}},
+		{name: "events off", flags: []string{FeatureFlagAgentAutomations}, toolsets: []string{"copilot", "copilot_automations", "issues", "pull_requests"}},
 		{name: "automation tools are off without their flag", flags: []string{FeatureFlagEvents}, toolsets: []string{"copilot_automations"}},
-		{name: "copilot toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"copilot"}, want: assigned},
+		{name: "the copilot toolset reads neither issues nor reviews", flags: []string{FeatureFlagEvents}, toolsets: []string{"copilot"}},
+		{name: "issues toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, want: issueEvent},
+		{name: "pull requests toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"pull_requests"}, want: reviewEvent},
+		{name: "issues and pull requests", flags: []string{FeatureFlagEvents}, toolsets: readers, want: githubEvents},
 		{name: "automation toolset", flags: automationFlags, toolsets: []string{"copilot_automations"}, want: taskAndAutomation},
-		{name: "both", flags: automationFlags, toolsets: []string{"copilot", "copilot_automations"}, want: append(slices.Clone(taskAndAutomation), assigned...)},
-		{name: "lockdown withholds the events that read restricted data", flags: automationFlags, toolsets: []string{"copilot", "copilot_automations"}, lockdown: true, want: taskAndAutomation},
-		{name: "read-only mode keeps the reads", flags: automationFlags, toolsets: []string{"copilot", "copilot_automations"}, readOnly: true,
-			want: []string{EventCopilotTaskUpdated, EventCopilotTaskCompleted, EventCopilotTaskPullRequestOpened, EventCopilotSessionActivity, EventCopilotSessionCompleted, EventCopilotAutomationCreated, EventCopilotAutomationChanged}},
+		{name: "everything", flags: automationFlags, toolsets: append([]string{"copilot", "copilot_automations"}, readers...), want: allEvents},
+		{
+			name: "read-only mode offers every event, as every reader is a read", flags: automationFlags,
+			toolsets: append([]string{"copilot", "copilot_automations"}, readers...), want: allEvents,
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },
+		},
+		{
+			name: "lockdown withholds the events that read what lockdown restricts", flags: automationFlags,
+			toolsets: append([]string{"copilot_automations"}, readers...), lockdown: true, want: taskAndAutomation,
+		},
+		{
+			name: "granular tools still read issues and pull requests", flags: []string{FeatureFlagEvents, FeatureFlagIssuesGranular, FeatureFlagPullRequestsGranular},
+			toolsets: readers, want: githubEvents,
+		},
+		{name: "excluding issue_read withdraws the issue event", flags: []string{FeatureFlagEvents}, toolsets: readers, tune: exclude("issue_read"), want: reviewEvent},
+		{name: "excluding pull_request_read withdraws the review event", flags: []string{FeatureFlagEvents}, toolsets: readers, tune: exclude("pull_request_read"), want: issueEvent},
+		{name: "excluding a tool that starts the work changes nothing", flags: []string{FeatureFlagEvents}, toolsets: append([]string{"copilot"}, readers...), tune: exclude("assign_copilot_to_issue", "request_copilot_review"), want: githubEvents},
+		{
+			name: "an allowlist naming the readers offers their events", flags: []string{FeatureFlagEvents}, toolsets: []string{},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+				b.WithTools([]string{"issue_read", "pull_request_read"})
+			},
+			want: githubEvents,
+		},
+		{
+			name: "an allowlist naming only the tools that start the work offers nothing", flags: []string{FeatureFlagEvents}, toolsets: []string{},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+				b.WithTools([]string{"assign_copilot_to_issue", "request_copilot_review"})
+			},
+		},
+		{
+			name: "token scope filtering follows the readers", flags: []string{FeatureFlagEvents}, toolsets: readers,
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithFilter(CreateToolScopeFilter([]string{"gist"})) },
+			want: githubEvents,
+		},
 	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			session := newEventsServer(t, client, eventsServerOptions{
-				flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown,
-				tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(tc.readOnly) },
+		for _, method := range []string{"", "server/discover", "events/list", "events/poll"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				t.Parallel()
+				session := newEventsServer(t, client, eventsServerOptions{flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown, tune: tc.tune, method: method})
+				listed := listedEvents(t, session)
+				assert.ElementsMatch(t, tc.want, onlyCopilotEvents(listed), "availability does not depend on how the request narrows the inventory")
+				if tc.want == nil && len(withoutCopilotEvents(listed)) == 0 {
+					assert.False(t, advertisesEvents(session), "nothing is advertised when nothing can be served")
+				}
 			})
-			assert.Equal(t, tc.want != nil, advertisesEvents(session))
-			assert.ElementsMatch(t, tc.want, listedEvents(t, session))
-		})
+		}
 	}
 
 	t.Run("a poll runs end to end", func(t *testing.T) {
@@ -1015,5 +1128,26 @@ func TestCopilotEventsFollowTheirToolsOverMCP(t *testing.T) {
 		require.Len(t, second.Events, 1)
 		assert.Equal(t, EventCopilotTaskUpdated, second.Events[0].Name)
 		assert.Equal(t, copilotTask+":task:waiting_for_user:2026-12-01T10:05:00Z", second.Events[0].EventID)
+	})
+
+	issuePoll := func(session *mcp.ClientSession) error {
+		args, err := json.Marshal(issueArgs(7))
+		require.NoError(t, err)
+		_, err = mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
+			&events.PollRequestParams{Name: EventCopilotIssuePullRequestOpened, Arguments: args})
+		return err
+	}
+	t.Run("a read-only connection polls the issue event it is offered", func(t *testing.T) {
+		f.set("/repos/fixture/widgets/issues/7", `{"number":7}`)
+		f.set("/repos/fixture/widgets/issues/7/timeline", `[]`)
+		session := newEventsServer(t, client, eventsServerOptions{
+			flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },
+		})
+		require.NoError(t, issuePoll(session))
+	})
+	t.Run("a lockdown connection cannot poll the issue event by name", func(t *testing.T) {
+		session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues", "actions"}, lockdown: true})
+		requireEventError(t, issuePoll(session), events.CodeNotFound)
 	})
 }
