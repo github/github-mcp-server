@@ -470,6 +470,13 @@
             "description": "Human-readable issue link.",
             "type": "string"
           },
+          "id": {
+            "description": "Issue database ID for sub_issue_write's sub_issue_id. Distinct from the issue number and GraphQL node ID.",
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "issue_type": {
             "type": "string"
           },

@@ -135,6 +135,7 @@ func (out IssueReadOutput) MarshalJSON() ([]byte, error) {
 // IssueDetailsOutput excludes REST issue_field_values: get always drops them
 // and replaces them with the GraphQL field_values representation.
 type IssueDetailsOutput struct {
+	ID                   *int64                      `json:"id,omitempty" jsonschema:"Issue database ID for sub_issue_write's sub_issue_id. Distinct from the issue number and GraphQL node ID."`
 	Number               int                         `json:"number"`
 	Title                string                      `json:"title"`
 	Body                 string                      `json:"body,omitempty"`
