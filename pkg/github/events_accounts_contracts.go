@@ -58,38 +58,39 @@ func validateThreadID(value string) error {
 	return nil
 }
 
-// feedState is the position of a feed whose items carry a timestamp but no
-// usable order: the newest timestamp consumed, in seconds, and the items
+// accountFeedState is the position of a feed whose items carry a timestamp but
+// no usable order: the newest timestamp consumed, in seconds, and the items
 // already consumed within that second, since timestamps are not unique.
-type feedState struct {
+type accountFeedState struct {
 	T   int64    `json:"t"`
 	IDs []string `json:"i,omitempty"`
 }
 
-// maxFeedTies bounds the IDs remembered for the newest second.
-const maxFeedTies = 50
+// maxAccountFeedTies bounds the IDs remembered for the newest second.
+const maxAccountFeedTies = 50
 
 // fresh reports whether an item has not been consumed.
-func (s feedState) fresh(id string, at time.Time) bool {
+func (s accountFeedState) fresh(id string, at time.Time) bool {
 	unix := at.Unix()
 	return unix > s.T || (unix == s.T && !slices.Contains(s.IDs, id))
 }
 
 // consume records an item as consumed.
-func (s *feedState) consume(id string, at time.Time) {
+func (s *accountFeedState) consume(id string, at time.Time) {
 	switch unix := at.Unix(); {
 	case unix > s.T:
 		s.T, s.IDs = unix, []string{id}
 	case unix == s.T && !slices.Contains(s.IDs, id):
-		if len(s.IDs) == maxFeedTies {
+		if len(s.IDs) == maxAccountFeedTies {
 			s.IDs = s.IDs[1:]
 		}
 		s.IDs = append(s.IDs, id)
 	}
 }
 
-// compareFeedItems orders items oldest first, breaking ties by numeric ID.
-func compareFeedItems(aAt time.Time, aID string, bAt time.Time, bID string) int {
+// compareAccountFeedItems orders items oldest first, breaking ties by numeric
+// ID.
+func compareAccountFeedItems(aAt time.Time, aID string, bAt time.Time, bID string) int {
 	if c := aAt.Compare(bAt); c != 0 {
 		return c
 	}

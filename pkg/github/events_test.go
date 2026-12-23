@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -301,41 +303,6 @@ func rpcCode(t *testing.T, err error) (int64, string) {
 	return rpc.Code, string(rpc.Data)
 }
 
-func TestEventContractsFixWireFormat(t *testing.T) {
-	t.Parallel()
-
-	t.Run("workflow run completion", func(t *testing.T) {
-		occurrence := NewWorkflowRunCompletedOccurrence(WorkflowRunCompletedData{
-			Owner: "fixture", Repo: "widgets", RunID: 1234, RunAttempt: 2, Status: "completed", Conclusion: "success",
-		}, eventsTestEpoch)
-		assert.Equal(t, "actions-run:1234:2", occurrence.EventID)
-		assert.Equal(t, "actions.workflow_run.completed", occurrence.Name)
-		raw, err := json.Marshal(occurrence.Data)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"owner":"fixture","repo":"widgets","run_id":1234,"run_attempt":2,"status":"completed","conclusion":"success"}`, string(raw))
-		assertMatchesSchema(t, WorkflowRunCompletedContract.Definition.PayloadSchema, occurrence.Data)
-	})
-
-	t.Run("issue lifecycle", func(t *testing.T) {
-		for _, tc := range []struct {
-			data IssueLifecycleChangedData
-			json string
-		}{
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionClosed}, `{"issue_number":7,"action":"closed"}`},
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionLabeled, Label: "bug"}, `{"issue_number":7,"action":"labeled","label":"bug"}`},
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionAssigned, AssigneeID: 99}, `{"issue_number":7,"action":"assigned","assignee_id":99}`},
-		} {
-			occurrence := NewIssueLifecycleChangedOccurrence(555, tc.data, eventsTestEpoch)
-			assert.Equal(t, "555", occurrence.EventID, "the event ID is the decimal GitHub issue event ID")
-			assert.Equal(t, "issues.lifecycle.changed", occurrence.Name)
-			raw, err := json.Marshal(occurrence.Data)
-			require.NoError(t, err)
-			assert.JSONEq(t, tc.json, string(raw))
-			assertMatchesSchema(t, IssueLifecycleChangedContract.Definition.PayloadSchema, occurrence.Data)
-		}
-	})
-}
-
 func assertMatchesSchema(t *testing.T, schema *jsonschema.Schema, value any) {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -347,33 +314,21 @@ func assertMatchesSchema(t *testing.T, schema *jsonschema.Schema, value any) {
 	assert.NoError(t, resolved.Validate(instance))
 }
 
-func TestEventSubscriptionArguments(t *testing.T) {
-	t.Parallel()
+// subscriptionArgumentsCase is one subscription request a contract accepts or
+// rejects.
+type subscriptionArgumentsCase struct {
+	name  string
+	args  string
+	valid bool
+}
 
-	tests := []struct {
-		name     string
-		contract *events.Contract
-		args     string
-		valid    bool
-	}{
-		{"run", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":1}`, true},
-		{"run with a large ID", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":9007199254740993}`, true},
-		{"run without id", WorkflowRunCompletedContract, `{"owner":"o","repo":"r"}`, false},
-		{"run id zero", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":0}`, false},
-		{"run id as string", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":"1"}`, false},
-		{"run unknown argument", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":1,"branch":"main"}`, false},
-		{"owner with path delimiter", WorkflowRunCompletedContract, `{"owner":"o/x","repo":"r","run_id":1}`, false},
-		{"repo dot-dot", WorkflowRunCompletedContract, `{"owner":"o","repo":"..","run_id":1}`, false},
-		{"empty owner", WorkflowRunCompletedContract, `{"owner":"","repo":"r","run_id":1}`, false},
-		{"issue", IssueLifecycleChangedContract, `{"owner":"o","repo":"r","issue_number":3}`, true},
-		{"issue number zero", IssueLifecycleChangedContract, `{"owner":"o","repo":"r","issue_number":0}`, false},
-		{"issue fractional number", IssueLifecycleChangedContract, `{"owner":"o","repo":"r","issue_number":1.5}`, false},
-		{"issue without owner", IssueLifecycleChangedContract, `{"repo":"r","issue_number":3}`, false},
-		{"issue no arguments", IssueLifecycleChangedContract, ``, false},
-	}
-	for _, tc := range tests {
+// assertSubscriptionArguments checks which subscription requests a contract
+// accepts, and that it rejects the others as invalid parameters.
+func assertSubscriptionArguments(t *testing.T, contract *events.Contract, cases []subscriptionArgumentsCase) {
+	t.Helper()
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := tc.contract.Subscribe(json.RawMessage(tc.args))
+			_, err := contract.Subscribe(json.RawMessage(tc.args))
 			if tc.valid {
 				require.NoError(t, err)
 				return
@@ -383,380 +338,6 @@ func TestEventSubscriptionArguments(t *testing.T) {
 			assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
 		})
 	}
-
-	a, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"o","repo":"r","issue_number":3}`))
-	require.NoError(t, err)
-	b, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"issue_number":3,"repo":"r","owner":"o"}`))
-	require.NoError(t, err)
-	assert.Equal(t, a.Key, b.Key, "argument order does not change the subscription")
-}
-
-func TestWorkflowRunCompletedFollowsReruns(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	// The first attempt is executing when the subscription starts.
-	api.setRun(1234, workflowRun(1234, 1, "in_progress", ""))
-	sub := subscribe(t, reg, EventWorkflowRunCompleted, runArgs(1234))
-
-	out := sub.poll(0, 0)
-	assert.Empty(t, out.Events)
-	assert.Equal(t, 15*time.Second, out.NextPoll, "a run still executing is polled sooner")
-
-	api.setRun(1234, workflowRun(1234, 1, "completed", "failure"))
-	out = sub.poll(0, 0)
-	require.Len(t, out.Events, 1)
-	assert.Equal(t, "actions-run:1234:1", out.Events[0].EventID)
-	assert.Equal(t, WorkflowRunCompletedData{Owner: "fixture", Repo: "widgets", RunID: 1234, RunAttempt: 1, Status: "completed", Conclusion: "failure"}, out.Events[0].Data)
-
-	// Nothing new: the same completion is not delivered twice.
-	assert.Empty(t, sub.poll(0, 0).Events)
-
-	// A rerun is attempt 2 of the same run and completes under its own ID.
-	api.setRun(1234, workflowRun(1234, 1, "completed", "failure"), workflowRun(1234, 2, "in_progress", ""))
-	assert.Empty(t, sub.poll(0, 0).Events)
-
-	api.setRun(1234, workflowRun(1234, 1, "completed", "failure"), workflowRun(1234, 2, "completed", "success"))
-	out = sub.poll(0, 0)
-	require.Len(t, out.Events, 1)
-	assert.Equal(t, "actions-run:1234:2", out.Events[0].EventID)
-	raw, err := json.Marshal(out.Events[0].Data)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"owner":"fixture","repo":"widgets","run_id":1234,"run_attempt":2,"status":"completed","conclusion":"success"}`, string(raw))
-	assert.Equal(t, eventsTestEpoch.Add(2*time.Hour), out.Events[0].Timestamp)
-}
-
-func TestWorkflowRunCompletedDoesNotReplayWhatAlreadyFinished(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setRun(7, workflowRun(7, 1, "completed", "success"), workflowRun(7, 2, "completed", "success"))
-	sub := subscribe(t, reg, EventWorkflowRunCompleted, runArgs(7))
-	assert.Empty(t, sub.poll(0, 0).Events)
-
-	api.setRun(7, workflowRun(7, 1, "completed", "success"), workflowRun(7, 2, "completed", "success"), workflowRun(7, 3, "completed", "cancelled"))
-	assert.Equal(t, []string{"actions-run:7:3"}, ids(sub.poll(0, 0).Events))
-}
-
-func TestWorkflowRunCompletedCatchesUpOnMissedAttempts(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setRun(9, workflowRun(9, 1, "in_progress", ""))
-	sub := subscribe(t, reg, EventWorkflowRunCompleted, runArgs(9))
-
-	// Two reruns finish before the next poll.
-	api.setRun(9,
-		workflowRun(9, 1, "completed", "failure"),
-		workflowRun(9, 2, "completed", "failure"),
-		workflowRun(9, 3, "completed", "success"))
-	api.takeRequests()
-
-	out := sub.poll(2, 0)
-	assert.Equal(t, []string{"actions-run:9:1", "actions-run:9:2"}, ids(out.Events))
-	assert.True(t, out.HasMore)
-	assert.Zero(t, out.NextPoll)
-
-	api.takeRequests()
-	out = sub.poll(2, 0)
-	assert.Equal(t, []string{"actions-run:9:3"}, ids(out.Events))
-	assert.False(t, out.HasMore)
-	for _, request := range api.takeRequests() {
-		assert.NotContains(t, request, "/attempts/", "the newest attempt is read from the run itself")
-	}
-}
-
-func TestWorkflowRunCompletedMaxAgeSkipsOldCompletions(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setRun(5, workflowRun(5, 1, "in_progress", ""))
-	sub := subscribe(t, reg, EventWorkflowRunCompleted, runArgs(5))
-
-	// Attempt timestamps in the fixture are in the past, outside the window.
-	api.setRun(5, workflowRun(5, 1, "completed", "success"))
-	out := sub.poll(0, time.Minute)
-	assert.Empty(t, out.Events)
-	assert.True(t, out.Truncated, "skipping events is reported as a gap")
-	assert.Empty(t, sub.poll(0, time.Minute).Events)
-	assert.False(t, sub.poll(0, 0).Truncated)
-}
-
-func TestWorkflowRunCompletedUpstreamFailures(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-	api.setRun(1, workflowRun(1, 1, "completed", "success"))
-
-	_, err := (&eventsSubscription{t: t, reg: reg, name: EventWorkflowRunCompleted, args: runArgs(404)}).pollErr(0, 0)
-	code, data := rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
-	assert.JSONEq(t, `{"kind":"subscription"}`, data)
-
-	api.fail("/repos/fixture/widgets/actions/runs/1", status(http.StatusForbidden))
-	_, err = (&eventsSubscription{t: t, reg: reg, name: EventWorkflowRunCompleted, args: runArgs(1)}).pollErr(0, 0)
-	code, _ = rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeForbidden), code)
-
-	api.fail("/repos/fixture/widgets/actions/runs/1", rateLimited)
-	_, err = (&eventsSubscription{t: t, reg: reg, name: EventWorkflowRunCompleted, args: runArgs(1)}).pollErr(0, 0)
-	code, data = rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeResourceExhausted), code)
-	assert.JSONEq(t, `{"limit":"github_api_rate_limit","max":5000}`, data)
-}
-
-func TestWorkflowRunCompletedRejectsAForeignPosition(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setRun(1, workflowRun(1, 1, "completed", "success"))
-
-	poller := newRESTWorkflowRunPoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
-	sub, err := WorkflowRunCompletedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","run_id":1}`))
-	require.NoError(t, err)
-
-	for _, state := range []string{`{"a":5}`, `{"a":-1}`, `"x"`} {
-		_, err := poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(state), MaxEvents: 10})
-		code, _ := rpcCode(t, err)
-		assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code, state)
-	}
-}
-
-func TestIssueLifecycleReportsEveryTransitionAcrossPages(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(7, false, issueEvent(1, "labeled", withLabel("bug")), issueEvent(2, "renamed"))
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
-
-	// Eight new events across four pages: repeated close and reopen, label and
-	// assignment changes, and an event that is not part of the lifecycle.
-	api.addIssueEvents(7,
-		issueEvent(3, "closed"),
-		issueEvent(4, "reopened"),
-		issueEvent(5, "closed"),
-		issueEvent(6, "locked"),
-		issueEvent(7, "labeled", withLabel("needs-info")),
-		issueEvent(8, "unlabeled", withLabel("needs-info")),
-		issueEvent(9, "assigned", withAssignee(77)),
-		issueEvent(10, "unassigned", withAssignee(77)),
-	)
-	api.takeRequests()
-
-	out := sub.poll(0, 0)
-	assert.Equal(t, []string{"3", "4", "5", "7", "8", "9", "10"}, ids(out.Events))
-	assert.False(t, out.HasMore)
-	var data []IssueLifecycleChangedData
-	for _, o := range out.Events {
-		assert.Equal(t, EventIssueLifecycleChange, o.Name)
-		data = append(data, o.Data.(IssueLifecycleChangedData))
-	}
-	assert.Equal(t, []IssueLifecycleChangedData{
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "reopened"},
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "labeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "unlabeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "assigned", AssigneeID: 77},
-		{IssueNumber: 7, Action: "unassigned", AssigneeID: 77},
-	}, data)
-	assert.Equal(t, eventsTestEpoch.Add(3*time.Minute), out.Events[0].Timestamp)
-
-	// The next poll resumes at the end of the history, not from the start.
-	api.takeRequests()
-	assert.Empty(t, sub.poll(0, 0).Events)
-	var eventPages []string
-	for _, request := range api.takeRequests() {
-		if strings.Contains(request, "/events") {
-			eventPages = append(eventPages, request)
-		}
-	}
-	require.Len(t, eventPages, 1)
-	assert.Contains(t, eventPages[0], "page=5")
-
-	api.addIssueEvents(7, issueEvent(12, "closed"))
-	assert.Equal(t, []string{"12"}, ids(sub.poll(0, 0).Events))
-}
-
-func TestIssueLifecycleDoesNotReplayHistory(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(1, false,
-		issueEvent(1, "closed"), issueEvent(2, "reopened"), issueEvent(3, "closed"),
-		issueEvent(4, "reopened"), issueEvent(5, "closed"))
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(1))
-	assert.Empty(t, sub.poll(0, 0).Events)
-
-	api.addIssueEvents(1, issueEvent(6, "reopened"))
-	assert.Equal(t, []string{"6"}, ids(sub.poll(0, 0).Events))
-}
-
-func TestIssueLifecycleBoundsWorkPerPoll(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(2, false)
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(2))
-
-	var backlog []*gogithub.IssueEvent
-	var want []string
-	for i := int64(1); i <= 14; i++ {
-		backlog = append(backlog, issueEvent(i, "closed"))
-		want = append(want, fmt.Sprint(i))
-	}
-	api.addIssueEvents(2, backlog...)
-	api.takeRequests()
-
-	// Fourteen events over seven pages exceed the pages one poll may read.
-	var got []string
-	out := sub.poll(0, 0)
-	got = append(got, ids(out.Events)...)
-	require.True(t, out.HasMore)
-	assert.Zero(t, out.NextPoll)
-	eventRequests := 0
-	for _, request := range api.takeRequests() {
-		if strings.Contains(request, "/events") {
-			eventRequests++
-		}
-	}
-	assert.Equal(t, maxIssueEventPagesPerPoll, eventRequests)
-
-	for range 3 {
-		if !out.HasMore {
-			break
-		}
-		out = sub.poll(0, 0)
-		got = append(got, ids(out.Events)...)
-	}
-	assert.False(t, out.HasMore)
-	assert.Equal(t, want, got, "a backlog drains completely, in order, without repeats")
-}
-
-func TestIssueLifecycleHonoursMaxEvents(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(3, false)
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(3))
-	api.addIssueEvents(3,
-		issueEvent(1, "closed"), issueEvent(2, "locked"), issueEvent(3, "reopened"),
-		issueEvent(4, "closed"), issueEvent(5, "reopened"), issueEvent(6, "closed"))
-
-	out := sub.poll(4, 0)
-	assert.Equal(t, []string{"1", "3", "4", "5"}, ids(out.Events))
-	assert.True(t, out.HasMore)
-	out = sub.poll(4, 0)
-	assert.Equal(t, []string{"6"}, ids(out.Events))
-	assert.False(t, out.HasMore)
-}
-
-func TestIssueLifecycleNeverReportsPullRequests(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(5, true, issueEvent(1, "closed"), issueEvent(2, "labeled", withLabel("secret")))
-	raw, err := json.Marshal(issueArgs(5))
-	require.NoError(t, err)
-
-	for _, cursor := range []*string{nil} {
-		_, err := reg.Poll(context.Background(), events.PollParams{Name: EventIssueLifecycleChange, Arguments: raw, Cursor: cursor})
-		code, data := rpcCode(t, err)
-		assert.Equal(t, int64(events.CodeNotFound), code)
-		assert.JSONEq(t, `{"kind":"subscription"}`, data)
-	}
-	for _, request := range api.takeRequests() {
-		assert.NotContains(t, request, "/events", "a pull request's events are never read")
-	}
-
-	// The check repeats on every poll, so a cursor cannot be used to reach one.
-	api.setIssue(6, false, issueEvent(1, "closed"))
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(6))
-	api.setIssue(6, true, issueEvent(1, "closed"), issueEvent(2, "closed"))
-	api.takeRequests()
-	_, err = sub.pollErr(0, 0)
-	code, _ := rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
-	for _, request := range api.takeRequests() {
-		assert.NotContains(t, request, "/events")
-	}
-}
-
-func TestIssueLifecycleRecoversWhenEarlierEventsDisappear(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(8, false,
-		issueEvent(1, "closed"), issueEvent(2, "reopened"), issueEvent(3, "closed"),
-		issueEvent(4, "reopened"), issueEvent(5, "closed"), issueEvent(6, "reopened"))
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(8)) // position: event 6, page 3
-
-	// History shrinks: the position's page no longer exists.
-	api.replaceIssueEvents(8, issueEvent(5, "closed"), issueEvent(6, "reopened"), issueEvent(7, "closed"), issueEvent(8, "reopened"))
-	out := sub.poll(0, 0)
-	assert.Equal(t, []string{"7", "8"}, ids(out.Events))
-	assert.False(t, out.Truncated)
-}
-
-func TestIssueLifecycleReportsAnUnreconcilablePositionAsAGap(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setIssue(9, false, issueEvent(1, "closed"))
-
-	poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
-	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":9}`))
-	require.NoError(t, err)
-
-	res, err := poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":1,"p":40}`), MaxEvents: 10})
-	require.NoError(t, err)
-	assert.True(t, res.Truncated)
-	assert.Empty(t, res.Events)
-
-	_, err = poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":-3,"p":1}`), MaxEvents: 10})
-	code, _ := rpcCode(t, err)
-	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
-}
-
-func TestIssueLifecycleMaxAgeSkipsOldTransitions(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-
-	api.setIssue(4, false)
-	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(4))
-	api.addIssueEvents(4,
-		issueEvent(1, "closed", at(time.Now().Add(-48*time.Hour))),
-		issueEvent(2, "reopened", at(time.Now().Add(-time.Minute))))
-
-	out := sub.poll(0, time.Hour)
-	assert.Equal(t, []string{"2"}, ids(out.Events))
-	assert.True(t, out.Truncated)
-	assert.False(t, sub.poll(0, time.Hour).Truncated)
-}
-
-func TestIssueLifecycleUpstreamFailures(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	reg := restRegistry(t, client)
-	api.setIssue(1, false)
-
-	_, err := (&eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueArgs(404)}).pollErr(0, 0)
-	code, _ := rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
-
-	api.fail("/repos/fixture/widgets/issues/1/events", status(http.StatusForbidden))
-	_, err = (&eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueArgs(1)}).pollErr(0, 0)
-	code, _ = rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeForbidden), code)
 }
 
 // eventsServerOptions describes one connection to a full server.
@@ -840,10 +421,36 @@ func advertisesEvents(session *mcp.ClientSession) bool {
 	return ok
 }
 
+// onlyEvents limits a connection to the named events, served by the backends
+// it would otherwise get, so a test asserts about those events alone whatever
+// else the areas register. It composes with another tune.
+func onlyEvents(client *gogithub.Client, tune func(*MCPServerConfig, *inventory.Builder), names ...string) func(*MCPServerConfig, *inventory.Builder) {
+	return func(cfg *MCPServerConfig, b *inventory.Builder) {
+		if tune != nil {
+			tune(cfg, b)
+		}
+		all := cfg.EventBackends
+		if all == nil {
+			all = RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })
+			addEventBackends(all, GraphQLEventBackends(func(context.Context) (*githubv4.Client, error) {
+				return nil, errors.New("no GraphQL client in this test")
+			}))
+		}
+		cfg.EventBackends = EventBackends{}
+		for _, name := range names {
+			if backend, ok := all[name]; ok {
+				cfg.EventBackends[name] = backend
+			}
+		}
+	}
+}
+
 func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
 
+	// The base events are asserted on their own, so the cases hold whatever
+	// other events their toolsets offer.
 	both := []string{EventWorkflowRunCompleted, EventIssueLifecycleChange}
 	tests := []struct {
 		name     string
@@ -858,7 +465,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		{name: "issues toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, want: []string{EventIssueLifecycleChange}},
 		{name: "actions toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions"}, want: []string{EventWorkflowRunCompleted}},
 		{name: "both toolsets", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, want: both},
-		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"git"}},
+		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"context"}},
 		{
 			name: "read-only mode still reads", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },
@@ -919,7 +526,10 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		for _, method := range []string{"", "server/discover", "events/list", "events/poll"} {
 			t.Run(tc.name+"/"+method, func(t *testing.T) {
 				t.Parallel()
-				session := newEventsServer(t, client, eventsServerOptions{flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown, tune: tc.tune, method: method})
+				session := newEventsServer(t, client, eventsServerOptions{
+					flags: tc.flags, toolsets: tc.toolsets, lockdown: tc.lockdown, method: method,
+					tune: onlyEvents(client, tc.tune, both...),
+				})
 				assert.Equal(t, tc.want != nil, advertisesEvents(session))
 				assert.ElementsMatch(t, tc.want, listedEvents(t, session), "availability does not depend on how the request narrows the inventory")
 			})
@@ -984,103 +594,6 @@ func TestWithdrawingEventsFromOneConnectionDoesNotAffectAnother(t *testing.T) {
 	assert.False(t, advertisesEvents(olderAgain))
 }
 
-func TestEventsEndToEndOverMCP(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setIssue(7, false, issueEvent(1, "labeled", withLabel("bug")))
-	session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}})
-
-	args, err := json.Marshal(issueArgs(7))
-	require.NoError(t, err)
-	call := func(cursor *string) *events.PollResultBody {
-		res, err := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
-			&events.PollRequestParams{Name: EventIssueLifecycleChange, Arguments: args, Cursor: cursor})
-		require.NoError(t, err)
-		assert.Equal(t, "complete", res.ResultType)
-		return res
-	}
-
-	first := call(nil)
-	assert.Empty(t, first.Events)
-
-	api.addIssueEvents(7, issueEvent(2, "closed"), issueEvent(3, "reopened"), issueEvent(4, "closed"))
-	res := call(&first.Cursor)
-	require.Len(t, res.Events, 3)
-	assert.Equal(t, []string{"2", "3", "4"}, ids(res.Events))
-	assert.Equal(t, map[string]any{"issue_number": float64(7), "action": "closed"}, res.Events[0].Data)
-	assert.Equal(t, int64(30000), res.NextPollMs)
-
-	// An event this connection does not offer cannot be polled.
-	_, err = mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
-		&events.PollRequestParams{Name: EventWorkflowRunCompleted, Arguments: json.RawMessage(`{"owner":"o","repo":"r","run_id":1}`)})
-	code, data := rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
-	assert.JSONEq(t, `{"kind":"event"}`, data)
-}
-
-// TestEventBackendsCanBeSwapped replaces the REST backend, for the same issue
-// event, with one that has no connection to the GitHub API. What a client
-// sees, the listing and the identifier and payload of the occurrence, is
-// decided by the contract and does not change.
-func TestEventBackendsCanBeSwapped(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setIssue(7, false)
-
-	restSession := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}})
-
-	var delivered []events.Occurrence
-	swapped := EventBackends{EventIssueLifecycleChange: {Poller: events.TypedPoller[IssueLifecycleChangedArgs](
-		func(_ context.Context, args IssueLifecycleChangedArgs, req events.PollRequest) (events.PollResult, error) {
-			if req.State == nil {
-				return events.PollResult{State: json.RawMessage(`0`)}, nil
-			}
-			out := events.PollResult{State: json.RawMessage(`1`)}
-			if string(req.State) == "0" {
-				out.Events = append(out.Events, NewIssueLifecycleChangedOccurrence(3,
-					IssueLifecycleChangedData{IssueNumber: args.IssueNumber, Action: IssueActionClosed}, eventsTestEpoch.Add(3*time.Minute)))
-			}
-			delivered = out.Events
-			return out, nil
-		})}}
-	swappedSession := newEventsServer(t, nil, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
-		cfg.EventBackends = swapped
-	}})
-
-	list := func(session *mcp.ClientSession) []byte {
-		res, err := mcp.CallCustomMethod[*events.ListParams, *events.ListResult](context.Background(), session, events.MethodList, &events.ListParams{})
-		require.NoError(t, err)
-		raw, err := json.Marshal(res.Events)
-		require.NoError(t, err)
-		return raw
-	}
-	assert.JSONEq(t, string(list(restSession)), string(list(swappedSession)))
-
-	args, err := json.Marshal(issueArgs(7))
-	require.NoError(t, err)
-	poll := func(session *mcp.ClientSession, cursor *string) *events.PollResultBody {
-		res, err := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
-			&events.PollRequestParams{Name: EventIssueLifecycleChange, Arguments: args, Cursor: cursor})
-		require.NoError(t, err)
-		return res
-	}
-
-	restStart := poll(restSession, nil)
-	api.addIssueEvents(7, issueEvent(3, "closed"))
-	restEvents := poll(restSession, &restStart.Cursor)
-	swappedStart := poll(swappedSession, nil)
-	swappedEvents := poll(swappedSession, &swappedStart.Cursor)
-
-	require.Len(t, restEvents.Events, 1)
-	require.Len(t, swappedEvents.Events, 1)
-	require.Len(t, delivered, 1)
-	restJSON, err := json.Marshal(restEvents.Events)
-	require.NoError(t, err)
-	swappedJSON, err := json.Marshal(swappedEvents.Events)
-	require.NoError(t, err)
-	assert.JSONEq(t, string(restJSON), string(swappedJSON))
-}
-
 func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
@@ -1092,7 +605,9 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 		backends[EventIssueLifecycleChange] = events.Backend{}
 		cfg.EventBackends = backends
 	}})
-	assert.Equal(t, []string{EventWorkflowRunCompleted}, listedEvents(t, session))
+	listed := listedEvents(t, session)
+	assert.Contains(t, listed, EventWorkflowRunCompleted)
+	assert.NotContains(t, listed, EventIssueLifecycleChange)
 
 	onlyNonPolling := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		cfg.EventBackends = EventBackends{EventIssueLifecycleChange: {}}

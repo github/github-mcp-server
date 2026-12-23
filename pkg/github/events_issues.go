@@ -10,6 +10,17 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+		},
+		rest: func(client eventsClientFunc) EventBackends {
+			return EventBackends{EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)}}
+		},
+	})
+}
+
 const (
 	issueEventsPerPage = 100
 	// maxIssueEventPagesPerPoll bounds the API calls one poll spends reading an

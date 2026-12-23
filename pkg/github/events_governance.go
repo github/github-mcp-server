@@ -433,11 +433,11 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 		if started.IsZero() {
 			started = time.Now()
 		}
-		return events.PollResult{State: encodeEventState(feedState{T: started.Unix()})}, nil
+		return events.PollResult{State: encodeEventState(accountFeedState{T: started.Unix()})}, nil
 	}
 
-	var state feedState
-	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxFeedTies {
+	var state accountFeedState
+	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxAccountFeedTies {
 		return events.PollResult{}, events.InvalidParams("cursor does not match these rule suites")
 	}
 
@@ -453,7 +453,7 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 		}
 	}
 	slices.SortFunc(fresh, func(a, b ruleSuite) int {
-		return compareFeedItems(a.PushedAt, strconv.FormatInt(a.ID, 10), b.PushedAt, strconv.FormatInt(b.ID, 10))
+		return compareAccountFeedItems(a.PushedAt, strconv.FormatInt(a.ID, 10), b.PushedAt, strconv.FormatInt(b.ID, 10))
 	})
 
 	var floor time.Time

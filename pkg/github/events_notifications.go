@@ -318,11 +318,11 @@ func (p *restNotificationInboxPoller) poll(ctx context.Context, args Notificatio
 		if started.IsZero() {
 			started = time.Now()
 		}
-		return events.PollResult{State: encodeEventState(feedState{T: started.Unix()}), NextPoll: page.PollInterval}, nil
+		return events.PollResult{State: encodeEventState(accountFeedState{T: started.Unix()}), NextPoll: page.PollInterval}, nil
 	}
 
-	var state feedState
-	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxFeedTies {
+	var state accountFeedState
+	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxAccountFeedTies {
 		return events.PollResult{}, events.InvalidParams("cursor does not match these notifications")
 	}
 
@@ -341,7 +341,7 @@ func (p *restNotificationInboxPoller) poll(ctx context.Context, args Notificatio
 		}
 	}
 	slices.SortFunc(fresh, func(a, b *gogithub.Notification) int {
-		return compareFeedItems(a.GetUpdatedAt().Time, a.GetID(), b.GetUpdatedAt().Time, b.GetID())
+		return compareAccountFeedItems(a.GetUpdatedAt().Time, a.GetID(), b.GetUpdatedAt().Time, b.GetID())
 	})
 
 	var floor time.Time

@@ -1,6 +1,6 @@
 # Events: notifications, organizations, teams, users and governance
 
-These events extend [MCP events](feature-flags.md#mcp-events) to the account
+These events extend [MCP events](../feature-flags.md#mcp-events) to the account
 side of GitHub: the authenticated user's notifications, organization and team
 membership, followers, profiles, and rulesets and custom properties. They need
 the `events` feature flag and are polled with `events/poll` exactly like the
@@ -147,24 +147,44 @@ validators.
 
 ## Webhook wake-up hints
 
-With `events_forwarding` on, a webhook can wake a poll early; an occurrence
-always comes from the REST poller. The forwarding hook the server creates is a
-repository webhook, which constrains what can be heard:
+With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional)
+on, a webhook can wake a poll early. It is only a hint: an occurrence always
+comes from the REST poller, so event IDs, payloads and cursors are the same with
+and without forwarding.
 
-| Webhook event | Where it can be received | Used for |
-|---------------|--------------------------|----------|
-| `repository_ruleset` (`created`, `edited`, `deleted`) | repository, organization | `governance.ruleset.changed` at the repository level |
-| `custom_property_values` (`updated`) | repository | `governance.repository_properties.changed` |
-| `team`, `membership`, `organization` (`member_added`, `member_invited`, `member_removed`), `custom_property` | organization or enterprise only | not reachable from a repository hook |
-| `member` | repository collaborators, not organization members | not used |
-| none | notifications, thread and repository subscriptions, followers, following, profiles, rule suites | poll only |
+A repository's hook subscribes to `repository_ruleset` and
+`custom_property_values`. An organization's hook subscribes to `custom_property`,
+`membership`, `organization`, `repository_ruleset` and `team`, which GitHub
+delivers to organization webhooks. It is created only for an organization
+owner's token with the `admin:org_hook` scope; without that, the organization's
+events are polled exactly as without the flag.
 
-The `gh webhook forward --org` extension creates its hook with `POST
-/orgs/{org}/hooks`, so organization-level forwarding is mechanically possible,
-but the native forwarder is repository-scoped (it creates hooks at
-`/repos/{owner}/{repo}/hooks`) and organization links have not been tried, so
-the organization and team events are polled. Rulesets and rule suites at the
-organization and enterprise levels are also polled.
+| Webhook event (actions) | Received by | Wakes the poll of |
+|-------------------------|-------------|-------------------|
+| `repository_ruleset` (`created`, `edited`, `deleted`) | repository hook | `governance.ruleset.changed` for that repository |
+| `repository_ruleset` | organization hook | `governance.ruleset.changed` for the organization |
+| `custom_property_values` (`updated`) | repository hook | `governance.repository_properties.changed` |
+| `custom_property` (`created`, `updated`, `deleted`, `promoted_to_enterprise`) | organization hook | `governance.custom_property.changed` for the organization |
+| `organization` (`member_added`, `member_invited`, `member_removed`) | organization hook | `orgs.membership.changed` |
+| `team` (`created`, `edited`, `deleted`) | organization hook | `teams.team.changed` |
+| `team` (`edited`, `deleted`, `added_to_repository`, `removed_from_repository`) | organization hook | `teams.repository.changed` for the team the delivery names |
+| `team` (`deleted`) and `membership` (`added`, `removed`) | organization hook | `teams.membership.changed` for the team the delivery names |
+
+These are not forwarded, so their events are polled:
+
+- Notifications, thread and repository subscriptions, followers, following,
+  profiles, rule suites, and a user's own organization and team memberships have
+  no webhook.
+- Enterprise rulesets and custom properties: the forwarder does not create
+  enterprise hooks.
+- `member` is for repository collaborators, not organization members.
+- Changes with no delivery of their own, such as a member's organization role
+  or a team member becoming a maintainer. A covered subscription is still read
+  from the API at least every five minutes, so they are seen then.
+
+An organization delivery only wakes subscriptions to that organization, and a
+repository delivery only that repository's, even though both hooks can name the
+same webhook event.
 
 ## Limits and what polling cannot tell apart
 
@@ -200,7 +220,8 @@ that did not happen:
 
 ## What is not covered
 
-- Organization-level webhook hints (see above).
+- Webhook hints for the events that have no webhook, and for enterprises (see
+  above); those are polled.
 - Organization membership and team sets of more than 1000 entries, except per
   person.
 - The enterprise audit log, which would give a complete organization change
