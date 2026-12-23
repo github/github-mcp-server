@@ -251,6 +251,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		CreateRepository(t),
 		DeleteRepository(t),
 		ForkRepository(t),
+		UpdateRepository(t),
 		CreateBranch(t),
 		PushFiles(t),
 		DeleteFile(t),
