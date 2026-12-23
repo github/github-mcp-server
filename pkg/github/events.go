@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
@@ -41,6 +42,9 @@ type eventDefinition struct {
 var eventDefinitions = []eventDefinition{
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+	{contract: ProjectsV2LifecycleChangedContract, reader: "projects_get"},
+	{contract: ProjectsV2ItemChangedContract, reader: "projects_get"},
+	{contract: ProjectsV2StatusUpdateChangedContract, reader: "projects_get"},
 }
 
 // EventAccess describes what the current connection may read.
@@ -98,6 +102,7 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	backends := cfg.EventBackends
 	if backends == nil {
 		backends = RESTEventBackends(deps.GetClient)
+		maps.Copy(backends, ProjectsEventBackends(deps.GetGQLClient))
 	}
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
