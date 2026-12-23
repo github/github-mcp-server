@@ -180,6 +180,11 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 |-------|------------------------|-------------------|-----------|------------|
 | `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
 | `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
+| `discussions.discussion.created` | `owner`, `repo` | `discussion_number`, `discussion_id` | event name, node ID and Unix timestamp | `list_discussions` |
+| `discussions.discussion.` + `edited`, `answered`, `unanswered`, `closed`, `reopened`, `category_changed`, `labeled`, `unlabeled`, `locked`, `unlocked` or `transferred` | `owner`, `repo`, `discussion_number` | `discussion_number`, `discussion_id` | event name, node ID and Unix timestamp | `get_discussion` |
+| `discussions.comment.` + `created`, `edited` or `deleted` | `owner`, `repo`, `discussion_number` | `discussion_number`, `discussion_id`, `comment_id` | event name, discussion and comment node IDs, Unix timestamp | `get_discussion_comments` |
+| `gists.gist.created` | optional `username` (default: authenticated user) | `gist_id` | event name and gist ID | `list_gists` |
+| `gists.gist.` + `updated`, `forked`, `commented` or `starred` | `gist_id` | `gist_id` plus `revision`, `fork_id` or `comment_id` where applicable | event name, gist ID and revision, fork ID, comment ID or star observation time | `get_gist` |
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
@@ -192,8 +197,36 @@ collapsed. Pull requests share the issue number space but are never reported:
 subscribing to one fails with `NotFound`. Payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
+Discussion and gist IDs in `eventId` are colon-separated from the event
+name and other fields. For example, to wait for a new comment or reply:
+
+```json
+{"name":"discussions.comment.created","arguments":{"owner":"octo","repo":"widgets","discussion_number":42},"cursor":null}
+```
+
+Discussion polls compare GraphQL snapshots. Creation watches the newest 100
+discussions; comment polls inspect the last 100 top-level comments and the
+last 100 replies per thread. `truncated` warns when the window may miss
+activity. Only comments retained with a `deletedAt` timestamp (deleted parents
+with replies) report deletion. Disappearing discussions, comments and replies
+are not proof of deletion: access can change. `transferred` requires the
+same readable discussion node in a different repository; the number is the
+original one. Edits use `lastEditedAt`, answers use `answerChosenAt`, and
+closures use `closedAt`. Other state changes use `updatedAt`. Multiple changes
+between reads can collapse, including label changes (one event per direction,
+up to 100 labels), and events for the same object and transition in one second
+can have the same ID.
+
+Gist polls use REST lists of gists, commits, forks and comments. An update is a
+new revision, not a change to `updated_at`. `starred` is the authenticated
+user's observed transition from unstarred to starred, timestamped at observation;
+REST does not provide other users' star history. Lists use conditional requests
+where available, honor `X-Poll-Interval`, and read at most five pages per poll.
+Time-based list cursors track up to 48 IDs at a timestamp and flag overflow
+with `truncated`.
+
 An event is offered only when the tool that reads the same data is available to
-the connection: `actions_get` for workflow runs and `issue_read` for issues.
+the connection, as listed above.
 Toolset selection, tool allowlists and exclusions, read-only mode and
 token-scope filtering therefore apply as they do to tools; enabling another
 tool of the toolset does not offer the event. Issue events are also withheld
@@ -214,8 +247,8 @@ Polling follows the extension's rules:
 - `truncated: true` means events may have been skipped (for example, a
   `maxAgeMs` window cut off older occurrences); re-read state with a tool.
 - A poll reads a bounded number of GitHub API pages and returns immediately; a
-  long backlog drains over successive polls. Each poll costs a few REST
-  requests against the caller's rate limit, and rate limiting is reported as
+  long backlog can require successive polls. Polls use the caller's GitHub API
+  rate limit, and rate limiting is reported as
   `ResourceExhausted`.
 
 Over Streamable HTTP, `events/poll` requires an `Mcp-Name` header equal to
@@ -228,9 +261,9 @@ serves `pkg/github` through its own HTTP front end still gets the `-32020`
 error from the method handler, but the SDK then answers with HTTP `200`; it
 can call `events.ValidateNameHeader` before routing to return `400`.
 
-Polling the REST API is the OSS source of occurrences. Event definitions,
+Polling GitHub's REST and GraphQL APIs is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events` and the
-contracts in `pkg/github/events_contracts.go`, separate from the REST pollers.
+contracts in `pkg/github/events*.go`, separate from the pollers.
 An integrator can supply different backends for the same contracts through
 `MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
 nil, is not listed, and does not change what clients see for the others.
@@ -256,7 +289,7 @@ rights on the repository and a token that may manage repository webhooks
 read-only mode (which must not create webhooks), events are polled exactly as
 without the flag. Organization webhooks are not used.
 
-A delivery is only a hint. Occurrences are always read from the REST API by the
+A delivery is only a hint. Occurrences are always read from the GitHub API by the
 same pollers, so `eventId`s, payloads and cursors are identical with and without
 forwarding (issue webhook payloads carry no issue event ID, so they could not be
 used directly), the two never disagree, and a client can switch between them
@@ -266,8 +299,9 @@ mid-stream. What changes is when the API is read:
   cursor is the one the last read returned, is answered without any API request,
   and `nextPollMs` is 5 seconds.
 - A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
-  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
-  of that issue or run read the API.
+  `assigned` or `unassigned`; a workflow run's `completed`; `discussion` or
+  `discussion_comment` for a watched discussion or collection) makes the next
+  matching poll read the API. Gists have no repository webhook and always poll.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

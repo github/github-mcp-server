@@ -20,7 +20,7 @@ const (
 	// delivery arrived, so clients can poll often.
 	forwardedPollInterval = 5 * time.Second
 	// forwardedReconcileInterval bounds how long a covered subscription goes
-	// without being read from the REST API, whatever forwarding reports. It
+	// without being read from the GitHub API, whatever forwarding reports. It
 	// limits how long a delivery GitHub never sent can hide an event.
 	forwardedReconcileInterval = 5 * time.Minute
 	// maxForwardedSubscriptions bounds the subscriptions tracked at once.
@@ -29,7 +29,7 @@ const (
 
 // ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
 // to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
+var ForwardedWebhookEvents = []string{"issues", "workflow_run", "discussion", "discussion_comment"}
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -42,7 +42,7 @@ type eventWatcher interface {
 // A delivery is only a hint that a subscription's source may have changed. It
 // is never turned into an occurrence: payloads, and issue event IDs in
 // particular, which webhook payloads do not carry, always come from the
-// wrapped REST poller. Occurrences, event IDs and cursors are therefore
+// wrapped API poller. Occurrences, event IDs and cursors are therefore
 // identical to polling's, there is nothing to deduplicate between the two
 // sources, and a missed or spoofed delivery can only cause a needless read or
 // a late one.
@@ -69,7 +69,7 @@ type EventForwarding struct {
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	subject string // object or collection within the repository
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -122,7 +122,11 @@ var forwardedTargets = map[string]forwardedTarget{
 func (ef *EventForwarding) Wrap(backends EventBackends) EventBackends {
 	wrapped := make(EventBackends, len(backends))
 	for name, backend := range backends {
-		if target, ok := forwardedTargets[name]; ok && backend.Poller != nil {
+		target := forwardedTargets[name]
+		if strings.HasPrefix(name, "discussions.") {
+			target = discussionForwardedTarget
+		}
+		if target != nil && backend.Poller != nil {
 			backend.Poller = &forwardedPoller{ef: ef, read: backend.Poller, target: target}
 		}
 		wrapped[name] = backend
@@ -236,11 +240,11 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 	}
 }
 
-// deliverySubject names what a delivery may have changed, for the deliveries
-// that matter to a supported event: an issue's lifecycle actions and a workflow
-// run's completion. Other deliveries are ignored, so they never cause a read.
+// deliverySubject names what a delivery may have changed.
 func deliverySubject(d webhookforward.Delivery) (string, bool) {
 	switch d.Event {
+	case "discussion", "discussion_comment":
+		return discussionDeliverySubject(d)
 	case "issues":
 		var payload struct {
 			Action string `json:"action"`

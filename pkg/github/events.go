@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
@@ -21,10 +23,12 @@ type EventBackends map[string]events.Backend
 // It is the OSS backend; a deployment with native delivery can supply other
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
-	return EventBackends{
+	backends := EventBackends{
 		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
 		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
 	}
+	maps.Copy(backends, gistEventBackends(client))
+	return backends
 }
 
 // eventDefinition ties an event type to the tool that reads the same data, so
@@ -38,10 +42,10 @@ type eventDefinition struct {
 	withheldInLockdown bool
 }
 
-var eventDefinitions = []eventDefinition{
+var eventDefinitions = slices.Concat([]eventDefinition{
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
-}
+}, discussionEventDefinitions, gistEventDefinitions)
 
 // EventAccess describes what the current connection may read.
 type EventAccess struct {
@@ -98,6 +102,7 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	backends := cfg.EventBackends
 	if backends == nil {
 		backends = RESTEventBackends(deps.GetClient)
+		maps.Copy(backends, DiscussionEventBackends(deps.GetGQLClient))
 	}
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
