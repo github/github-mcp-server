@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,11 +24,15 @@ func TestDiscussionAndGistEventReaders(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
 	tools := []string{"discussions", "gists"}
-	off := newEventsServer(t, client, eventsServerOptions{toolsets: tools})
+	var names []string
+	for _, def := range slices.Concat(discussionEventDefinitions, gistEventDefinitions) {
+		names = append(names, def.contract.Definition.Name)
+	}
+	off := newEventsServer(t, client, eventsServerOptions{toolsets: tools, tune: onlyEvents(client, nil, names...)})
 	assert.False(t, advertisesEvents(off))
-	on := newEventsServer(t, client, eventsServerOptions{toolsets: tools, flags: []string{FeatureFlagEvents}, tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+	on := newEventsServer(t, client, eventsServerOptions{toolsets: tools, flags: []string{FeatureFlagEvents}, tune: onlyEvents(client, func(_ *MCPServerConfig, b *inventory.Builder) {
 		b.WithReadOnly(true).WithExcludeTools([]string{"get_discussion", "list_gists"})
-	}})
+	}, names...)})
 	assert.ElementsMatch(t, []string{EventDiscussionCreated, EventDiscussionCommentCreated, EventDiscussionCommentEdited, EventDiscussionCommentDeleted,
 		EventGistUpdated, EventGistStarred, EventGistForked, EventGistCommented}, listedEvents(t, on))
 }
@@ -45,7 +50,7 @@ func TestDiscussionAndGistEventArguments(t *testing.T) {
 		{EventGistStarred, `{"gist_id":""}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, def := range eventDefinitions {
+			for _, def := range slices.Concat(discussionEventDefinitions, gistEventDefinitions) {
 				if def.contract.Definition.Name == tc.name {
 					_, err := def.contract.Subscribe(json.RawMessage(tc.args))
 					require.Error(t, err)
@@ -54,6 +59,32 @@ func TestDiscussionAndGistEventArguments(t *testing.T) {
 			}
 			t.Fatal("event not registered")
 		})
+	}
+}
+
+func TestDiscussionDeliverySubjects(t *testing.T) {
+	t.Parallel()
+	assert.Contains(t, ForwardedWebhookEvents, "discussion")
+	assert.Contains(t, ForwardedWebhookEvents, "discussion_comment")
+	for _, def := range gistEventDefinitions {
+		assert.NotContains(t, registeredForwarding.targets, def.contract.Definition.Name)
+	}
+	for _, tc := range []struct {
+		event, body, want string
+	}{
+		{"discussion", `{"action":"created","discussion":{"number":7}}`, "discussion:created"},
+		{"discussion", `{"action":"transferred","discussion":{"number":7}}`, "discussion:7"},
+		{"discussion_comment", `{"action":"created","discussion":{"number":7}}`, "discussion_comment:7"},
+		{"other", `{"action":"edited","discussion":{"number":7}}`, ""},
+		{"discussion", `{"action":"edited","discussion":{"number":0}}`, ""},
+		{"discussion_comment", `not json`, ""},
+	} {
+		got := discussionDeliverySubjects(webhookforward.Delivery{Event: tc.event, Body: []byte(tc.body)})
+		if tc.want == "" {
+			assert.Empty(t, got)
+		} else {
+			assert.Equal(t, []string{tc.want}, got)
+		}
 	}
 }
 
@@ -67,7 +98,7 @@ func discussionRegistry(t *testing.T, forwarding *EventForwarding, response func
 	}))
 	t.Cleanup(api.Close)
 	c := githubv4.NewEnterpriseClient(api.URL, api.Client())
-	backends := DiscussionEventBackends(func(context.Context) (*githubv4.Client, error) { return c, nil })
+	backends := GraphQLEventBackends(func(context.Context) (*githubv4.Client, error) { return c, nil })
 	if forwarding != nil {
 		backends = forwarding.Wrap(backends)
 	}

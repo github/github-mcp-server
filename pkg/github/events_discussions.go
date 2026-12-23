@@ -6,15 +6,20 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
-	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/shurcooL/githubv4"
 )
+
+func init() {
+	registerEventArea(eventArea{
+		definitions: discussionEventDefinitions,
+		graphQL:     DiscussionEventBackends,
+	})
+}
 
 const (
 	EventDiscussionCreated         = "discussions.discussion.created"
@@ -254,30 +259,4 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 	data := DiscussionEventData{DiscussionNumber: args.DiscussionNumber, DiscussionID: now.ID}
 	result.Events = []events.Occurrence{NewDiscussionOccurrence(name, data, at)}
 	return result, nil
-}
-
-func discussionForwardedTarget(sub events.Subscription) (string, string, string, bool) {
-	args, ok := sub.Arguments.(DiscussionEventArgs)
-	if sub.Event == EventDiscussionCreated {
-		return args.Owner, args.Repo, "discussion:created", ok
-	}
-	prefix := "discussion:"
-	if strings.HasPrefix(sub.Event, "discussions.comment.") {
-		prefix = "discussion_comment:"
-	}
-	return args.Owner, args.Repo, prefix + strconv.Itoa(args.DiscussionNumber), ok
-}
-
-func discussionDeliverySubject(d webhookforward.Delivery) (string, bool) {
-	var payload struct {
-		Action     string
-		Discussion struct{ Number int }
-	}
-	if json.Unmarshal(d.Body, &payload) != nil || payload.Discussion.Number <= 0 || payload.Action == "" {
-		return "", false
-	}
-	if d.Event == "discussion" && payload.Action == "created" {
-		return "discussion:created", true
-	}
-	return d.Event + ":" + strconv.Itoa(payload.Discussion.Number), true
 }

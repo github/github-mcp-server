@@ -16,6 +16,13 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
+func init() {
+	registerEventArea(eventArea{
+		definitions: gistEventDefinitions,
+		rest:        gistEventBackends,
+	})
+}
+
 const (
 	EventGistCreated   = "gists.gist.created"
 	EventGistUpdated   = "gists.gist.updated"
