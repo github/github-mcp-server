@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -808,4 +810,37 @@ func TestUnknownMethodListsSupportedMethods(t *testing.T) {
 			assert.Contains(t, getErrorResult(t, result).Text, "unknown method: bogus. "+tc.want)
 		})
 	}
+}
+
+func TestRegisteredConsolidatedIssueMethodDispatch(t *testing.T) {
+	var requests []string
+	httpClient := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1,"number":2,"title":"sub"}`))
+	})
+	deps := BaseDeps{Client: mustNewGHClient(t, httpClient)}
+	session, _ := consolidatedIssueSession(t, deps, inventory.ProtocolVersionMultiRoundTrip, false)
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		require.NoError(t, err)
+		return result
+	}
+
+	t.Run("issue_read unknown method", func(t *testing.T) {
+		result := call("issue_read", map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": 1})
+		require.True(t, result.IsError)
+		assert.Equal(t, "unknown method: bogus. Supported methods are: get, get_comments, get_sub_issues, get_parent, get_labels", getErrorResult(t, result).Text)
+	})
+	t.Run("sub_issue_write unknown method", func(t *testing.T) {
+		result := call("sub_issue_write", map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": 1, "sub_issue_id": 2})
+		require.True(t, result.IsError)
+		assert.Equal(t, "unknown method: bogus. Supported methods are: add, remove, reprioritize", getErrorResult(t, result).Text)
+	})
+	t.Run("sub_issue_write accepts uppercase method", func(t *testing.T) {
+		result := call("sub_issue_write", map[string]any{"method": "ADD", "owner": "o", "repo": "r", "issue_number": 1, "sub_issue_id": 2})
+		require.False(t, result.IsError, "%+v", result.Content)
+		assert.Equal(t, []string{"POST /repos/o/r/issues/1/sub_issues"}, requests)
+	})
 }
