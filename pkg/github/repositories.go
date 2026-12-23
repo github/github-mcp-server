@@ -2271,11 +2271,21 @@ func GetLatestRelease(t translations.TranslationHelperFunc) inventory.ServerTool
 
 			release, resp, err := client.Repositories.GetLatestRelease(ctx, owner, repo)
 			if err != nil {
+				// A 404 means the repository has no releases. Treat it as an
+				// ordinary missing resource instead of a connector failure.
+				if ghErr, ok := err.(*github.ErrorResponse); ok && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
+					if resp != nil && resp.Body != nil {
+						_ = resp.Body.Close()
+					}
+					return utils.NewToolResultText("No releases found for this repository."), nil, nil
+				}
 				return nil, nil, fmt.Errorf("failed to get latest release: %w", err)
 			}
-			defer func() { _ = resp.Body.Close() }()
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
 
-			if resp.StatusCode != http.StatusOK {
+			if resp != nil && resp.StatusCode != http.StatusOK {
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {
 					return nil, nil, fmt.Errorf("failed to read response body: %w", err)

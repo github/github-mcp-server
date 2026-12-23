@@ -1079,26 +1079,46 @@ func listProjects(ctx context.Context, client *github.Client, args map[string]an
 	case "org":
 		projects, resp, err = client.Projects.ListOrganizationProjects(ctx, owner, opts)
 		if err != nil {
-			return ghErrors.NewGitHubAPIErrorResponse(ctx,
-				"failed to list projects",
-				resp,
-				err,
-			), nil, nil, nil
+			if ghErr, ok := err.(*github.ErrorResponse); ok && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
+				// A 404 means the owner has no Projects v2 (or is not an
+				// organization the caller can see). Treat it as an empty
+				// result instead of a connector failure.
+				projects = []*github.ProjectV2{}
+				resp = nil
+				err = nil
+			} else {
+				return ghErrors.NewGitHubAPIErrorResponse(ctx,
+					"failed to list projects",
+					resp,
+					err,
+				), nil, nil, nil
+			}
 		}
 	default:
 		projects, resp, err = client.Projects.ListUserProjects(ctx, owner, opts)
 		if err != nil {
-			return ghErrors.NewGitHubAPIErrorResponse(ctx,
-				"failed to list projects",
-				resp,
-				err,
-			), nil, nil, nil
+			if ghErr, ok := err.(*github.ErrorResponse); ok && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
+				// A 404 means the owner has no Projects v2 (or is not a
+				// user the caller can see). Treat it as an empty result
+				// instead of a connector failure.
+				projects = []*github.ProjectV2{}
+				resp = nil
+				err = nil
+			} else {
+				return ghErrors.NewGitHubAPIErrorResponse(ctx,
+					"failed to list projects",
+					resp,
+					err,
+				), nil, nil, nil
+			}
 		}
 	}
 
 	// For specified owner_type, process normally
 	if ownerType != "" {
-		defer func() { _ = resp.Body.Close() }()
+		if resp != nil && resp.Body != nil {
+			defer func() { _ = resp.Body.Close() }()
+		}
 
 		for _, project := range projects {
 			mp := convertToMinimalProject(project)
@@ -1108,7 +1128,11 @@ func listProjects(ctx context.Context, client *github.Client, args map[string]an
 
 		response := map[string]any{
 			"projects": minimalProjects,
-			"pageInfo": buildPageInfo(resp),
+		}
+		if resp != nil {
+			response["pageInfo"] = buildPageInfo(resp)
+		} else {
+			response["pageInfo"] = pageInfo{}
 		}
 
 		r, err := json.Marshal(response)
@@ -1130,32 +1154,64 @@ func listProjectsFromBothOwnerTypes(ctx context.Context, client *github.Client, 
 
 	// Fetch user projects
 	userProjects, userResp, userErr := client.Projects.ListUserProjects(ctx, owner, opts)
-	if userErr == nil && userResp.StatusCode == http.StatusOK {
+	userNotFound := false
+	if userErr == nil && userResp != nil && userResp.StatusCode == http.StatusOK {
 		for _, project := range userProjects {
 			mp := convertToMinimalProject(project)
 			mp.OwnerType = "user"
 			minimalProjects = append(minimalProjects, *mp)
 		}
 		_ = userResp.Body.Close()
+	} else if userErr != nil {
+		if ghErr, ok := userErr.(*github.ErrorResponse); ok && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
+			userNotFound = true
+		} else {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx,
+				"failed to list projects",
+				userResp,
+				userErr,
+			), nil, nil, nil
+		}
 	}
 
 	// Fetch org projects
 	orgProjects, orgResp, orgErr := client.Projects.ListOrganizationProjects(ctx, owner, opts)
-	if orgErr == nil && orgResp.StatusCode == http.StatusOK {
+	orgNotFound := false
+	if orgErr == nil && orgResp != nil && orgResp.StatusCode == http.StatusOK {
 		for _, project := range orgProjects {
 			mp := convertToMinimalProject(project)
 			mp.OwnerType = "org"
 			minimalProjects = append(minimalProjects, *mp)
 		}
 		resp = orgResp // Use org response for pagination info
+	} else if orgErr != nil {
+		if ghErr, ok := orgErr.(*github.ErrorResponse); ok && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusNotFound {
+			orgNotFound = true
+		} else {
+			return ghErrors.NewGitHubAPIErrorResponse(ctx,
+				"failed to list projects",
+				orgResp,
+				orgErr,
+			), nil, nil, nil
+		}
 	} else if userResp != nil {
 		resp = userResp // Fallback to user response
 	}
 
-	// If both failed, return error
-	if (userErr != nil || userResp == nil || userResp.StatusCode != http.StatusOK) &&
-		(orgErr != nil || orgResp == nil || orgResp.StatusCode != http.StatusOK) {
+	// If both failed because the owner is neither a visible user nor a
+	// visible organization, surface a clear not-found result instead of a
+	// generic connector failure.
+	if userNotFound && orgNotFound {
 		return utils.NewToolResultError(fmt.Sprintf("failed to list projects for owner '%s': not found as user or organization", owner)), nil, nil, nil
+	}
+
+	// If at least one endpoint succeeded, build the response.
+	if resp == nil {
+		if orgResp != nil {
+			resp = orgResp
+		} else if userResp != nil {
+			resp = userResp
+		}
 	}
 
 	response := map[string]any{
