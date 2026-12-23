@@ -35,6 +35,30 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Experimental file downloads
+
+The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
+extension. It is off by default and is not enabled by Insiders Mode. Clients
+must use MCP 2026-07-28 or later and declare the download capability on each
+tool call. For public github.com repositories, `get_file_contents` can return
+a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
+repositories, GitHub Enterprise, and clients without the capability retain the
+existing behavior. Uploads and authenticated private downloads are not supported.
+Library integrations may provide a separate credential-free transport for the
+anonymous raw-content request; it must not reuse the authenticated GitHub
+transport. The download rejects redirects.
+
+Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
+or the remote server's features header or query parameter.
+
+## Issue-to-fix review
+
+The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
+request agreement on the final issue and Copilot launch details before creation
+and assignment. It is off by default, including in Insiders Mode. Opt in with
+`--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
+the remote header or URL query parameter described above.
+
 ## Copilot assignment approval
 
 The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
@@ -44,6 +68,31 @@ enabled automatically in Insiders Mode. Opt in explicitly with
 `GITHUB_FEATURES=copilot_assignment_approval` locally, or with
 `X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
 parameter) on remote servers.
+
+## Raw pull request file patches
+
+The `get_files_raw_patch` flag changes the output of `pull_request_read`'s
+`get_files` method to avoid JSON-escaping large patches in text content. It is
+off by default and is not enabled automatically in Insiders Mode. Enable it
+locally with `--features=get_files_raw_patch` or
+`GITHUB_FEATURES=get_files_raw_patch`, or remotely with
+`X-MCP-Features: get_files_raw_patch` or `?features=get_files_raw_patch`.
+
+With the flag enabled, text content block 0 is a JSON array of file metadata
+with each `patch` omitted. Each subsequent block is `File: "<filename>"\n<patch>`
+for a file with a patch. Filenames are quoted and escaped so control characters
+cannot add lines to the header. In modern protocol responses,
+`structuredContent` remains a JSON array of the complete file objects, including
+their patches. With the flag disabled, the existing response is unchanged.
+
+## `search_code` timeout retry
+
+The `search_code_retry_408` flag enables one retry of a code search after an
+HTTP 408 response, with a 100 ms delay. It is off by default and is not enabled
+automatically in Insiders Mode. Opt in explicitly with
+`--features=search_code_retry_408` or `GITHUB_FEATURES=search_code_retry_408`
+locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
+query parameter) on remote servers. Other status codes are not retried.
 
 ## MCP skills
 
@@ -555,19 +604,6 @@ as output formatting) won't appear here.
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
   - `title`: The new title for the pull request (string, required)
-
-### `file_blame`
-
-- **get_file_blame** - Get file blame information
-  - **OAuth Challenge Scopes**: `repo`
-  - `after`: Cursor for pagination. Use the cursor from the previous response. (string, optional)
-  - `end_line`: Optional 1-based ending line of the window of interest. Must be >= start_line when both are provided. (number, optional)
-  - `owner`: Repository owner (username or organization) (string, required)
-  - `path`: Path to the file in the repository, relative to the repository root (string, required)
-  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
-  - `ref`: Git reference (branch, tag, or commit SHA). Defaults to the repository's default branch (HEAD). (string, optional)
-  - `repo`: Repository name (string, required)
-  - `start_line`: Optional 1-based starting line of the window of interest. Only ranges overlapping [start_line, end_line] are returned, clamped to the window. (number, optional)
 
 ### `issue_dependencies`
 

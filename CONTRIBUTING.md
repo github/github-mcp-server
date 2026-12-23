@@ -29,6 +29,12 @@ These are one time installations required to be able to test your changes locall
 1. Install Go 1.27.4 or later [through download](https://go.dev/doc/install) | [through Homebrew](https://formulae.brew.sh/formula/go)
 2. [Install golangci-lint v2.14.0](https://golangci-lint.run/welcome/install/#local-installation), or let `script/lint` install the repository-pinned version. The pinned version supports both Go 1.26 and Go 1.27.
 
+## Dependency updates
+
+For every dependency update, explain its practical benefit to the project and how it was verified. Security updates are always triaged and expedited: record the severity, affected versions, and evidence for the mitigation. Do not apply a routine bake or soak delay to security fixes.
+
+Major-version upgrades are candidates for human review, not routine Dependabot changes, and must never be auto-merged. Review the current and latest versions, maintenance and release status, breaking changes and compatibility, security, migration path and tests, and the project-specific benefit (including cleanup, maintainability, or alignment with established patterns). Record whether the project will adopt or defer the upgrade and name an owner for the decision.
+
 ### UI development
 
 Use Node.js 26.x for the UI in `ui/`. This matches the Docker UI build stage

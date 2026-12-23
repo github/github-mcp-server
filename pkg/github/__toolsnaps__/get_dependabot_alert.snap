@@ -31,6 +31,13 @@
   "outputSchema": {
     "additionalProperties": false,
     "properties": {
+      "created_at": {
+        "description": "Alert creation time (RFC 3339).",
+        "type": [
+          "null",
+          "string"
+        ]
+      },
       "dependency": {
         "additionalProperties": false,
         "properties": {
@@ -193,6 +200,13 @@
         ]
       },
       "state": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
+      "updated_at": {
+        "description": "Alert last update time (RFC 3339).",
         "type": [
           "null",
           "string"
