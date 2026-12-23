@@ -2444,6 +2444,7 @@ func Test_GetPullRequestComments(t *testing.T) {
 						"prNum":             githubv4.Int(42),
 						"first":             githubv4.Int(30),
 						"commentsPerThread": githubv4.Int(100),
+						"includeReactions":  githubv4.Boolean(false),
 						"after":             (*githubv4.String)(nil),
 					},
 					githubv4mock.DataResponse(map[string]any{
@@ -2612,6 +2613,7 @@ func Test_GetPullRequestComments(t *testing.T) {
 						"prNum":             githubv4.Int(42),
 						"first":             githubv4.Int(30),
 						"commentsPerThread": githubv4.Int(100),
+						"includeReactions":  githubv4.Boolean(false),
 						"after":             githubv4.String("cursor-page-2"),
 					},
 					githubv4mock.DataResponse(map[string]any{
@@ -2660,6 +2662,7 @@ func Test_GetPullRequestComments(t *testing.T) {
 						"prNum":             githubv4.Int(999),
 						"first":             githubv4.Int(30),
 						"commentsPerThread": githubv4.Int(100),
+						"includeReactions":  githubv4.Boolean(false),
 						"after":             (*githubv4.String)(nil),
 					},
 					githubv4mock.ErrorResponse("Could not resolve to a PullRequest with the number of 999."),
@@ -2685,6 +2688,7 @@ func Test_GetPullRequestComments(t *testing.T) {
 						"prNum":             githubv4.Int(42),
 						"first":             githubv4.Int(30),
 						"commentsPerThread": githubv4.Int(100),
+						"includeReactions":  githubv4.Boolean(false),
 						"after":             (*githubv4.String)(nil),
 					},
 					githubv4mock.DataResponse(map[string]any{
