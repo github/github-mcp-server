@@ -96,6 +96,32 @@ func Test_ListNotifications(t *testing.T) {
 			expectedResult: []*github.Notification{mockNotification},
 		},
 		{
+			name: "success with date-only since and before",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetNotifications: expectQueryParams(t, map[string]string{
+					"since":    "2024-01-01T00:00:00Z",
+					"before":   "2024-01-02T00:00:00Z",
+					"page":     "1",
+					"per_page": "30",
+				}).andThen(mockResponse(t, http.StatusOK, []*github.Notification{mockNotification})),
+			}),
+			requestArgs: map[string]any{
+				"since":  "2024-01-01",
+				"before": "2024-01-02",
+			},
+			expectError:    false,
+			expectedResult: []*github.Notification{mockNotification},
+		},
+		{
+			name: "invalid since",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetNotifications: mockResponse(t, http.StatusOK, []*github.Notification{mockNotification}),
+			}),
+			requestArgs:    map[string]any{"since": "yesterday"},
+			expectError:    true,
+			expectedErrMsg: "invalid since",
+		},
+		{
 			name: "error",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetNotifications: mockResponse(t, http.StatusInternalServerError, `{"message": "error"}`),
@@ -608,6 +634,19 @@ func Test_MarkAllNotificationsRead(t *testing.T) {
 			}),
 			requestArgs: map[string]any{
 				"lastReadAt": "2024-01-01T00:00:00Z",
+			},
+			expectError:  false,
+			expectMarked: true,
+		},
+		{
+			name: "success with date-only lastReadAt",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PutNotifications: expectRequestBody(t, map[string]any{
+					"last_read_at": "2024-01-01T00:00:00Z",
+				}).andThen(mockResponse(t, http.StatusOK, nil)),
+			}),
+			requestArgs: map[string]any{
+				"lastReadAt": "2024-01-01",
 			},
 			expectError:  false,
 			expectMarked: true,
