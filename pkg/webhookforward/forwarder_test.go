@@ -256,18 +256,45 @@ func (f *fakeGitHub) send(t *testing.T, conn *websocket.Conn, event, id, body st
 type recorder struct {
 	mu   sync.Mutex
 	seen []string
+	// recorded, when set, is closed once the next delivery is recorded.
+	recorded chan struct{}
 }
 
 func (r *recorder) handle(owner, repo string, d Delivery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seen = append(r.seen, fmt.Sprintf("%s/%s %s %s %s", owner, repo, d.Event, d.ID, d.Body))
+	if r.recorded != nil {
+		close(r.recorded)
+		r.recorded = nil
+	}
 }
 
-func (r *recorder) all() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.seen...)
+// waitFor returns every delivery recorded once there are at least n. A
+// delivery is acknowledged before it is handled, so its reply does not mean
+// it has been recorded yet.
+func (r *recorder) waitFor(t *testing.T, n int) []string {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		r.mu.Lock()
+		if len(r.seen) >= n {
+			seen := append([]string(nil), r.seen...)
+			r.mu.Unlock()
+			return seen
+		}
+		if r.recorded == nil {
+			r.recorded = make(chan struct{})
+		}
+		recorded := r.recorded
+		r.mu.Unlock()
+		select {
+		case <-recorded:
+		case <-timeout:
+			require.FailNow(t, "delivery was not handled")
+			return nil
+		}
+	}
 }
 
 func newTestForwarder(t *testing.T, client *gogithub.Client, rec *recorder, tune func(*Forwarder)) *Forwarder {
@@ -316,7 +343,7 @@ func TestForwardsDeliveriesAndCleansUp(t *testing.T) {
 
 	reply := gh.send(t, conn, "issues", "d-1", `{"action":"closed"}`)
 	assert.EqualValues(t, 200, reply["Status"])
-	assert.Equal(t, []string{`octo/widgets issues d-1 {"action":"closed"}`}, rec.all())
+	assert.Equal(t, []string{`octo/widgets issues d-1 {"action":"closed"}`}, rec.waitFor(t, 1))
 
 	require.NoError(t, fw.Close(context.Background()))
 	assert.Equal(t, 0, gh.hookCount(), "closing removes the hook")
