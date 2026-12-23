@@ -182,7 +182,10 @@ func (f *Forwarder) Watch(owner, repo string) Status {
 		if f.active() >= f.cfg.MaxRepos || f.cfg.Token == nil || f.cfg.Token() == "" {
 			return Status{}
 		}
-		l = f.start(key, owner, repo)
+		// The new link connects in the background and may come up before
+		// this returns; it is reported down until the next call regardless.
+		f.start(key, owner, repo)
+		return Status{}
 	}
 	return l.touch()
 }
@@ -199,13 +202,12 @@ func (f *Forwarder) active() int {
 	return n
 }
 
-func (f *Forwarder) start(key, owner, repo string) *link {
+func (f *Forwarder) start(key, owner, repo string) {
 	ctx, cancel := context.WithCancel(f.ctx)
 	l := &link{f: f, key: key, owner: owner, repo: repo, cancel: cancel, lastUse: time.Now()}
 	f.links[key] = l
 	f.wg.Add(1)
 	go l.run(ctx)
-	return l
 }
 
 // Close stops forwarding, closing every socket and deleting every hook that
