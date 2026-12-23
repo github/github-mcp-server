@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -436,7 +437,7 @@ var pullRequestArgumentSpecs = map[string]pullRequestArgumentSpec{
 	"read": {
 		required: []string{"method", "owner", "repo"}, requiredInts: []string{"pullNumber"},
 		ints:    []string{"page", "perPage"},
-		methods: []string{"get", "get_diff", "get_status", "get_files", "get_commits", "get_review_comments", "get_reviews", "get_comments", "get_check_runs"},
+		methods: pullRequestReadMethods,
 	},
 	"create": {
 		required: []string{"owner", "repo"}, deferred: []string{"title", "head", "base"},
@@ -561,7 +562,7 @@ func normalizePullRequestArguments(kind string) func(json.RawMessage) (json.RawM
 			args[field] = value
 		}
 		if spec.methods != nil && !slices.Contains(spec.methods, args["method"].(string)) {
-			return nil, fmt.Errorf("unknown method: %s", args["method"])
+			return nil, errors.New(unknownMethodMessage(args["method"].(string), spec.methods))
 		}
 		if kind == "read" {
 			if args["method"] != "get_review_comments" {
@@ -616,8 +617,11 @@ func normalizePullRequestReviewWriteArguments(raw json.RawMessage) (json.RawMess
 	if err := mapstructure.WeakDecode(args, &params); err != nil {
 		return nil, err
 	}
-	if !slices.Contains([]string{"create", "submit_pending", "delete_pending", "resolve_thread", "unresolve_thread"}, params.Method) {
-		return nil, fmt.Errorf("unknown method: %s", params.Method)
+	if params.Method == "" {
+		return nil, errors.New("missing required parameter: method")
+	}
+	if !slices.Contains(pullRequestReviewWriteMethods, params.Method) {
+		return nil, errors.New(unknownMethodMessage(params.Method, pullRequestReviewWriteMethods))
 	}
 	canonical := map[string]any{
 		"method": params.Method, "owner": params.Owner, "repo": params.Repo, "pullNumber": params.PullNumber,

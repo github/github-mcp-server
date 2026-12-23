@@ -1,11 +1,16 @@
 package github
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"testing"
 
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -763,4 +768,79 @@ func TestOptionalPaginationParams(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMethodEnum(t *testing.T) {
+	// methodEnum must preserve methods and order so the advertised schema enum
+	// stays byte-identical to the source slice.
+	assert.Equal(t, []any{"create", "submit_pending"}, methodEnum([]string{"create", "submit_pending"}))
+	assert.Empty(t, methodEnum(nil))
+}
+
+func TestUnknownMethodError(t *testing.T) {
+	res := unknownMethodError("bogus", []string{"create", "submit_pending", "delete_pending"})
+	assert.NotNil(t, res)
+	assert.True(t, res.IsError)
+	txt := getErrorResult(t, res).Text
+	assert.Contains(t, txt, "unknown method: bogus")
+	assert.Contains(t, txt, "Supported methods are: create, submit_pending, delete_pending")
+}
+
+func TestUnknownMethodListsSupportedMethods(t *testing.T) {
+	deps := BaseDeps{}
+	tests := []struct {
+		name string
+		tool inventory.ServerTool
+		args map[string]any
+		want string
+	}{
+		{"issue_read", IssueRead(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": float64(1)}, "Supported methods are: get, get_comments, get_sub_issues, get_parent, get_labels"},
+		{"sub_issue_write", SubIssueWrite(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": float64(1), "sub_issue_id": float64(2)}, "Supported methods are: add, remove, reprioritize"},
+		{"actions_run_trigger", ActionsRunTrigger(translations.NullTranslationHelper), map[string]any{"method": "bogus", "owner": "o", "repo": "r", "run_id": float64(1)}, "Supported methods are: run_workflow, rerun_workflow_run, rerun_failed_jobs, cancel_workflow_run, delete_workflow_run_logs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request := createMCPRequest(tc.args)
+			result, err := tc.tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			if err != nil {
+				assert.Contains(t, err.Error(), tc.want)
+				return
+			}
+			require.True(t, result.IsError)
+			assert.Contains(t, getErrorResult(t, result).Text, "unknown method: bogus. "+tc.want)
+		})
+	}
+}
+
+func TestRegisteredConsolidatedIssueMethodDispatch(t *testing.T) {
+	var requests []string
+	httpClient := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1,"number":2,"title":"sub"}`))
+	})
+	deps := BaseDeps{Client: mustNewGHClient(t, httpClient)}
+	session, _ := consolidatedIssueSession(t, deps, inventory.ProtocolVersionMultiRoundTrip, false)
+	call := func(name string, args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+		require.NoError(t, err)
+		return result
+	}
+
+	t.Run("issue_read unknown method", func(t *testing.T) {
+		result := call("issue_read", map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": 1})
+		require.True(t, result.IsError)
+		assert.Equal(t, "unknown method: bogus. Supported methods are: get, get_comments, get_sub_issues, get_parent, get_labels", getErrorResult(t, result).Text)
+	})
+	t.Run("sub_issue_write unknown method", func(t *testing.T) {
+		result := call("sub_issue_write", map[string]any{"method": "bogus", "owner": "o", "repo": "r", "issue_number": 1, "sub_issue_id": 2})
+		require.True(t, result.IsError)
+		assert.Equal(t, "unknown method: bogus. Supported methods are: add, remove, reprioritize", getErrorResult(t, result).Text)
+	})
+	t.Run("sub_issue_write accepts uppercase method", func(t *testing.T) {
+		result := call("sub_issue_write", map[string]any{"method": "ADD", "owner": "o", "repo": "r", "issue_number": 1, "sub_issue_id": 2})
+		require.False(t, result.IsError, "%+v", result.Content)
+		assert.Equal(t, []string{"POST /repos/o/r/issues/1/sub_issues"}, requests)
+	})
 }

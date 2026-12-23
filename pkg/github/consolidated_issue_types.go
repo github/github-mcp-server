@@ -3,8 +3,10 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -500,6 +502,12 @@ func normalizeConsolidatedIssueArguments(kind string) func(json.RawMessage) (jso
 		for _, field := range []string{"method", "owner", "repo"} {
 			if _, err := RequiredParam[string](args, field); err != nil {
 				return nil, err
+			}
+		}
+		if kind == "read" {
+			method, _ := OptionalParam[string](args, "method")
+			if !slices.Contains(issueReadMethods, method) {
+				return nil, &inventory.ToolInputError{Message: unknownMethodMessage(method, issueReadMethods)}
 			}
 		}
 		requiredInts := []string{"issue_number"}

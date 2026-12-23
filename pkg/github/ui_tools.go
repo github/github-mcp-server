@@ -19,6 +19,10 @@ import (
 	"github.com/shurcooL/githubv4"
 )
 
+// uiGetMethods is the single source for ui_get's schema enum (methodEnum) and its
+// unknown-method error (unknownMethodError).
+var uiGetMethods = []string{"labels", "assignees", "milestones", "issue_types", "branches", "issue_fields", "reviewers"}
+
 // uiGetMaxPages bounds how many pages each ui_get pagination loop will fetch.
 // ui_get backs a synchronous UI picker (dropdowns for labels/assignees/etc. in
 // the MCP App issue/PR write surfaces), so responsiveness matters more than
@@ -53,7 +57,7 @@ func UIGet(t translations.TranslationHelperFunc) inventory.ServerTool {
 				Properties: map[string]*jsonschema.Schema{
 					"method": {
 						Type:        "string",
-						Enum:        []any{"labels", "assignees", "milestones", "issue_types", "branches", "issue_fields", "reviewers"},
+						Enum:        methodEnum(uiGetMethods),
 						Description: "The type of data to fetch",
 					},
 					"owner": {
@@ -96,7 +100,7 @@ func UIGet(t translations.TranslationHelperFunc) inventory.ServerTool {
 			case "reviewers":
 				result, _, err = uiGetReviewers(ctx, deps, args, owner)
 			default:
-				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), &UIGetOutput{Method: "labels"}, nil
+				return unknownMethodError(method, uiGetMethods), &UIGetOutput{Method: "labels"}, nil
 			}
 			if err != nil {
 				return nil, nil, err

@@ -187,7 +187,7 @@ func normalizeUIGetArguments(raw json.RawMessage) (json.RawMessage, error) {
 			}
 		}
 	default:
-		return nil, &inventory.ToolInputError{Message: fmt.Sprintf("unknown method: %s", method)}
+		return nil, &inventory.ToolInputError{Message: unknownMethodMessage(method, uiGetMethods)}
 	}
 	return json.Marshal(args)
 }

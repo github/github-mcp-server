@@ -41,6 +41,17 @@ var actionsEnumSchemas = sync.OnceValue(func() map[reflect.Type]*jsonschema.Sche
 	}
 })
 
+// actionsMethods lists the methods advertised in the schema enum of the method
+// type T, so unknown-method errors cannot drift from the schema.
+func actionsMethods[T any]() []string {
+	enum := actionsEnumSchemas()[reflect.TypeFor[T]()].Enum
+	methods := make([]string, len(enum))
+	for i, m := range enum {
+		methods[i] = m.(string)
+	}
+	return methods
+}
+
 type ActionsListInput struct {
 	Method             string                    `json:"method"`
 	Owner              string                    `json:"owner"`

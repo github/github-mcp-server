@@ -27,6 +27,13 @@ import (
 	"github.com/shurcooL/githubv4"
 )
 
+// Method sets for the consolidated issue tools (single source for the schema
+// enum via methodEnum and the unknown-method error via unknownMethodError).
+var (
+	issueReadMethods     = []string{"get", "get_comments", "get_sub_issues", "get_parent", "get_labels"}
+	subIssueWriteMethods = []string{"add", "remove", "reprioritize"}
+)
+
 // CloseIssueInput represents the input for closing an issue via the GraphQL API.
 // Used to extend the functionality of the githubv4 library to support closing issues as duplicates.
 type CloseIssueInput struct {
@@ -803,7 +810,7 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 					"3. get_sub_issues - Get sub-issues (children) of the issue.\n" +
 					"4. get_parent - Get the parent issue, if this issue is a sub-issue of another.\n" +
 					"5. get_labels - Get labels assigned to the issue.\n",
-				Enum: []any{"get", "get_comments", "get_sub_issues", "get_parent", "get_labels"},
+				Enum: methodEnum(issueReadMethods),
 			},
 			"owner": {
 				Type:        "string",
@@ -895,7 +902,7 @@ func IssueRead(t translations.TranslationHelperFunc) inventory.ServerTool {
 				result, output, err := getIssueLabels(ctx, gqlClient, owner, repo, issueNumber)
 				return attachIFC(result), output, err
 			default:
-				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
+				return unknownMethodError(method, issueReadMethods), nil, nil
 			}
 		}, normalizeConsolidatedIssueArguments("read"))
 }
@@ -1822,7 +1829,7 @@ func SubIssueWrite(t translations.TranslationHelperFunc) inventory.ServerTool {
 				// Call the reprioritize sub-issue function
 				return subIssueWriteResult("reprioritize")(reprioritizeSubIssue(ctx, client, owner, repo, issueNumber, subIssueID, afterID, beforeID))
 			default:
-				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
+				return unknownMethodError(method, subIssueWriteMethods), nil, nil
 			}
 		}, normalizeConsolidatedIssueArguments("sub"))
 	st.FeatureRule = issuesConsolidatedFeatureRule

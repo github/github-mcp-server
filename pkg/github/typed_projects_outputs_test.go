@@ -623,7 +623,7 @@ func TestTypedProjectsWireErrors(t *testing.T) {
 	}{
 		{"projects_list", map[string]any{}, "missing required parameter: method"},
 		{"projects_list", map[string]any{"method": true}, "parameter method is not of type string"},
-		{"projects_list", map[string]any{"method": "unknown", "owner": "o"}, "unknown method: unknown"},
+		{"projects_list", map[string]any{"method": "unknown", "owner": "o"}, "unknown method: unknown. Supported methods are: list_projects, list_project_fields, list_project_items, list_project_status_updates, list_project_views"},
 		{"projects_list", map[string]any{"method": "list_projects", "owner": "o", "owner_type": nil}, "parameter owner_type is not of type string, is <nil>"},
 		{"projects_get", map[string]any{"method": "get_project", "owner": "o", "owner_type": "org", "project_number": "1.5"}, "parameter project_number is not a valid number: non-integer numeric value: 1.5"},
 		{"projects_get", map[string]any{"method": "get_project_view"}, "missing required parameter: view_id"},
