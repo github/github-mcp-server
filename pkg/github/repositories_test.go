@@ -7139,3 +7139,63 @@ func Test_ListRepositoryCollaborators(t *testing.T) {
 		})
 	}
 }
+
+func Test_GetFileContents_ReportsUnexpectedContentsStatusWhenResolvingTreeMatches(t *testing.T) {
+	refBody := `{"ref": "refs/heads/main", "object": {"sha": "1111111111111111111111111111111111111111", "type": "commit"}}`
+	treeBody := `{"sha": "1111111111111111111111111111111111111111", "tree": [{"path": "docs/README.md", "mode": "100644", "type": "blob", "sha": "2222222222222222222222222222222222222222", "url": "https://api.github.com/tree-entry"}], "truncated": false}`
+
+	tests := []struct {
+		name          string
+		contentsCode  int
+		contentsBody  string
+		expectedInMsg string
+		unexpected    string
+	}{
+		{
+			name:          "server error is reported",
+			contentsCode:  http.StatusInternalServerError,
+			contentsBody:  `{"message": "Server Error"}`,
+			expectedInMsg: "unexpected status code 500",
+		},
+		{
+			name:          "rate limit is reported",
+			contentsCode:  http.StatusForbidden,
+			contentsBody:  `{"message": "API rate limit exceeded for 1.2.3.4."}`,
+			expectedInMsg: "unexpected status code 403",
+		},
+		{
+			name:          "missing path keeps the plain message",
+			contentsCode:  http.StatusNotFound,
+			contentsBody:  `{"message": "Not Found"}`,
+			expectedInMsg: "Resolved potential matches in the repository tree",
+			unexpected:    "unexpected status code",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposGitRefByOwnerByRepoByRef:    mockResponse(t, http.StatusOK, refBody),
+				GetReposContentsByOwnerByRepoByPath: mockResponse(t, tc.contentsCode, tc.contentsBody),
+				GetReposGitTreesByOwnerByRepoByTree: mockResponse(t, http.StatusOK, treeBody),
+			})
+			serverTool := GetFileContents(translations.NullTranslationHelper)
+			request := createMCPRequest(map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+				"path":  "README.md",
+				"ref":   "refs/heads/main",
+			})
+			deps := BaseDeps{Client: mustNewGHClient(t, client)}
+			result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.False(t, result.IsError, mustMarshalJSON(t, result))
+			text := getTextResult(t, result).Text
+			assert.Contains(t, text, tc.expectedInMsg)
+			if tc.unexpected != "" {
+				assert.NotContains(t, text, tc.unexpected)
+			}
+		})
+	}
+}
