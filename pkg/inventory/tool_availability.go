@@ -3,6 +3,8 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,9 +117,15 @@ func toolAvailabilityMiddleware(availabilityByName map[string]toolAvailability) 
 				return result, nil
 			}
 
+			var meta mcp.Meta
+			if req.Params != nil {
+				meta = req.Params.Meta
+			}
+			protocolVersion := effectiveProtocolVersion(meta, req.Session)
+			capabilities := req.ClientCapabilities()
 			tools := make([]*mcp.Tool, 0, len(list.Tools))
 			for _, tool := range list.Tools {
-				if toolAvailable(req.ProtocolVersion(), req.ClientCapabilities(), availabilityByName[tool.Name]) {
+				if toolAvailable(protocolVersion, capabilities, availabilityByName[tool.Name]) {
 					tools = append(tools, tool)
 				}
 			}
@@ -133,10 +141,15 @@ func (st *ServerTool) wrapAvailabilityCheck(next mcp.ToolHandler) mcp.ToolHandle
 		return next
 	}
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if toolAvailable(req.ProtocolVersion(), req.ClientCapabilities(), availability) {
+		var meta mcp.Meta
+		if req.Params != nil {
+			meta = req.Params.Meta
+		}
+		protocolVersion := effectiveProtocolVersion(meta, req.Session)
+		if toolAvailable(protocolVersion, req.ClientCapabilities(), availability) {
 			return next(ctx, req)
 		}
-		return toolUnavailableResult(st.Tool.Name, req, availability), nil
+		return toolUnavailableResult(st.Tool.Name, protocolVersion, req.ClientCapabilities(), availability), nil
 	}
 }
 
@@ -145,9 +158,67 @@ func toolAvailable(protocolVersion string, capabilities *mcp.ClientCapabilities,
 		elicitationModeSupported(capabilities, availability.requiredElicitationMode)
 }
 
+// effectiveProtocolVersion resolves the protocol version actually in force for
+// a request. Per-request _meta (SEP-2575) takes precedence because the SDK
+// validates it against the server's supported versions. Legacy initialize
+// sessions do not expose NegotiatedProtocolVersion on mcp.ServerSession, and
+// req.ProtocolVersion() returns the raw client-requested InitializeParams value,
+// so derive the negotiated legacy version using the SDK's own rules (capped
+// below ProtocolVersionMultiRoundTrip).
+func effectiveProtocolVersion(meta mcp.Meta, session *mcp.ServerSession) string {
+	return effectiveProtocolVersionWithSupported(meta, session, mcp.SupportedProtocolVersions())
+}
+
+func effectiveProtocolVersionWithSupported(meta mcp.Meta, session *mcp.ServerSession, supported []string) string {
+	if version := requestMetaProtocolVersion(meta); version != "" {
+		return version
+	}
+	if session == nil {
+		return ""
+	}
+	params := session.InitializeParams()
+	if params == nil {
+		return ""
+	}
+	return negotiatedLegacyProtocolVersion(params.ProtocolVersion, supported)
+}
+
+func negotiatedLegacyProtocolVersion(requested string, supported []string) string {
+	if isSupportedProtocolVersion(requested, supported) && requested < ProtocolVersionMultiRoundTrip {
+		return requested
+	}
+	var latest string
+	for _, version := range supported {
+		if isValidProtocolVersion(version) && version < ProtocolVersionMultiRoundTrip && version > latest {
+			latest = version
+		}
+	}
+	return latest
+}
+
+func isValidProtocolVersion(version string) bool {
+	_, err := time.Parse(time.DateOnly, version)
+	return err == nil
+}
+
+func isSupportedProtocolVersion(version string, supported []string) bool {
+	return isValidProtocolVersion(version) && slices.Contains(supported, version)
+}
+
 func protocolVersionAllowed(protocolVersion, minimum string) bool {
-	// MCP protocol versions use ISO dates, so lexical ordering is chronological.
-	return minimum == "" || protocolVersion >= minimum
+	return protocolVersionAllowedWithSupported(protocolVersion, minimum, mcp.SupportedProtocolVersions())
+}
+
+func protocolVersionAllowedWithSupported(protocolVersion, minimum string, supported []string) bool {
+	if minimum == "" {
+		return true
+	}
+	if !isSupportedProtocolVersion(protocolVersion, supported) || !isSupportedProtocolVersion(minimum, supported) {
+		return false
+	}
+	// Supported MCP protocol versions are validated ISO dates (YYYY-MM-DD), so
+	// lexical ordering is chronological.
+	return protocolVersion >= minimum
 }
 
 func elicitationModeSupported(capabilities *mcp.ClientCapabilities, requiredMode ElicitationMode) bool {
@@ -169,16 +240,16 @@ func elicitationModeSupported(capabilities *mcp.ClientCapabilities, requiredMode
 	}
 }
 
-func toolUnavailableResult(name string, req *mcp.CallToolRequest, availability toolAvailability) *mcp.CallToolResult {
+func toolUnavailableResult(name, protocolVersion string, capabilities *mcp.ClientCapabilities, availability toolAvailability) *mcp.CallToolResult {
 	message := fmt.Sprintf("Tool %q is unavailable for this client.", name)
 	switch {
-	case !protocolVersionAllowed(req.ProtocolVersion(), availability.minimumProtocolVersion):
+	case !protocolVersionAllowed(protocolVersion, availability.minimumProtocolVersion):
 		message = fmt.Sprintf(
 			"Tool %q requires MCP protocol version %s or later.",
 			name,
 			availability.minimumProtocolVersion,
 		)
-	case !elicitationModeSupported(req.ClientCapabilities(), availability.requiredElicitationMode):
+	case !elicitationModeSupported(capabilities, availability.requiredElicitationMode):
 		message = fmt.Sprintf(
 			"Tool %q requires client support for %s elicitation.",
 			name,

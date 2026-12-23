@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -278,6 +279,262 @@ func TestToolCallAvailabilitySkipsFeatureChecksOnlyWhenUnavailable(t *testing.T)
 			content, ok := result.Content[0].(*mcp.TextContent)
 			require.True(t, ok)
 			assert.Equal(t, tt.wantError, content.Text)
+		})
+	}
+}
+
+func TestProtocolVersionAllowedWithSupported(t *testing.T) {
+	t.Parallel()
+
+	supported := []string{"2027-01-01", ProtocolVersionMultiRoundTrip, "2025-11-25", "2025-03-26", "2027-02-30", "zzz"}
+	for _, tc := range []struct {
+		name    string
+		version string
+		minimum string
+		want    bool
+	}{
+		{name: "no minimum allows empty", version: "", minimum: "", want: true},
+		{name: "no minimum allows garbage", version: "zzz", minimum: "", want: true},
+		{name: "exact minimum", version: ProtocolVersionMultiRoundTrip, minimum: ProtocolVersionMultiRoundTrip, want: true},
+		{name: "newer supported", version: "2027-01-01", minimum: ProtocolVersionMultiRoundTrip, want: true},
+		{name: "older supported", version: "2025-11-25", minimum: ProtocolVersionMultiRoundTrip, want: false},
+		{name: "empty version fails closed", version: "", minimum: ProtocolVersionMultiRoundTrip, want: false},
+		{name: "unknown future version fails closed", version: "2099-01-01", minimum: ProtocolVersionMultiRoundTrip, want: false},
+		{name: "lexical trick zzz fails closed even if listed", version: "zzz", minimum: ProtocolVersionMultiRoundTrip, want: false},
+		{name: "invalid date fails closed even if listed", version: "2027-02-30", minimum: ProtocolVersionMultiRoundTrip, want: false},
+		{name: "unknown minimum fails closed", version: "2027-01-01", minimum: "2028-01-01", want: false},
+		{name: "invalid minimum fails closed even if listed", version: "2027-01-01", minimum: "zzz", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, protocolVersionAllowedWithSupported(tc.version, tc.minimum, supported))
+		})
+	}
+	assert.False(t, protocolVersionAllowedWithSupported(ProtocolVersionMultiRoundTrip, ProtocolVersionMultiRoundTrip, nil))
+
+	for _, version := range mcp.SupportedProtocolVersions() {
+		want := version >= ProtocolVersionMultiRoundTrip
+		assert.Equal(t, want, protocolVersionAllowed(version, ProtocolVersionMultiRoundTrip), "SDK-supported version %q", version)
+	}
+	for _, version := range []string{"", "zzz", "2027-02-30", "2099-01-01"} {
+		assert.False(t, protocolVersionAllowed(version, ProtocolVersionMultiRoundTrip), "unknown version %q", version)
+	}
+}
+
+func TestNegotiatedLegacyProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	supported := []string{ProtocolVersionMultiRoundTrip, "2025-11-25", "2025-03-26", "2024-11-05", "zzz", "2025-02-30"}
+	for _, tc := range []struct {
+		name      string
+		requested string
+		supported []string
+		want      string
+	}{
+		{name: "supported legacy version kept", requested: "2025-03-26", supported: supported, want: "2025-03-26"},
+		{name: "modern version capped to latest legacy", requested: ProtocolVersionMultiRoundTrip, supported: supported, want: "2025-11-25"},
+		{name: "garbage version capped to latest legacy", requested: "zzz", supported: supported, want: "2025-11-25"},
+		{name: "future version capped to latest legacy", requested: "2099-01-01", supported: supported, want: "2025-11-25"},
+		{name: "empty requested capped to latest legacy", requested: "", supported: supported, want: "2025-11-25"},
+		{name: "no legacy versions returns empty", requested: ProtocolVersionMultiRoundTrip, supported: []string{ProtocolVersionMultiRoundTrip}, want: ""},
+		{name: "nil supported returns empty", requested: "2025-11-25", supported: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, negotiatedLegacyProtocolVersion(tc.requested, tc.supported))
+		})
+	}
+}
+
+func TestKnownToolAvailabilityRejectsUnknownProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	available, known := knownToolAvailability(
+		"zzz",
+		&mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}}},
+		toolAvailability{minimumProtocolVersion: ProtocolVersionMultiRoundTrip, requiredElicitationMode: ElicitationModeForm},
+	)
+	assert.False(t, available)
+	assert.True(t, known)
+}
+
+func TestToolAvailabilityNilParamsFailClosed(t *testing.T) {
+	t.Parallel()
+
+	availability := toolAvailability{minimumProtocolVersion: ProtocolVersionMultiRoundTrip}
+	middleware := toolAvailabilityMiddleware(map[string]toolAvailability{"restricted": availability})
+	result, err := middleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.ListToolsResult{Tools: []*mcp.Tool{{Name: "restricted"}}}, nil
+	})(context.Background(), MCPMethodToolsList, &mcp.ListToolsRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, result.(*mcp.ListToolsResult).Tools)
+
+	var calls int
+	tool := availabilityTestTool("restricted", ProtocolVersionMultiRoundTrip, "", func() { calls++ })
+	wrapped := tool.wrapAvailabilityCheck(tool.HandlerFunc(nil))
+	callResult, err := wrapped(context.Background(), &mcp.CallToolRequest{})
+	require.NoError(t, err)
+	require.True(t, callResult.IsError)
+	assert.Zero(t, calls)
+}
+
+func TestToolAvailabilityUsesNegotiatedLegacyVersionForRawClient(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		requestedVersion string
+		capabilities     map[string]any
+		useMeta          bool
+		wantNegotiated   string
+		wantTool         bool
+		wantError        string
+	}{
+		{
+			name:             "initialize requesting 2026-07-28 negotiates legacy and hides tool",
+			requestedVersion: ProtocolVersionMultiRoundTrip,
+			capabilities:     map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+			wantNegotiated:   "2025-11-25",
+			wantTool:         false,
+			wantError:        "requires MCP protocol version 2026-07-28 or later",
+		},
+		{
+			name:             "initialize requesting zzz negotiates legacy and hides tool",
+			requestedVersion: "zzz",
+			capabilities:     map[string]any{"elicitation": map[string]any{}},
+			wantNegotiated:   "2025-11-25",
+			wantTool:         false,
+			wantError:        "requires MCP protocol version 2026-07-28 or later",
+		},
+		{
+			name:             "initialize requesting 2025-11-25 negotiates legacy and hides tool",
+			requestedVersion: "2025-11-25",
+			capabilities:     map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+			wantNegotiated:   "2025-11-25",
+			wantTool:         false,
+			wantError:        "requires MCP protocol version 2026-07-28 or later",
+		},
+		{
+			name:             "per-request meta 2026-07-28 with form elicitation lists and calls tool",
+			requestedVersion: ProtocolVersionMultiRoundTrip,
+			capabilities:     map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+			useMeta:          true,
+			wantTool:         true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var restrictedCalls int
+			tools := []ServerTool{
+				availabilityTestTool("always_available", "", "", nil),
+				availabilityTestTool("restricted", ProtocolVersionMultiRoundTrip, ElicitationModeForm, func() {
+					restrictedCalls++
+				}),
+			}
+			inv, err := NewBuilder().
+				SetTools(tools).
+				WithToolsets([]string{"all"}).
+				Build()
+			require.NoError(t, err)
+
+			server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "v0.0.1"}, nil)
+			inv.RegisterTools(context.Background(), server, nil)
+
+			serverConn, clientConn := net.Pipe()
+			t.Cleanup(func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			t.Cleanup(cancel)
+			serverSession, err := server.Connect(ctx, &mcp.IOTransport{Reader: serverConn, Writer: serverConn}, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = serverSession.Close() })
+
+			encoder := json.NewEncoder(clientConn)
+			decoder := json.NewDecoder(clientConn)
+			id := 0
+			call := func(method string, params map[string]any) json.RawMessage {
+				t.Helper()
+				id++
+				require.NoError(t, encoder.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"method":  method,
+					"params":  params,
+				}))
+				var resp struct {
+					Result json.RawMessage `json:"result"`
+					Error  json.RawMessage `json:"error"`
+				}
+				require.NoError(t, decoder.Decode(&resp))
+				require.Empty(t, resp.Error, "unexpected RPC error for %s: %s", method, string(resp.Error))
+				return resp.Result
+			}
+
+			meta := map[string]any{}
+			if tt.useMeta {
+				meta = map[string]any{
+					mcp.MetaKeyProtocolVersion:    tt.requestedVersion,
+					mcp.MetaKeyClientCapabilities: tt.capabilities,
+					mcp.MetaKeyClientInfo:         map[string]any{"name": "raw-client", "version": "0"},
+				}
+			} else {
+				var initResult mcp.InitializeResult
+				require.NoError(t, json.Unmarshal(call("initialize", map[string]any{
+					"protocolVersion": tt.requestedVersion,
+					"capabilities":    tt.capabilities,
+					"clientInfo":      map[string]any{"name": "raw-client", "version": "0"},
+				}), &initResult))
+				assert.Equal(t, tt.wantNegotiated, initResult.ProtocolVersion)
+				require.NoError(t, encoder.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "notifications/initialized",
+				}))
+			}
+
+			listParams := map[string]any{}
+			if len(meta) > 0 {
+				listParams["_meta"] = meta
+			}
+			var listResult mcp.ListToolsResult
+			require.NoError(t, json.Unmarshal(call("tools/list", listParams), &listResult))
+			toolNames := make([]string, 0, len(listResult.Tools))
+			for _, tool := range listResult.Tools {
+				toolNames = append(toolNames, tool.Name)
+			}
+			assert.Contains(t, toolNames, "always_available")
+			if tt.wantTool {
+				assert.Contains(t, toolNames, "restricted")
+			} else {
+				assert.NotContains(t, toolNames, "restricted")
+			}
+
+			callParams := map[string]any{"name": "restricted"}
+			if len(meta) > 0 {
+				callParams["_meta"] = meta
+			}
+			var callResult struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			require.NoError(t, json.Unmarshal(call("tools/call", callParams), &callResult))
+			if tt.wantTool {
+				assert.False(t, callResult.IsError)
+				assert.Equal(t, 1, restrictedCalls)
+			} else {
+				assert.True(t, callResult.IsError)
+				assert.Zero(t, restrictedCalls)
+				require.Len(t, callResult.Content, 1)
+				assert.Contains(t, callResult.Content[0].Text, tt.wantError)
+			}
 		})
 	}
 }
