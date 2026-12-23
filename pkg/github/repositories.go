@@ -104,7 +104,7 @@ func GetCommit(t translations.TranslationHelperFunc) inventory.ServerTool {
 			if err != nil {
 				return nil, GetCommitResult{}, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
-			commit, resp, err := client.Repositories.GetCommit(ctx, input.Owner, input.Repo, input.SHA, opts)
+			commit, resp, err := client.Repositories.GetCommit(ctx, input.Owner, input.Repo, escapeGitTreeish(input.SHA), opts)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					fmt.Sprintf("failed to get commit: %s", input.SHA),
