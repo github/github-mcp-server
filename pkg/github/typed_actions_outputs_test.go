@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,14 @@ type actionsWireCase struct {
 
 func actionsWireCases() []actionsWireCase {
 	run := `{"id":7,"name":"CI","workflow_id":2,"run_number":3,"run_attempt":1,"status":"completed","conclusion":"failure","head_branch":"main","head_commit":{"message":"change"}}`
+	pending := `[{"environment":{"id":11,"name":"prod","html_url":"https://example.com/prod"},"wait_timer":0,"wait_timer_started_at":null,"current_user_can_approve":false,"reviewers":[{"type":"User","reviewer":{"login":"octocat"}},{"type":"Team","reviewer":{"slug":"ops"}}]}]`
+	deployed := `[{"id":19,"environment":"prod","production_environment":true,"payload":{"version":1}}]`
+	const path = "/repos/owner/repo/actions/runs/7/pending_deployments"
 	return []actionsWireCase{
+		{"actions_list", "list_pending_deployments", map[string]any{"resource_id": "7"}, path, "", pending, pending, 200},
+		{"actions_list", "list_pending_deployments", map[string]any{"resource_id": "7"}, path, "", "[]", "[]", 200},
+		{"actions_run_trigger", "review_pending_deployments", map[string]any{"run_id": 7, "environment_ids": []int64{11, 12}, "state": "approved", "comment": "Ship it"}, path, "", deployed, deployed, 200},
+		{"actions_run_trigger", "review_pending_deployments", map[string]any{"run_id": int64(9007199254740993), "environment_ids": []int64{9007199254740993}, "state": "rejected", "comment": "Hold"}, "/repos/owner/repo/actions/runs/9007199254740993/pending_deployments", "", "[]", "[]", 200},
 		{"actions_list", "list_workflows", nil, "/repos/owner/repo/actions/workflows", "page=1&per_page=30", `{"total_count":1,"workflows":[{"id":2,"name":"CI","created_at":"2026-01-01T00:00:00Z"}]}`, `{"total_count":1,"workflows":[{"id":2,"name":"CI","created_at":"2026-01-01T00:00:00Z"}]}`, 200},
 		{"actions_list", "list_workflow_runs", map[string]any{"workflow_runs_filter": map[string]any{"actor": "octocat", "branch": false, "event": 1}}, "/repos/owner/repo/actions/runs", "actor=octocat&page=1&per_page=30", `{"total_count":1,"workflow_runs":[` + run + `]}`, `{"total_count":1,"workflow_runs":[` + run + `]}`, 200},
 		{"actions_list", "list_workflow_runs", map[string]any{"resource_id": "ci.yml", "page": "2e0", "perPage": "5.0"}, "/repos/owner/repo/actions/workflows/ci.yml/runs", "page=2&per_page=5", `{"total_count":0,"workflow_runs":[]}`, `{"total_count":0,"workflow_runs":[]}`, 200},
@@ -128,9 +136,21 @@ func actionsCaseDeps(t *testing.T, current **actionsWireCase, apiError bool) Bas
 			w.WriteHeader(http.StatusFound)
 			return
 		}
+		require.NotNil(t, *current, "unexpected %s request to %s", r.Method, r.URL.Path)
 		tc := *current
 		assert.Equal(t, tc.path, r.URL.Path)
 		assert.Equal(t, tc.query, r.URL.RawQuery)
+		switch tc.method {
+		case "list_pending_deployments":
+			assert.Equal(t, http.MethodGet, r.Method)
+		case "review_pending_deployments":
+			assert.Equal(t, http.MethodPost, r.Method)
+			var payload github.PendingDeploymentsRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			assert.Equal(t, tc.args["environment_ids"], payload.EnvironmentIDs)
+			assert.Equal(t, tc.args["state"], payload.State)
+			assert.Equal(t, tc.args["comment"], payload.Comment)
+		}
 		if apiError {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"message":"Forbidden"}`))
@@ -220,6 +240,7 @@ func TestTypedActionsWireOutputs(t *testing.T) {
 func actionsProjectedEnvelope(t *testing.T, method, projected string) string {
 	t.Helper()
 	field := map[string]string{
+		"list_pending_deployments": "pending_deployments", "review_pending_deployments": "deployments",
 		"list_workflows": "workflows", "list_workflow_runs": "workflow_runs",
 		"list_workflow_jobs": "workflow_jobs", "list_workflow_run_artifacts": "artifacts",
 		"get_workflow": "workflow", "get_workflow_run": "workflow_run", "get_workflow_job": "workflow_job",
@@ -235,8 +256,108 @@ func actionsProjectedEnvelope(t *testing.T, method, projected string) string {
 	return mustMarshalJSON(t, envelope)
 }
 
+func TestDeploymentReviewIDs(t *testing.T) {
+	for _, tc := range []struct{ run, ids, wantRun, wantIDs string }{
+		{"9223372036854775807", "[9223372036854775807]", "9223372036854775807", "[9223372036854775807]"},
+		{"7.0", "[11.0,1.2e1]", "7", "[11,12]"},
+		{`"9007199254740993"`, "[11]", "9007199254740993", "[11]"},
+		{`"7e0"`, "[9.007199254740993e15]", "7", "[9007199254740993]"},
+	} {
+		t.Run(tc.run, func(t *testing.T) {
+			client := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/actions/runs/"+tc.wantRun+"/pending_deployments", r.URL.Path)
+				var review github.PendingDeploymentsRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&review))
+				assert.Equal(t, tc.wantIDs, mustMarshalJSON(t, review.EnvironmentIDs))
+				_, _ = io.WriteString(w, "[]")
+			})
+			session, _ := actionsTypedSession(t, BaseDeps{Client: mustNewGHClient(t, client)}, inventory.ProtocolVersionMultiRoundTrip)
+			raw := json.RawMessage(`{"owner":"owner","repo":"repo","method":"review_pending_deployments","state":"approved","comment":"ok","run_id":` + tc.run + `,"environment_ids":` + tc.ids + `}`)
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_trigger", Arguments: raw})
+			require.NoError(t, err)
+			require.False(t, result.IsError, getTextResult(t, result).Text)
+		})
+	}
+}
+
+func TestDeploymentReviewUncertainOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"connection lost", 0, ""},
+		{"truncated", 200, `[{"id":`},
+		{"not an array", 200, `{}`},
+		{"empty", 204, ""},
+		{"gateway timeout", 504, `{}`},
+		{"denied", 403, `{"message":"Forbidden"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := MockHTTPClientWithHandler(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			if tc.status == 0 {
+				client.Transport = &errorTransport{err: io.ErrUnexpectedEOF}
+			}
+			session, _ := actionsTypedSession(t, BaseDeps{Client: mustNewGHClient(t, client)}, inventory.ProtocolVersionMultiRoundTrip)
+			args := map[string]any{"owner": "owner", "repo": "repo", "method": "review_pending_deployments", "run_id": 7, "environment_ids": []int{11}, "state": "rejected", "comment": "Hold"}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_trigger", Arguments: args})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Nil(t, result.StructuredContent)
+			text := getTextResult(t, result).Text
+			if tc.status == http.StatusForbidden {
+				assert.Contains(t, text, "Forbidden")
+				assert.NotContains(t, text, "may already have been applied")
+				return
+			}
+			assert.Contains(t, text, "may already have been applied")
+			assert.Contains(t, text, "before retrying")
+		})
+	}
+}
+
+func TestInvalidDeploymentReview(t *testing.T) {
+	// No request should reach the transport.
+	var current *actionsWireCase
+	session, _ := actionsTypedSession(t, actionsCaseDeps(t, &current, false), inventory.ProtocolVersionMultiRoundTrip)
+	for _, invalid := range []map[string]any{
+		{"environment_ids": []int{}}, {"environment_ids": []int{11, 0}},
+		{"state": "approve"}, {"run_id": -1},
+		{"run_id": "1/1"}, {"run_id": "9223372036854775808"},
+		{"environment_ids": json.RawMessage(`[11.000000000000000001]`)},
+		{"environment_ids": json.RawMessage(`[9223372036854775808]`)},
+	} {
+		args := map[string]any{"method": "review_pending_deployments", "owner": "owner", "repo": "repo",
+			"run_id": 7, "environment_ids": []int{11}, "state": "approved", "comment": "Ship it"}
+		maps.Copy(args, invalid)
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_trigger", Arguments: args})
+		require.NoError(t, err)
+		require.True(t, result.IsError, "%v", invalid)
+	}
+}
+
+func TestPendingDeploymentsReadOnly(t *testing.T) {
+	tr := translations.NullTranslationHelper
+	tools := []inventory.ServerTool{ActionsList(tr), ActionsRunTrigger(tr)}
+	inv, err := inventory.NewBuilder().SetTools(tools).WithToolsets([]string{"all"}).WithReadOnly(true).Build()
+	require.NoError(t, err)
+	available := inv.AvailableTools(t.Context())
+	require.Len(t, available, 1)
+	require.Equal(t, "actions_list", available[0].Tool.Name)
+	methods := available[0].Tool.InputSchema.(*jsonschema.Schema).Properties["method"].Enum
+	assert.Contains(t, methods, "list_pending_deployments")
+	assert.NotContains(t, methods, "review_pending_deployments")
+}
+
 func TestTypedActionsWireErrors(t *testing.T) {
 	cases := []actionsWireCase{
+		{name: "actions_list", method: "list_pending_deployments", text: "missing required parameter for method list_pending_deployments: resource_id"},
+		{name: "actions_run_trigger", method: "review_pending_deployments", args: map[string]any{"run_id": 7}, text: "environment_ids is required for review_pending_deployments"},
+		{name: "actions_run_trigger", method: "review_pending_deployments", args: map[string]any{"run_id": 7, "environment_ids": []int{11}}, text: "state must be approved or rejected"},
+		{name: "actions_run_trigger", method: "review_pending_deployments", args: map[string]any{"run_id": 7, "environment_ids": []int{11}, "state": "approved"}, text: "comment is required for review_pending_deployments"},
 		{name: "actions_list", args: map[string]any{"owner": "", "method": false}, text: "missing required parameter: owner"},
 		{name: "actions_list", method: "list_workflows", args: map[string]any{"resource_id": 7}, text: "parameter resource_id is not of type string, is float64"},
 		{name: "actions_list", method: "list_workflows", args: map[string]any{"page": "bad"}, text: "parameter page is not a valid number: invalid numeric value: bad"},
@@ -310,6 +431,8 @@ func TestTypedActionsIFCAndAnnotations(t *testing.T) {
 		for _, private := range []bool{false, true} {
 			for _, enabled := range []bool{false, true} {
 				for _, tc := range []actionsWireCase{
+					{name: "actions_list", method: "list_pending_deployments", args: map[string]any{"resource_id": "7"}},
+					{name: "actions_run_trigger", method: "review_pending_deployments", args: map[string]any{"run_id": 7, "environment_ids": []int{11}, "state": "approved", "comment": "Ship it"}},
 					{name: "actions_list", method: "list_workflows"},
 					{name: "actions_get", method: "get_workflow", args: map[string]any{"resource_id": "ci.yml"}},
 					{name: "get_job_logs", args: map[string]any{"run_id": "7e0", "failed_only": true}},
@@ -319,6 +442,10 @@ func TestTypedActionsIFCAndAnnotations(t *testing.T) {
 						client := &http.Client{Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							if r.URL.Path == "/repos/owner/repo" {
 								_, _ = fmt.Fprintf(w, `{"private":%t}`, private)
+								return
+							}
+							if strings.HasSuffix(r.URL.Path, "/pending_deployments") {
+								_, _ = w.Write([]byte("[]"))
 								return
 							}
 							if r.Method == http.MethodDelete {
@@ -349,6 +476,9 @@ func TestTypedActionsIFCAndAnnotations(t *testing.T) {
 						projected := text
 						if tc.method != "" {
 							legacy := "{}"
+							if strings.HasSuffix(tc.method, "_pending_deployments") {
+								legacy = "[]"
+							}
 							if tc.method == "delete_workflow_run_logs" {
 								legacy = `{"message":"Workflow run logs have been deleted","run_id":7,"status":"204 No Content","status_code":204}`
 							}
@@ -356,7 +486,7 @@ func TestTypedActionsIFCAndAnnotations(t *testing.T) {
 							text = legacy
 						}
 						assertActionsWireResult(t, result, schemas[tc.name], text, false, projected)
-						if !enabled || tc.name == "actions_run_trigger" {
+						if !enabled || tc.method == "delete_workflow_run_logs" {
 							assert.Nil(t, result.Meta["ifc"])
 							return
 						}
@@ -506,9 +636,10 @@ func TestActionsAdvertisedInputMetadata(t *testing.T) {
 	list := ActionsList(tr).Tool.InputSchema.(*jsonschema.Schema)
 	get := ActionsGet(tr).Tool.InputSchema.(*jsonschema.Schema)
 	trigger := ActionsRunTrigger(tr).Tool.InputSchema.(*jsonschema.Schema)
-	assert.Equal(t, []any{"list_workflows", "list_workflow_runs", "list_workflow_jobs", "list_workflow_run_artifacts"}, list.Properties["method"].Enum)
+	assert.Equal(t, []any{"list_workflows", "list_workflow_runs", "list_workflow_jobs", "list_workflow_run_artifacts", "list_pending_deployments"}, list.Properties["method"].Enum)
 	assert.Equal(t, []any{"get_workflow", "get_workflow_run", "get_workflow_job", "download_workflow_run_artifact", "get_workflow_run_usage", "get_workflow_run_logs_url"}, get.Properties["method"].Enum)
-	assert.Equal(t, []any{"run_workflow", "rerun_workflow_run", "rerun_failed_jobs", "cancel_workflow_run", "delete_workflow_run_logs"}, trigger.Properties["method"].Enum)
+	assert.Equal(t, []any{"run_workflow", "rerun_workflow_run", "rerun_failed_jobs", "cancel_workflow_run", "delete_workflow_run_logs", "review_pending_deployments"}, trigger.Properties["method"].Enum)
+	assert.Equal(t, []any{"approved", "rejected"}, trigger.Properties["state"].Enum)
 	runs := list.Properties["workflow_runs_filter"]
 	assert.Equal(t, "object", runs.Type)
 	assert.Empty(t, runs.AnyOf)
