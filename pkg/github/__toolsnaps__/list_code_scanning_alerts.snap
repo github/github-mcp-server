@@ -1,14 +1,59 @@
 {
   "annotations": {
+    "idempotentHint": false,
     "readOnlyHint": true,
     "title": "List code scanning alerts"
   },
   "description": "List code scanning alerts in a GitHub repository.",
   "inputSchema": {
     "properties": {
+      "fields": {
+        "description": "Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'rule.id'). Use this to reduce response size when you only need specific fields; omitting 'rule' and 'most_recent_instance' in particular drops the largest per-alert data.",
+        "items": {
+          "enum": [
+            "number",
+            "state",
+            "html_url",
+            "dismissed_reason",
+            "dismissed_comment",
+            "rule",
+            "rule.id",
+            "rule.severity",
+            "rule.description",
+            "rule.name",
+            "rule.security_severity_level",
+            "rule.help",
+            "most_recent_instance",
+            "most_recent_instance.ref",
+            "most_recent_instance.state",
+            "most_recent_instance.commit_sha",
+            "most_recent_instance.message",
+            "most_recent_instance.location",
+            "most_recent_instance.location.path",
+            "most_recent_instance.location.start_line",
+            "most_recent_instance.location.end_line",
+            "most_recent_instance.location.start_column",
+            "most_recent_instance.location.end_column",
+            "most_recent_instance.html_url"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "owner": {
         "description": "The owner of the repository.",
         "type": "string"
+      },
+      "page": {
+        "description": "Page number for pagination (min 1)",
+        "minimum": 1,
+        "type": "number"
+      },
+      "perPage": {
+        "description": "Results per page for pagination (min 1, max 100)",
+        "maximum": 100,
+        "minimum": 1,
+        "type": "number"
       },
       "ref": {
         "description": "The Git reference for the results you want to list.",
@@ -53,5 +98,174 @@
     ],
     "type": "object"
   },
-  "name": "list_code_scanning_alerts"
+  "name": "list_code_scanning_alerts",
+  "outputSchema": {
+    "items": {
+      "additionalProperties": false,
+      "properties": {
+        "dismissed_comment": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "dismissed_reason": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "html_url": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "most_recent_instance": {
+          "additionalProperties": false,
+          "properties": {
+            "commit_sha": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "html_url": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "location": {
+              "additionalProperties": false,
+              "properties": {
+                "end_column": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "end_line": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "path": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "start_column": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "start_line": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                }
+              },
+              "type": [
+                "null",
+                "object"
+              ]
+            },
+            "message": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "ref": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "state": {
+              "type": [
+                "null",
+                "string"
+              ]
+            }
+          },
+          "type": [
+            "null",
+            "object"
+          ]
+        },
+        "number": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "rule": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "help": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "id": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "name": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "security_severity_level": {
+              "description": "Security impact level, distinct from rule diagnostic severity.",
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "severity": {
+              "type": [
+                "null",
+                "string"
+              ]
+            }
+          },
+          "type": [
+            "null",
+            "object"
+          ]
+        },
+        "state": {
+          "type": [
+            "null",
+            "string"
+          ]
+        }
+      },
+      "type": [
+        "null",
+        "object"
+      ]
+    },
+    "type": [
+      "null",
+      "array"
+    ]
+  }
 }

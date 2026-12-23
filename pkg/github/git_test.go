@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/github/github-mcp-server/internal/toolsnaps"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/google/go-github/v79/github"
+	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,27 +35,27 @@ func Test_GetRepositoryTree(t *testing.T) {
 
 	// Setup mock data
 	mockRepo := &github.Repository{
-		DefaultBranch: github.Ptr("main"),
+		DefaultBranch: new("main"),
 	}
 	mockTree := &github.Tree{
-		SHA:       github.Ptr("abc123"),
-		Truncated: github.Ptr(false),
+		SHA:       new("abc123"),
+		Truncated: new(false),
 		Entries: []*github.TreeEntry{
 			{
-				Path: github.Ptr("README.md"),
-				Mode: github.Ptr("100644"),
-				Type: github.Ptr("blob"),
-				SHA:  github.Ptr("file1sha"),
-				Size: github.Ptr(123),
-				URL:  github.Ptr("https://api.github.com/repos/owner/repo/git/blobs/file1sha"),
+				Path: new("README.md"),
+				Mode: new("100644"),
+				Type: new("blob"),
+				SHA:  new("file1sha"),
+				Size: new(123),
+				URL:  new("https://api.github.com/repos/owner/repo/git/blobs/file1sha"),
 			},
 			{
-				Path: github.Ptr("src/main.go"),
-				Mode: github.Ptr("100644"),
-				Type: github.Ptr("blob"),
-				SHA:  github.Ptr("file2sha"),
-				Size: github.Ptr(456),
-				URL:  github.Ptr("https://api.github.com/repos/owner/repo/git/blobs/file2sha"),
+				Path: new("src/main.go"),
+				Mode: new("100644"),
+				Type: new("blob"),
+				SHA:  new("file2sha"),
+				Size: new(456),
+				URL:  new("https://api.github.com/repos/owner/repo/git/blobs/file2sha"),
 			},
 		},
 	}
@@ -63,7 +63,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 	tests := []struct {
 		name           string
 		mockedClient   *http.Client
-		requestArgs    map[string]interface{}
+		requestArgs    map[string]any
 		expectError    bool
 		expectedErrMsg string
 	}{
@@ -73,7 +73,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 				GetReposByOwnerByRepo:               mockResponse(t, http.StatusOK, mockRepo),
 				GetReposGitTreesByOwnerByRepoByTree: mockResponse(t, http.StatusOK, mockTree),
 			}),
-			requestArgs: map[string]interface{}{
+			requestArgs: map[string]any{
 				"owner": "owner",
 				"repo":  "repo",
 			},
@@ -84,7 +84,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 				GetReposByOwnerByRepo:               mockResponse(t, http.StatusOK, mockRepo),
 				GetReposGitTreesByOwnerByRepoByTree: mockResponse(t, http.StatusOK, mockTree),
 			}),
-			requestArgs: map[string]interface{}{
+			requestArgs: map[string]any{
 				"owner":       "owner",
 				"repo":        "repo",
 				"path_filter": "src/",
@@ -98,7 +98,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message": "Not Found"}`))
 				}),
 			}),
-			requestArgs: map[string]interface{}{
+			requestArgs: map[string]any{
 				"owner": "owner",
 				"repo":  "nonexistent",
 			},
@@ -114,7 +114,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 					_, _ = w.Write([]byte(`{"message": "Not Found"}`))
 				}),
 			}),
-			requestArgs: map[string]interface{}{
+			requestArgs: map[string]any{
 				"owner": "owner",
 				"repo":  "repo",
 			},
@@ -125,7 +125,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			client := github.NewClient(tc.mockedClient)
+			client := mustNewGHClient(t, tc.mockedClient)
 			deps := BaseDeps{
 				Client: client,
 			}
@@ -149,7 +149,7 @@ func Test_GetRepositoryTree(t *testing.T) {
 				textContent := getTextResult(t, result)
 
 				// Parse the JSON response
-				var treeResponse map[string]interface{}
+				var treeResponse map[string]any
 				err := json.Unmarshal([]byte(textContent.Text), &treeResponse)
 				require.NoError(t, err)
 
@@ -163,9 +163,9 @@ func Test_GetRepositoryTree(t *testing.T) {
 
 				// Check filtering if path_filter was provided
 				if pathFilter, exists := tc.requestArgs["path_filter"]; exists {
-					tree := treeResponse["tree"].([]interface{})
+					tree := treeResponse["tree"].([]any)
 					for _, entry := range tree {
-						entryMap := entry.(map[string]interface{})
+						entryMap := entry.(map[string]any)
 						path := entryMap["path"].(string)
 						assert.True(t, strings.HasPrefix(path, pathFilter.(string)),
 							"Path %s should start with filter %s", path, pathFilter)

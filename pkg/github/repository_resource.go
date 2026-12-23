@@ -1,9 +1,7 @@
 package github
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -12,12 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/octicons"
-	"github.com/github/github-mcp-server/pkg/raw"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/google/go-github/v79/github"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/octicons"
+	"github.com/github/github-mcp-server/v2/pkg/raw"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yosida95/uritemplate/v3"
 )
@@ -191,13 +190,14 @@ func RepositoryResourceContentsHandler(resourceURITemplate *uritemplate.Template
 		}
 
 		resp, err := rawClient.GetRawContent(ctx, owner, repo, path, rawOpts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get raw content: %w", err)
+		}
 		defer func() {
 			_ = resp.Body.Close()
 		}()
 		// If the raw content is not found, we will fall back to the GitHub API (in case it is a directory)
 		switch {
-		case err != nil:
-			return nil, fmt.Errorf("failed to get raw content: %w", err)
 		case resp.StatusCode == http.StatusOK:
 			ext := filepath.Ext(path)
 			mimeType := resp.Header.Get("Content-Type")
@@ -224,22 +224,12 @@ func RepositoryResourceContentsHandler(resourceURITemplate *uritemplate.Template
 					},
 				}, nil
 			default:
-				var buf bytes.Buffer
-				base64Encoder := base64.NewEncoder(base64.StdEncoding, &buf)
-				_, err := base64Encoder.Write(content)
-				if err != nil {
-					return nil, fmt.Errorf("failed to base64 encode content: %w", err)
-				}
-				if err := base64Encoder.Close(); err != nil {
-					return nil, fmt.Errorf("failed to close base64 encoder: %w", err)
-				}
-
 				return &mcp.ReadResourceResult{
 					Contents: []*mcp.ResourceContents{
 						{
 							URI:      request.Params.URI,
 							MIMEType: mimeType,
-							Blob:     buf.Bytes(),
+							Blob:     content,
 						},
 					},
 				}, nil
@@ -255,5 +245,105 @@ func RepositoryResourceContentsHandler(resourceURITemplate *uritemplate.Template
 			// This should be unreachable because GetContents should return an error if neither file nor directory content is found.
 			return nil, errors.New("404 Not Found")
 		}
+	}
+}
+
+func escapeRepoResourceURIComponent(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", errors.New("invalid UTF-8 in repository resource URI")
+	}
+
+	const hex = "0123456789ABCDEF"
+	var escaped strings.Builder
+	escaped.Grow(len(value))
+	for i := range len(value) {
+		b := value[i]
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+			(b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' {
+			escaped.WriteByte(b)
+			continue
+		}
+		escaped.WriteByte('%')
+		escaped.WriteByte(hex[b>>4])
+		escaped.WriteByte(hex[b&0x0f])
+	}
+	return escaped.String(), nil
+}
+
+func expandRepoResourceURI(owner, repo, sha, ref string, pathParts []string) (string, error) {
+	owner, err := escapeRepoResourceURIComponent(owner)
+	if err != nil {
+		return "", err
+	}
+	repo, err = escapeRepoResourceURIComponent(repo)
+	if err != nil {
+		return "", err
+	}
+
+	path := make([]string, len(pathParts))
+	for i, part := range pathParts {
+		path[i], err = escapeRepoResourceURIComponent(part)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	base := "repo://" + owner + "/" + repo
+	withPath := func(uri string) string {
+		uri += "/contents"
+		if len(path) > 0 {
+			uri += "/" + strings.Join(path, "/")
+		}
+		return uri
+	}
+
+	switch {
+	case sha != "":
+		sha, err = escapeRepoResourceURIComponent(sha)
+		if err != nil {
+			return "", err
+		}
+		return withPath(base + "/sha/" + sha), nil
+
+	case ref != "":
+		switch {
+		case strings.HasPrefix(ref, "refs/heads/"):
+			branch, err := escapeRepoResourceURIComponent(strings.TrimPrefix(ref, "refs/heads/"))
+			if err != nil {
+				return "", err
+			}
+			return withPath(base + "/refs/heads/" + branch), nil
+
+		case strings.HasPrefix(ref, "refs/tags/"):
+			tag, err := escapeRepoResourceURIComponent(strings.TrimPrefix(ref, "refs/tags/"))
+			if err != nil {
+				return "", err
+			}
+			return withPath(base + "/refs/tags/" + tag), nil
+
+		case strings.HasPrefix(ref, "refs/pull/") && strings.HasSuffix(ref, "/head"):
+			prNumber, err := escapeRepoResourceURIComponent(strings.TrimSuffix(strings.TrimPrefix(ref, "refs/pull/"), "/head"))
+			if err != nil {
+				return "", err
+			}
+			return withPath(base + "/refs/pull/" + prNumber + "/head"), nil
+
+		case looksLikeSHA(ref):
+			sha, err := escapeRepoResourceURIComponent(ref)
+			if err != nil {
+				return "", err
+			}
+			return withPath(base + "/sha/" + sha), nil
+
+		default:
+			branch, err := escapeRepoResourceURIComponent(ref)
+			if err != nil {
+				return "", err
+			}
+			return withPath(base + "/refs/heads/" + branch), nil
+		}
+
+	default:
+		return withPath(base), nil
 	}
 }
