@@ -69,9 +69,9 @@ do it.
   not applied. Correct it with `update_issue_status`, using the issue number from
   its URL, rather than creating another issue.
 - For an existing child, call `issue_read` with `method` set to `get` and the child's
-  issue number. Pass the returned database ID (`issue.id` in structured output or
-  `id` in text output) as `sub_issue_id` to `sub_issue_write`. If the ID is missing,
-  stop and ask for it.
+  issue number. Read `issue.id` from structured output or modern text output.
+  Legacy text output uses a top-level `id`. Pass this database ID as
+  `sub_issue_id` to `sub_issue_write`. If the ID is missing, stop and ask for it.
 
 ## Confirm before filing
 
