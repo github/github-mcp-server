@@ -911,8 +911,7 @@ type UpdateIssueInput struct {
 }
 
 // RequestCopilotReview creates a tool to request a Copilot review for a pull request.
-// Note that this tool will not work on GHES where this feature is unsupported. In future, we should not expose this
-// tool if the configured host does not support it.
+// AllTools disables this tool on GHES, where Copilot code review is unavailable.
 func RequestCopilotReview(t translations.TranslationHelperFunc) inventory.ServerTool {
 	schema := &jsonschema.Schema{
 		Type: "object",
