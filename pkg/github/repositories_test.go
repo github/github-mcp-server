@@ -42,6 +42,7 @@ type repositoryReadFixture struct {
 	blobs    map[string][]byte
 	trees    map[string]*github.Tree
 	inspect  func(*http.Request)
+	features []inventory.FeatureFlag
 }
 
 func runRepositoryReadFixture(t *testing.T, fixture repositoryReadFixture, args map[string]any) (*mcp.CallToolResult, int) {
@@ -71,7 +72,7 @@ func runRepositoryReadFixture(t *testing.T, fixture repositoryReadFixture, args 
 	})
 	counter := &repositoryRequestCountingTransport{inner: backend.Transport}
 	client := mustNewGHClient(t, &http.Client{Transport: counter})
-	deps := BaseDeps{Client: client}
+	deps := BaseDeps{Client: client, featureChecker: featureCheckerFor(fixture.features...)}
 	tool := GetFileContents(translations.NullTranslationHelper)
 	handler := tool.Handler(deps)
 	request := createMCPRequest(args)
@@ -681,6 +682,100 @@ func Test_GetFileContents_UsesUTF8ResourceURI(t *testing.T) {
 
 	resource := getResourceResult(t, result)
 	require.Equal(t, "repo://owner/repo/sha/"+sha+"/contents/test/%C3%9Efoo.go", resource.URI)
+}
+
+func Test_GetFileContents_DisableEmbeddedResources(t *testing.T) {
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	binBytes := []byte{0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00}
+	textBytes := []byte("package example")
+
+	fileContent := func(name string, data []byte, encode bool) *github.RepositoryContent {
+		c := &github.RepositoryContent{
+			Name: new(name),
+			Path: new(name),
+			SHA:  new(gitBlobSHA(data)),
+			Type: new("file"),
+			Size: new(len(data)),
+		}
+		if encode {
+			c.Encoding = new("base64")
+			c.Content = new(base64.StdEncoding.EncodeToString(data))
+		} else {
+			c.Content = new(string(data))
+		}
+		return c
+	}
+
+	tests := []struct {
+		name     string
+		file     *github.RepositoryContent
+		features []inventory.FeatureFlag
+		check    func(t *testing.T, result *mcp.CallToolResult, out *RepositoryContentsOutput)
+	}{
+		{
+			name: "flag off text is embedded resource",
+			file: fileContent("a.go", textBytes, false),
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, string(textBytes), resource.Text)
+			},
+		},
+		{
+			name: "flag off image is embedded resource",
+			file: fileContent("a.png", pngBytes, true),
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, pngBytes, resource.Blob)
+			},
+		},
+		{
+			name:     "flag on text is TextContent",
+			file:     fileContent("a.go", textBytes, false),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				require.Len(t, result.Content, 2)
+				text, ok := result.Content[1].(*mcp.TextContent)
+				require.True(t, ok, "got %T", result.Content[1])
+				assert.Equal(t, string(textBytes), text.Text)
+				assert.Contains(t, text.Meta["mimeType"], "text/")
+				assert.Contains(t, text.Meta["uri"], "contents/a.go")
+			},
+		},
+		{
+			name:     "flag on image is ImageContent",
+			file:     fileContent("a.png", pngBytes, true),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, out *RepositoryContentsOutput) {
+				require.Len(t, result.Content, 2)
+				img, ok := result.Content[1].(*mcp.ImageContent)
+				require.True(t, ok, "got %T", result.Content[1])
+				assert.Equal(t, pngBytes, img.Data)
+				assert.Equal(t, "image/png", img.MIMEType)
+				assert.Equal(t, "image/png", out.Content.Content[1].Resource.Resource.MIMEType)
+				assert.Equal(t, base64.StdEncoding.EncodeToString(pngBytes), *out.Content.Content[1].Resource.Resource.Blob)
+			},
+		},
+		{
+			name:     "flag on non-image binary stays embedded resource",
+			file:     fileContent("a.bin", binBytes, true),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, binBytes, resource.Blob)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _ := runRepositoryReadFixture(t, repositoryReadFixture{contents: tc.file, features: tc.features},
+				map[string]any{"owner": "owner", "repo": "repo", "path": tc.file.GetPath(), "sha": strings.Repeat("a", 40)})
+			require.False(t, result.IsError)
+			out, err := repositoryContentOutput(result)
+			require.NoError(t, err)
+			tc.check(t, result, out)
+		})
+	}
 }
 
 func Test_GetFileContents_LargeFileUsesUTF8ResourceURI(t *testing.T) {
