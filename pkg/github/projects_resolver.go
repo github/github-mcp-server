@@ -89,10 +89,181 @@ type projectFieldsConnection struct {
 	PageInfo PageInfoFragment
 }
 
+// projectFieldsQueryOrgCompat omits ProjectV2MultiSelectField for older GHES schemas.
+type projectFieldsQueryOrgCompat struct {
+	Organization struct {
+		ProjectV2 struct {
+			Fields projectFieldsConnectionCompat `graphql:"fields(first: $first, after: $after)"`
+		} `graphql:"projectV2(number: $projectNumber)"`
+	} `graphql:"organization(login: $owner)"`
+}
+
+// projectFieldsQueryUserCompat omits ProjectV2MultiSelectField for older GHES schemas.
+type projectFieldsQueryUserCompat struct {
+	User struct {
+		ProjectV2 struct {
+			Fields projectFieldsConnectionCompat `graphql:"fields(first: $first, after: $after)"`
+		} `graphql:"projectV2(number: $projectNumber)"`
+	} `graphql:"user(login: $owner)"`
+}
+
+type projectFieldNodeCompat struct {
+	ProjectV2Field struct {
+		ID         githubv4.ID
+		DatabaseID githubv4.Int `graphql:"databaseId"`
+		Name       githubv4.String
+		DataType   githubv4.String
+	} `graphql:"... on ProjectV2Field"`
+	ProjectV2IterationField struct {
+		ID         githubv4.ID
+		DatabaseID githubv4.Int `graphql:"databaseId"`
+		Name       githubv4.String
+		DataType   githubv4.String
+	} `graphql:"... on ProjectV2IterationField"`
+	ProjectV2SingleSelectField struct {
+		ID         githubv4.ID
+		DatabaseID githubv4.Int `graphql:"databaseId"`
+		Name       githubv4.String
+		DataType   githubv4.String
+		Options    []struct {
+			ID   githubv4.String
+			Name githubv4.String
+		}
+	} `graphql:"... on ProjectV2SingleSelectField"`
+}
+
+type projectFieldsConnectionCompat struct {
+	Nodes    []projectFieldNodeCompat
+	PageInfo PageInfoFragment
+}
+
+func isUnsupportedMultiSelectFieldSchemaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "projectv2multiselectfield") {
+		return false
+	}
+	return strings.Contains(msg, "no such type") ||
+		strings.Contains(msg, "unknown type") ||
+		strings.Contains(msg, "isn't a defined type") ||
+		strings.Contains(msg, "is not a defined type") ||
+		strings.Contains(msg, "fragment cannot be spread") ||
+		strings.Contains(msg, "can never be of type")
+}
+
+func resolvedFieldFromParts(
+	singleID githubv4.ID, singleDBID githubv4.Int, singleName, singleDataType githubv4.String, singleOpts []struct {
+		ID   githubv4.String
+		Name githubv4.String
+	},
+	iterID githubv4.ID, iterDBID githubv4.Int, iterName, iterDataType githubv4.String,
+	multiID githubv4.ID, multiDBID githubv4.Int, multiName, multiDataType githubv4.String,
+	fieldID githubv4.ID, fieldDBID githubv4.Int, fieldName, fieldDataType githubv4.String,
+) (ResolvedField, bool) {
+	switch {
+	case singleID != nil:
+		opts := make([]ResolvedFieldOption, 0, len(singleOpts))
+		for _, o := range singleOpts {
+			opts = append(opts, ResolvedFieldOption{ID: string(o.ID), Name: string(o.Name)})
+		}
+		return ResolvedField{
+			ID:       fmt.Sprintf("%d", singleDBID),
+			NodeID:   fmt.Sprintf("%v", singleID),
+			Name:     string(singleName),
+			DataType: string(singleDataType),
+			Options:  opts,
+		}, true
+	case iterID != nil:
+		return ResolvedField{
+			ID:       fmt.Sprintf("%d", iterDBID),
+			NodeID:   fmt.Sprintf("%v", iterID),
+			Name:     string(iterName),
+			DataType: string(iterDataType),
+		}, true
+	case multiID != nil:
+		return ResolvedField{
+			ID:       fmt.Sprintf("%d", multiDBID),
+			NodeID:   fmt.Sprintf("%v", multiID),
+			Name:     string(multiName),
+			DataType: string(multiDataType),
+		}, true
+	case fieldID != nil:
+		return ResolvedField{
+			ID:       fmt.Sprintf("%d", fieldDBID),
+			NodeID:   fmt.Sprintf("%v", fieldID),
+			Name:     string(fieldName),
+			DataType: string(fieldDataType),
+		}, true
+	default:
+		return ResolvedField{}, false
+	}
+}
+
+func queryProjectFieldsPage(ctx context.Context, gqlClient *githubv4.Client, ownerType string, vars map[string]any, omitMultiSelect bool) ([]ResolvedField, PageInfoFragment, error) {
+	if omitMultiSelect {
+		var conn projectFieldsConnectionCompat
+		if ownerType == "org" {
+			var q projectFieldsQueryOrgCompat
+			if err := gqlClient.Query(ctx, &q, vars); err != nil {
+				return nil, PageInfoFragment{}, err
+			}
+			conn = q.Organization.ProjectV2.Fields
+		} else {
+			var q projectFieldsQueryUserCompat
+			if err := gqlClient.Query(ctx, &q, vars); err != nil {
+				return nil, PageInfoFragment{}, err
+			}
+			conn = q.User.ProjectV2.Fields
+		}
+		fields := make([]ResolvedField, 0, len(conn.Nodes))
+		for _, n := range conn.Nodes {
+			if f, ok := resolvedFieldFromParts(
+				n.ProjectV2SingleSelectField.ID, n.ProjectV2SingleSelectField.DatabaseID, n.ProjectV2SingleSelectField.Name, n.ProjectV2SingleSelectField.DataType, n.ProjectV2SingleSelectField.Options,
+				n.ProjectV2IterationField.ID, n.ProjectV2IterationField.DatabaseID, n.ProjectV2IterationField.Name, n.ProjectV2IterationField.DataType,
+				nil, 0, "", "",
+				n.ProjectV2Field.ID, n.ProjectV2Field.DatabaseID, n.ProjectV2Field.Name, n.ProjectV2Field.DataType,
+			); ok {
+				fields = append(fields, f)
+			}
+		}
+		return fields, conn.PageInfo, nil
+	}
+
+	var conn projectFieldsConnection
+	if ownerType == "org" {
+		var q projectFieldsQueryOrg
+		if err := gqlClient.Query(ctx, &q, vars); err != nil {
+			return nil, PageInfoFragment{}, err
+		}
+		conn = q.Organization.ProjectV2.Fields
+	} else {
+		var q projectFieldsQueryUser
+		if err := gqlClient.Query(ctx, &q, vars); err != nil {
+			return nil, PageInfoFragment{}, err
+		}
+		conn = q.User.ProjectV2.Fields
+	}
+	fields := make([]ResolvedField, 0, len(conn.Nodes))
+	for _, n := range conn.Nodes {
+		if f, ok := resolvedFieldFromParts(
+			n.ProjectV2SingleSelectField.ID, n.ProjectV2SingleSelectField.DatabaseID, n.ProjectV2SingleSelectField.Name, n.ProjectV2SingleSelectField.DataType, n.ProjectV2SingleSelectField.Options,
+			n.ProjectV2IterationField.ID, n.ProjectV2IterationField.DatabaseID, n.ProjectV2IterationField.Name, n.ProjectV2IterationField.DataType,
+			n.ProjectV2MultiSelectField.ID, n.ProjectV2MultiSelectField.DatabaseID, n.ProjectV2MultiSelectField.Name, n.ProjectV2MultiSelectField.DataType,
+			n.ProjectV2Field.ID, n.ProjectV2Field.DatabaseID, n.ProjectV2Field.Name, n.ProjectV2Field.DataType,
+		); ok {
+			fields = append(fields, f)
+		}
+	}
+	return fields, conn.PageInfo, nil
+}
+
 // listAllProjectFields fetches every field on a project, paginating as needed.
 func listAllProjectFields(ctx context.Context, gqlClient *githubv4.Client, owner, ownerType string, projectNumber int) ([]ResolvedField, error) {
 	all := []ResolvedField{}
 	var after *githubv4.String
+	omitMultiSelect := false
 
 	for {
 		vars := map[string]any{
@@ -105,63 +276,21 @@ func listAllProjectFields(ctx context.Context, gqlClient *githubv4.Client, owner
 			vars["after"] = after
 		}
 
-		var conn projectFieldsConnection
-		if ownerType == "org" {
-			var q projectFieldsQueryOrg
-			if err := gqlClient.Query(ctx, &q, vars); err != nil {
-				return nil, fmt.Errorf("failed to list project fields: %w", err)
-			}
-			conn = q.Organization.ProjectV2.Fields
-		} else {
-			var q projectFieldsQueryUser
-			if err := gqlClient.Query(ctx, &q, vars); err != nil {
-				return nil, fmt.Errorf("failed to list project fields: %w", err)
-			}
-			conn = q.User.ProjectV2.Fields
+		pageFields, pageInfo, err := queryProjectFieldsPage(ctx, gqlClient, ownerType, vars, omitMultiSelect)
+		if err != nil && !omitMultiSelect && isUnsupportedMultiSelectFieldSchemaError(err) {
+			omitMultiSelect = true
+			pageFields, pageInfo, err = queryProjectFieldsPage(ctx, gqlClient, ownerType, vars, true)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to list project fields: %w", err)
 		}
 
-		for _, n := range conn.Nodes {
-			switch {
-			case n.ProjectV2SingleSelectField.ID != nil:
-				opts := make([]ResolvedFieldOption, 0, len(n.ProjectV2SingleSelectField.Options))
-				for _, o := range n.ProjectV2SingleSelectField.Options {
-					opts = append(opts, ResolvedFieldOption{ID: string(o.ID), Name: string(o.Name)})
-				}
-				all = append(all, ResolvedField{
-					ID:       fmt.Sprintf("%d", n.ProjectV2SingleSelectField.DatabaseID),
-					NodeID:   fmt.Sprintf("%v", n.ProjectV2SingleSelectField.ID),
-					Name:     string(n.ProjectV2SingleSelectField.Name),
-					DataType: string(n.ProjectV2SingleSelectField.DataType),
-					Options:  opts,
-				})
-			case n.ProjectV2IterationField.ID != nil:
-				all = append(all, ResolvedField{
-					ID:       fmt.Sprintf("%d", n.ProjectV2IterationField.DatabaseID),
-					NodeID:   fmt.Sprintf("%v", n.ProjectV2IterationField.ID),
-					Name:     string(n.ProjectV2IterationField.Name),
-					DataType: string(n.ProjectV2IterationField.DataType),
-				})
-			case n.ProjectV2MultiSelectField.ID != nil:
-				all = append(all, ResolvedField{
-					ID:       fmt.Sprintf("%d", n.ProjectV2MultiSelectField.DatabaseID),
-					NodeID:   fmt.Sprintf("%v", n.ProjectV2MultiSelectField.ID),
-					Name:     string(n.ProjectV2MultiSelectField.Name),
-					DataType: string(n.ProjectV2MultiSelectField.DataType),
-				})
-			case n.ProjectV2Field.ID != nil:
-				all = append(all, ResolvedField{
-					ID:       fmt.Sprintf("%d", n.ProjectV2Field.DatabaseID),
-					NodeID:   fmt.Sprintf("%v", n.ProjectV2Field.ID),
-					Name:     string(n.ProjectV2Field.Name),
-					DataType: string(n.ProjectV2Field.DataType),
-				})
-			}
-		}
+		all = append(all, pageFields...)
 
-		if !bool(conn.PageInfo.HasNextPage) {
+		if !bool(pageInfo.HasNextPage) {
 			break
 		}
-		end := conn.PageInfo.EndCursor
+		end := pageInfo.EndCursor
 		after = &end
 	}
 

@@ -3,7 +3,11 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/internal/githubv4mock"
@@ -1060,4 +1064,195 @@ func Test_ProjectsWrite_UpdateProjectItem_NameNotFound_StructuredError(t *testin
 	require.NoError(t, json.Unmarshal([]byte(textContent.Text), &msg))
 	assert.Equal(t, "field_not_found", msg["error"])
 	assert.Equal(t, "Doesnt Exist", msg["name"])
+}
+
+func fieldsPageResponse(ownerKey string, nodes []map[string]any, hasNextPage bool, endCursor string) map[string]any {
+	return map[string]any{
+		ownerKey: map[string]any{
+			"projectV2": map[string]any{
+				"fields": map[string]any{
+					"nodes": nodes,
+					"pageInfo": map[string]any{
+						"hasNextPage":     hasNextPage,
+						"hasPreviousPage": false,
+						"startCursor":     "",
+						"endCursor":       endCursor,
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestIsUnsupportedMultiSelectFieldSchemaError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil error", err: nil, want: false},
+		{name: "GHES can't wording", err: errors.New("No such type ProjectV2MultiSelectField, so it can't be a fragment condition"), want: true},
+		{name: "GHES cannot wording", err: errors.New("No such type ProjectV2MultiSelectField, so it cannot be a fragment condition"), want: true},
+		{name: "Unknown type", err: errors.New(`Unknown type "ProjectV2MultiSelectField".`), want: true},
+		{name: "isn't a defined type", err: errors.New("ProjectV2MultiSelectField isn't a defined type"), want: true},
+		{name: "is not a defined type", err: errors.New("ProjectV2MultiSelectField is not a defined type"), want: true},
+		{name: "fragment cannot be spread", err: errors.New("Fragment cannot be spread here on ProjectV2MultiSelectField"), want: true},
+		{name: "can never be of type", err: errors.New("Fragment on ProjectV2MultiSelectField can never be of type ProjectV2FieldConfiguration"), want: true},
+		{name: "different missing type", err: errors.New("No such type ProjectV2SingleSelectField, so it can't be a fragment condition"), want: false},
+		{name: "unrelated org error", err: errors.New("Could not resolve to an Organization with the login of 'missing'."), want: false},
+		{name: "auth error", err: errors.New("Resource not accessible by integration"), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isUnsupportedMultiSelectFieldSchemaError(tt.err))
+		})
+	}
+}
+
+func TestListAllProjectFields_MultiSelectSchemaFallback_Org(t *testing.T) {
+	mocked := githubv4mock.NewMockedHTTPClient(
+		githubv4mock.NewQueryMatcher(
+			projectFieldsQueryOrg{},
+			fieldsQueryVars("octo-org", 1),
+			githubv4mock.ErrorResponse("No such type ProjectV2MultiSelectField, so it can't be a fragment condition"),
+		),
+		githubv4mock.NewQueryMatcher(
+			projectFieldsQueryOrgCompat{},
+			fieldsQueryVars("octo-org", 1),
+			githubv4mock.DataResponse(fieldsPageResponse("organization", []map[string]any{
+				statusFieldNode("PVTSSF_1", 101, "Status", []map[string]any{
+					{"id": "OPT_todo", "name": "Todo"},
+					{"id": "OPT_done", "name": "Done"},
+				}),
+				iterationFieldNode("PVTIF_2", 102, "Sprint"),
+				genericFieldNode("PVTF_3", 103, "Notes", "TEXT"),
+			}, false, "")),
+		),
+	)
+	gql := githubv4.NewClient(mocked)
+
+	fields, err := listAllProjectFields(context.Background(), gql, "octo-org", "org", 1)
+	require.NoError(t, err)
+	assert.Equal(t, []ResolvedField{
+		{
+			ID:       "101",
+			NodeID:   "PVTSSF_1",
+			Name:     "Status",
+			DataType: "SINGLE_SELECT",
+			Options: []ResolvedFieldOption{
+				{ID: "OPT_todo", Name: "Todo"},
+				{ID: "OPT_done", Name: "Done"},
+			},
+		},
+		{ID: "102", NodeID: "PVTIF_2", Name: "Sprint", DataType: "ITERATION", Options: []ResolvedFieldOption{}},
+		{ID: "103", NodeID: "PVTF_3", Name: "Notes", DataType: "TEXT", Options: []ResolvedFieldOption{}},
+	}, fields)
+}
+
+func TestListAllProjectFields_MultiSelectSchemaFallback_User(t *testing.T) {
+	mocked := githubv4mock.NewMockedHTTPClient(
+		githubv4mock.NewQueryMatcher(
+			projectFieldsQueryUser{},
+			fieldsQueryVars("octocat", 2),
+			githubv4mock.ErrorResponse("No such type ProjectV2MultiSelectField, so it can't be a fragment condition"),
+		),
+		githubv4mock.NewQueryMatcher(
+			projectFieldsQueryUserCompat{},
+			fieldsQueryVars("octocat", 2),
+			githubv4mock.DataResponse(fieldsPageResponse("user", []map[string]any{
+				statusFieldNode("PVTSSF_u1", 201, "Status", []map[string]any{
+					{"id": "OPT_open", "name": "Open"},
+				}),
+				genericFieldNode("PVTF_u2", 202, "Priority", "TEXT"),
+			}, false, "")),
+		),
+	)
+	gql := githubv4.NewClient(mocked)
+
+	fields, err := listAllProjectFields(context.Background(), gql, "octocat", "user", 2)
+	require.NoError(t, err)
+	assert.Equal(t, []ResolvedField{
+		{
+			ID:       "201",
+			NodeID:   "PVTSSF_u1",
+			Name:     "Status",
+			DataType: "SINGLE_SELECT",
+			Options:  []ResolvedFieldOption{{ID: "OPT_open", Name: "Open"}},
+		},
+		{ID: "202", NodeID: "PVTF_u2", Name: "Priority", DataType: "TEXT", Options: []ResolvedFieldOption{}},
+	}, fields)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestListAllProjectFields_MultiSelectSchemaFallback_PaginationReusesCompatQuery(t *testing.T) {
+	var seenHasMultiSelect []bool
+	var seenAfter []any
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			var payload struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			require.NoError(t, json.Unmarshal(body, &payload))
+
+			hasMulti := strings.Contains(payload.Query, "ProjectV2MultiSelectField")
+			seenHasMultiSelect = append(seenHasMultiSelect, hasMulti)
+			seenAfter = append(seenAfter, payload.Variables["after"])
+
+			var resp githubv4mock.GQLResponse
+			switch {
+			case hasMulti:
+				resp = githubv4mock.ErrorResponse("No such type ProjectV2MultiSelectField, so it can't be a fragment condition")
+			case payload.Variables["after"] == nil:
+				resp = githubv4mock.DataResponse(fieldsPageResponse("organization", []map[string]any{
+					genericFieldNode("PVTF_p1", 301, "First", "TEXT"),
+				}, true, "cursor1"))
+			default:
+				resp = githubv4mock.DataResponse(fieldsPageResponse("organization", []map[string]any{
+					iterationFieldNode("PVTIF_p2", 302, "Second"),
+				}, false, ""))
+			}
+
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", "application/json")
+			require.NoError(t, json.NewEncoder(w).Encode(resp))
+			return w.Result(), nil
+		}),
+	}
+	gql := githubv4.NewClient(httpClient)
+
+	fields, err := listAllProjectFields(context.Background(), gql, "octo-org", "org", 3)
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true, false, false}, seenHasMultiSelect)
+	assert.Equal(t, []any{nil, nil, "cursor1"}, seenAfter)
+	assert.Equal(t, []ResolvedField{
+		{ID: "301", NodeID: "PVTF_p1", Name: "First", DataType: "TEXT", Options: []ResolvedFieldOption{}},
+		{ID: "302", NodeID: "PVTIF_p2", Name: "Second", DataType: "ITERATION", Options: []ResolvedFieldOption{}},
+	}, fields)
+}
+
+func TestListAllProjectFields_UnrelatedErrorDoesNotRetry(t *testing.T) {
+	mocked := githubv4mock.NewMockedHTTPClient(
+		githubv4mock.NewQueryMatcher(
+			projectFieldsQueryOrg{},
+			fieldsQueryVars("missing", 1),
+			githubv4mock.ErrorResponse("Could not resolve to an Organization with the login of 'missing'."),
+		),
+	)
+	counting := &requestCountingTransport{inner: mocked.Transport}
+	mocked.Transport = counting
+	gql := githubv4.NewClient(mocked)
+
+	_, err := listAllProjectFields(context.Background(), gql, "missing", "org", 1)
+	require.ErrorContains(t, err, "Could not resolve to an Organization with the login of 'missing'.")
+	assert.Equal(t, 1, counting.count)
 }
