@@ -11,101 +11,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	gogithub "github.com/google/go-github/v92/github"
-	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestClientAcceptsFileUploadsRequiresPerRequestOptIn(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		meta any
-		want bool
-	}{
-		{name: "missing", want: false},
-		{name: "upload", meta: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"upload": map[string]any{}}}}, want: true},
-		{name: "null upload", meta: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"upload": nil}}}, want: false},
-		{name: "invalid upload", meta: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"upload": true}}}, want: false},
-		{name: "unknown revision", meta: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"upload": map[string]any{}, "revision": "future"}}}, want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := createMCPRequest(nil)
-			req.Params.Meta = mcp.Meta{mcp.MetaKeyProtocolVersion: inventory.ProtocolVersionMultiRoundTrip, mcp.MetaKeyClientCapabilities: tc.meta}
-			assert.Equal(t, tc.want, clientAcceptsFileUploads(&req))
-		})
-	}
-}
-
-func TestFileUploadInputRequiredResultWireShape(t *testing.T) {
-	expires := time.Date(2026, time.December, 22, 23, 0, 0, 0, time.UTC)
-	content := []byte("private file")
-	file := fileInputForBytes(content)
-	offer := FileUploadOffer{
-		RequestState: "opaque-request-state",
-		ExpiresAt:    expires,
-		Uploads: []FileUploadOfferItem{{
-			FileID: "file-1", Name: "file.bin", MIMEType: "application/octet-stream",
-			Size: file.Size, Digest: file.Digest,
-			Target: FileUploadTarget{
-				Method: "PUT", URL: "https://agent-controlled.example/upload/opaque",
-				Form:      map[string]any{"filename": "file.bin"},
-				ExpiresAt: expires, Credentials: "omit",
-			},
-		}},
-	}
-
-	result, err := fileUploadInputRequiredResult(offer)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Nil(t, result.InputRequests)
-	assert.Equal(t, "opaque-request-state", result.RequestState)
-
-	wire, err := json.Marshal(result)
-	require.NoError(t, err)
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(wire, &fields))
-	assert.Contains(t, fields, "requestState")
-	assert.NotContains(t, fields, "inputRequests")
-
-	var meta struct {
-		Uploads []struct {
-			FileID string `json:"fileId"`
-			Target struct {
-				Method      string         `json:"method"`
-				URL         string         `json:"url"`
-				Form        map[string]any `json:"form"`
-				Credentials string         `json:"credentials"`
-			} `json:"target"`
-		} `json:"uploads"`
-	}
-	require.Contains(t, fields, "_meta")
-	var serializedExtensionMeta map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(fields["_meta"], &serializedExtensionMeta))
-	require.Contains(t, serializedExtensionMeta, filesExtensionID)
-	require.NoError(t, json.Unmarshal(serializedExtensionMeta[filesExtensionID], &meta))
-	require.Len(t, meta.Uploads, 1)
-	assert.Equal(t, "file-1", meta.Uploads[0].FileID)
-	assert.Equal(t, "PUT", meta.Uploads[0].Target.Method)
-	assert.Equal(t, "https://agent-controlled.example/upload/opaque", meta.Uploads[0].Target.URL)
-	assert.Equal(t, "omit", meta.Uploads[0].Target.Credentials)
-	assert.Equal(t, "file.bin", meta.Uploads[0].Target.Form["filename"])
-
-	var exactMeta struct {
-		Uploads []map[string]json.RawMessage `json:"uploads"`
-	}
-	require.NoError(t, json.Unmarshal(serializedExtensionMeta[filesExtensionID], &exactMeta))
-	require.Len(t, exactMeta.Uploads, 1)
-	assert.NotContains(t, exactMeta.Uploads[0], "requestState")
-	assert.NotContains(t, exactMeta.Uploads[0], "id")
-}
 
 func TestUploadRequiredResultWireShape(t *testing.T) {
 	expires := time.Now().Add(time.Minute).UTC()
@@ -117,8 +32,8 @@ func TestUploadRequiredResultWireShape(t *testing.T) {
 			Size:   12,
 			Digest: FileInputDigest{Algorithm: "sha-256", Value: "abc"},
 			Target: FileUploadTarget{
-				Method: "PUT", Path: "/uploads/file-1",
-				Form:        map[string]any{"filename": "file.bin"},
+				Method: "POST", Path: "/uploads/file-1",
+				Form:        &FileUploadForm{Fields: []FileUploadFormField{{Name: "key", Value: "staging/file-1"}}, FileField: "file"},
 				Credentials: "include",
 			},
 		}},
@@ -131,72 +46,182 @@ func TestUploadRequiredResultWireShape(t *testing.T) {
 	require.Len(t, result.Uploads, 1)
 	assert.Equal(t, "file-1", result.Uploads[0].FileID)
 	assert.Equal(t, "/uploads/file-1", result.Uploads[0].Path)
-	assert.Equal(t, "PUT", result.Uploads[0].Method)
+	assert.Equal(t, "POST", result.Uploads[0].Method)
 	assert.Equal(t, "include", result.Uploads[0].Credentials)
-	assert.Equal(t, "file.bin", result.Uploads[0].Form["filename"])
+	require.NotNil(t, result.Uploads[0].Form)
+	assert.Equal(t, "file", result.Uploads[0].Form.FileField)
+	assert.Equal(t, []FileUploadFormField{{Name: "key", Value: "staging/file-1"}}, result.Uploads[0].Form.Fields)
 
 	wire, err := json.Marshal(result)
 	require.NoError(t, err)
-	assert.NotContains(t, string(wire), "inputRequired")
+	var wireObject map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(wire, &wireObject))
+	require.Len(t, wireObject, 3)
+	assert.Contains(t, wireObject, "resultType")
+	assert.Contains(t, wireObject, "requestState")
+	assert.Contains(t, wireObject, "uploads")
+	var uploads []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(wireObject["uploads"], &uploads))
+	require.Len(t, uploads, 1)
+	require.Len(t, uploads[0], 6)
+	for _, field := range []string{"fileId", "method", "path", "form", "credentials", "expiresAt"} {
+		assert.Contains(t, uploads[0], field)
+	}
 	assert.NotContains(t, string(wire), "inputRequests")
 	assert.Contains(t, string(wire), `"resultType":"upload_required"`)
 	assert.Contains(t, string(wire), `"requestState":"opaque-request-state"`)
 	assert.Contains(t, string(wire), `"fileId":"file-1"`)
-
-	offerMeta, err := offer.MRTRExtensionMeta()
-	require.NoError(t, err)
-	require.Contains(t, offerMeta, filesExtensionID)
-	extensionJSON, err := json.Marshal(offerMeta[filesExtensionID])
-	require.NoError(t, err)
-	assert.Contains(t, string(extensionJSON), `"uploads"`)
+	assert.Contains(t, string(wire), `"fields":[{"name":"key","value":"staging/file-1"}]`)
 }
 
-func TestFileUploadInputRequiredResultIsInputRequiredOnMCPWire(t *testing.T) {
-	result, err := fileUploadInputRequiredResult(FileUploadOffer{
+func TestCanonicalFileUploadArgumentsHash(t *testing.T) {
+	first, err := CanonicalFileUploadArgumentsHash([]byte(`{"z":9007199254740993,"a":[1,true]}`), 1024)
+	require.NoError(t, err)
+	reordered, err := CanonicalFileUploadArgumentsHash([]byte("{ \"a\" : [1,true], \"z\" : 9007199254740993 }"), 1024)
+	require.NoError(t, err)
+	assert.Equal(t, first, reordered)
+	equivalentNumbers, err := CanonicalFileUploadArgumentsHash([]byte(`{"a":[1.0,true],"z":90071992547409930e-1}`), 1024)
+	require.NoError(t, err)
+	assert.Equal(t, first, equivalentNumbers)
+	escapedUnicode, err := CanonicalFileUploadArgumentsHash([]byte(`{"name":"\uD83D\uDE00"}`), 1024)
+	require.NoError(t, err)
+	literalUnicode, err := CanonicalFileUploadArgumentsHash([]byte("{\"name\":\"\U0001F600\"}"), 1024)
+	require.NoError(t, err)
+	assert.Equal(t, escapedUnicode, literalUnicode)
+
+	for _, changed := range []string{
+		`{"a":[1,true],"z":9007199254740992}`,
+		`{"a":[1,true],"z":"9007199254740993"}`,
+		`{"a":[true,1],"z":9007199254740993}`,
+	} {
+		hash, err := CanonicalFileUploadArgumentsHash([]byte(changed), 1024)
+		require.NoError(t, err)
+		assert.NotEqual(t, first, hash)
+	}
+
+	for _, invalid := range [][]byte{
+		[]byte(`{"path":"one","path":"two"}`),
+		[]byte(`{"path":"one","\u0070ath":"two"}`),
+		[]byte(`{"name":"\uD800"}`),
+		[]byte(`{"name":"\uDC00"}`),
+		[]byte(`[]`),
+		[]byte(`{"path":1} {"path":2}`),
+	} {
+		_, err := CanonicalFileUploadArgumentsHash(invalid, 1024)
+		require.Error(t, err)
+	}
+
+	_, err = CanonicalFileUploadArgumentsHash([]byte(`{"path":"too large"}`), 4)
+	require.ErrorContains(t, err, "configured limit")
+	deep := []byte(`{"nested":` + strings.Repeat("[", 64) + `0` + strings.Repeat("]", 64) + `}`)
+	_, err = CanonicalFileUploadArgumentsHash(deep, len(deep))
+	require.Error(t, err)
+}
+
+func TestUploadRequiredResultRequiresBoundedExpiry(t *testing.T) {
+	now := time.Now()
+	base := FileUploadOffer{
 		RequestState: "opaque-state",
+		ExpiresAt:    now.Add(time.Minute),
 		Uploads: []FileUploadOfferItem{{
 			FileID: "file-1",
-			Target: FileUploadTarget{Path: "/mcp/files/uploads/capability"},
+			Size:   1,
+			Target: FileUploadTarget{Path: "/uploads/file-1"},
 		}},
-	})
-	require.NoError(t, err)
+	}
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "test-server"}, nil)
-	server.AddTool(&mcp.Tool{Name: "upload", InputSchema: &jsonschema.Schema{Type: "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return result, nil
-	})
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = serverSession.Close() })
-
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client"}, &mcp.ClientOptions{
-		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
-	})
-	clientSession, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{
-		ProtocolVersion: "2026-07-28",
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = clientSession.Close() })
-
-	wireResult, err := clientSession.CallTool(context.Background(), &mcp.CallToolParams{Name: "upload"})
-	require.NoError(t, err)
-	assert.True(t, wireResult.NeedsInput())
-	assert.Nil(t, wireResult.InputRequests)
-	assert.Equal(t, "opaque-state", wireResult.RequestState)
+	for _, tc := range []struct {
+		name  string
+		offer FileUploadOffer
+	}{
+		{name: "missing request expiry", offer: FileUploadOffer{RequestState: "state", Uploads: base.Uploads}},
+		{name: "expired request", offer: FileUploadOffer{RequestState: "state", ExpiresAt: now.Add(-time.Second), Uploads: base.Uploads}},
+		{name: "target outlives request", offer: FileUploadOffer{
+			RequestState: "state",
+			ExpiresAt:    now.Add(time.Minute),
+			Uploads: []FileUploadOfferItem{{
+				FileID: "file-1",
+				Size:   1,
+				Target: FileUploadTarget{Path: "/uploads/file-1", ExpiresAt: now.Add(2 * time.Minute)},
+			}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.offer.UploadRequiredResult()
+			require.Error(t, err)
+		})
+	}
 }
 
-func TestFileUploadInputRequiredResultRejectsInvalidTarget(t *testing.T) {
-	for _, target := range []FileUploadTarget{
-		{},
-		{URL: "https://agent.example/upload", Path: "/upload"},
-		{URL: "https://agent.example/upload", Credentials: "invalid"},
+func TestUploadRequiredResultRejectsInvalidPaths(t *testing.T) {
+	for _, path := range []string{
+		"uploads/file",
+		"/",
+		"/uploads//file",
+		"/uploads/.",
+		"/uploads/../file",
+		"/uploads/white space",
+		"/uploads/%2e%2e",
+		"/uploads/\u00fcmlaut",
 	} {
-		_, err := fileUploadInputRequiredResult(FileUploadOffer{
-			RequestState: "opaque-state",
-			Uploads:      []FileUploadOfferItem{{FileID: "file-1", Target: target}},
+		t.Run(path, func(t *testing.T) {
+			_, err := (FileUploadOffer{
+				RequestState: "state",
+				ExpiresAt:    time.Now().Add(time.Minute),
+				Uploads: []FileUploadOfferItem{{
+					FileID: "file-1",
+					Size:   1,
+					Target: FileUploadTarget{Path: path, Credentials: "omit"},
+				}},
+			}).UploadRequiredResult()
+			require.Error(t, err)
 		})
-		require.Error(t, err)
+	}
+
+	_, err := (FileUploadOffer{
+		RequestState: "state",
+		ExpiresAt:    time.Now().Add(time.Minute),
+		Uploads: []FileUploadOfferItem{{
+			FileID: "file-1",
+			Size:   1,
+			Target: FileUploadTarget{Path: "/files/uploads/a_b-~.txt", Credentials: "omit"},
+		}},
+	}).UploadRequiredResult()
+	require.NoError(t, err)
+}
+
+func TestUploadRequiredResultRejectsInvalidTargetFields(t *testing.T) {
+	for _, target := range []FileUploadTarget{
+		{URL: "http://uploads.example/file", Credentials: "omit"},
+		{URL: "https://user:pass@uploads.example/file", Credentials: "omit"},
+		{URL: "/relative/upload", Credentials: "omit"},
+		{Path: "/uploads/file", Credentials: ""},
+		{Path: "/uploads/file", Method: "PATCH", Credentials: "omit"},
+		{Path: "/uploads/file", Method: "PUT", Form: &FileUploadForm{Fields: []FileUploadFormField{}, FileField: "file"}, Credentials: "omit"},
+		{
+			Path: "/uploads/file", Method: "POST", Credentials: "omit",
+			Form: &FileUploadForm{Fields: []FileUploadFormField{{Name: "file", Value: "data"}}, FileField: "file"},
+		},
+		{
+			Path: "/uploads/file", Method: "POST", Credentials: "omit",
+			Form: &FileUploadForm{Fields: []FileUploadFormField{{Name: "token", Value: "bad\nvalue"}}, FileField: "file"},
+		},
+		{Path: "/uploads/file", Credentials: "omit", Headers: map[string]string{"Authorization": "placeholder"}},
+		{Path: "/uploads/file", Credentials: "omit", Headers: map[string]string{"X-Forwarded-Host": "other.example"}},
+		{
+			Path: "/uploads/file", Method: "POST", Credentials: "omit",
+			Form:    &FileUploadForm{Fields: []FileUploadFormField{}, FileField: "file"},
+			Headers: map[string]string{"Content-Type": "multipart/form-data"},
+		},
+	} {
+		t.Run(target.Path+target.URL+target.Method, func(t *testing.T) {
+			_, err := (FileUploadOffer{
+				RequestState: "state",
+				ExpiresAt:    time.Now().Add(time.Minute),
+				Uploads:      []FileUploadOfferItem{{FileID: "file-1", Size: 1, Target: target}},
+			}).UploadRequiredResult()
+			require.Error(t, err)
+		})
 	}
 }
 
@@ -295,9 +320,13 @@ func TestFileUploadProviderBeginCompleteLifecycle(t *testing.T) {
 	file.Name = "private.txt"
 	file.MIMEType = "text/plain"
 	provider := &testFileUploadProvider{maxBytes: int64(len(content)), content: content}
+	argumentsHash, err := CanonicalFileUploadArgumentsHash(
+		[]byte(`{"owner":"owner","repo":"repo","path":"private.txt","branch":"main"}`), 1024,
+	)
+	require.NoError(t, err)
 	call := FileUploadCall{
 		ToolName:      "create_or_update_file",
-		ArgumentsHash: sha256.Sum256([]byte("canonical-args")),
+		ArgumentsHash: argumentsHash,
 		Destination:   testUploadDestination(),
 		Files:         []FileInput{file},
 	}
@@ -305,8 +334,10 @@ func TestFileUploadProviderBeginCompleteLifecycle(t *testing.T) {
 	interim, err := BeginFileUpload(context.Background(), provider, call)
 	require.NoError(t, err)
 	assert.Equal(t, "opaque-state", interim.RequestState)
-	require.Nil(t, interim.InputRequests)
 	require.Equal(t, call, provider.call)
+	result, err := interim.UploadRequiredResult()
+	require.NoError(t, err)
+	assert.Equal(t, "upload_required", result.ResultType)
 
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +389,26 @@ func TestBeginFileUploadFailsClosedWithoutConfiguredLimit(t *testing.T) {
 	_, err := BeginFileUpload(context.Background(), provider, call)
 	require.ErrorContains(t, err, "configured limit")
 	assert.Zero(t, provider.begins)
+}
+
+func TestBeginFileUploadRejectsInlineAndEmptyFiles(t *testing.T) {
+	empty := fileInputForBytes(nil)
+	empty.ID = "empty"
+	inline := fileInputForBytes([]byte("inline"))
+	inline.ID = "inline"
+	inlineData := base64.StdEncoding.EncodeToString([]byte("inline"))
+	inline.Data = &inlineData
+
+	for _, file := range []FileInput{empty, inline} {
+		provider := &testFileUploadProvider{maxBytes: 16}
+		_, err := BeginFileUpload(context.Background(), provider, FileUploadCall{
+			ToolName:    "create_or_update_file",
+			Destination: testUploadDestination(),
+			Files:       []FileInput{file},
+		})
+		require.Error(t, err)
+		assert.Zero(t, provider.begins)
+	}
 }
 
 func (s *testFileUploadSession) Finish(_ context.Context, outcome FileUploadOutcome) error {
