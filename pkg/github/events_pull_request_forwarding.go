@@ -8,6 +8,20 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
 
+func init() {
+	registerEventForwarding(forwardedArea{
+		webhooks: []string{"pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"},
+		targets: map[string]forwardedTarget{
+			EventPullRequestLifecycleChange:     forwardedPullTarget,
+			EventPullRequestReviewChange:        forwardedPullTarget,
+			EventPullRequestTimelineChange:      forwardedPullTarget,
+			EventPullRequestStateChange:         forwardedPullTarget,
+			EventPullRequestReviewCommentChange: forwardedPullTarget,
+		},
+		subjects: pullDeliverySubjects,
+	})
+}
+
 func forwardedPullTarget(sub events.Subscription) (string, string, string, bool) {
 	args, ok := sub.Arguments.(PullRequestEventArgs)
 	return args.Owner, args.Repo, sub.Event + ":" + strconv.Itoa(args.PullNumber), ok

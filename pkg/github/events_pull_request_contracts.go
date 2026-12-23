@@ -112,8 +112,8 @@ var (
 
 func pullEventContract(name, description string, payload *jsonschema.Schema) *events.Contract {
 	input := objectSchema(map[string]*jsonschema.Schema{
-		"owner": {Type: "string", Extra: map[string]any{"x-mcp-header": "owner"}},
-		"repo":  {Type: "string", Extra: map[string]any{"x-mcp-header": "repo"}},
+		"owner": withMCPHeader(stringSchema(""), "owner"),
+		"repo":  withMCPHeader(stringSchema(""), "repo"),
 	}, "owner", "repo")
 	if name != EventPullRequestLifecycleChange {
 		input.Properties["pull_number"] = &jsonschema.Schema{Type: "integer", Minimum: new(float64(1))}

@@ -13,6 +13,27 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: PullRequestLifecycleChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+			{contract: PullRequestReviewChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+			{contract: PullRequestTimelineChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+			{contract: PullRequestStateChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+			{contract: PullRequestReviewCommentChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+		},
+		rest: func(client eventsClientFunc) EventBackends {
+			return EventBackends{
+				EventPullRequestLifecycleChange:     {Poller: newRESTPullPoller(client, pollPullLifecycle)},
+				EventPullRequestReviewChange:        {Poller: newRESTPullPoller(client, pollPullReviews)},
+				EventPullRequestTimelineChange:      {Poller: newRESTPullPoller(client, pollPullTimeline)},
+				EventPullRequestStateChange:         {Poller: newRESTPullPoller(client, pollPullState)},
+				EventPullRequestReviewCommentChange: {Poller: newRESTPullPoller(client, pollPullComments)},
+			}
+		},
+	})
+}
+
 // A pullPoll exists for one request. Only positions and HTTP validators, never
 // cached API data or credentials, are carried between polls.
 type pullPoll struct {

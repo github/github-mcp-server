@@ -58,16 +58,19 @@ func TestPullEventContracts(t *testing.T) {
 func TestPullEventDiscovery(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
-	opts := eventsServerOptions{toolsets: []string{"pull_requests"}}
+	names := []string{EventPullRequestLifecycleChange, EventPullRequestReviewChange, EventPullRequestTimelineChange,
+		EventPullRequestStateChange, EventPullRequestReviewCommentChange}
+	opts := eventsServerOptions{toolsets: []string{"pull_requests"}, tune: onlyEvents(client, nil, names...)}
 	assert.Empty(t, listedEvents(t, newEventsServer(t, client, opts)))
 	opts.flags = []string{FeatureFlagEvents}
 	opts.method = events.MethodList
-	assert.ElementsMatch(t, []string{EventPullRequestLifecycleChange, EventPullRequestReviewChange, EventPullRequestTimelineChange,
-		EventPullRequestStateChange, EventPullRequestReviewCommentChange}, listedEvents(t, newEventsServer(t, client, opts)))
+	assert.ElementsMatch(t, names, listedEvents(t, newEventsServer(t, client, opts)))
 	opts.lockdown = true
 	assert.Empty(t, listedEvents(t, newEventsServer(t, client, opts)))
 	opts.lockdown = false
-	opts.tune = func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"pull_request_read"}) }
+	opts.tune = onlyEvents(client, func(_ *MCPServerConfig, b *inventory.Builder) {
+		b.WithExcludeTools([]string{"pull_request_read"})
+	}, names...)
 	assert.Empty(t, listedEvents(t, newEventsServer(t, client, opts)))
 }
 
@@ -329,6 +332,7 @@ func TestPullEventForwarding(t *testing.T) {
 		{"pull_request", "synchronize", 9, state},
 		{"pull_request", "auto_merge_enabled", 9, state},
 	} {
+		assert.Contains(t, ForwardedWebhookEvents, tc.event)
 		body := fmt.Sprintf(`{"action":%q,"pull_request":{"number":%d,"title":"not from REST"}}`, tc.action, tc.number)
 		ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: tc.event, Body: []byte(body)})
 		assert.Empty(t, tc.wake.poll(0, 0).Events)

@@ -1,6 +1,6 @@
 # Pull request events
 
-Enable [MCP events](feature-flags.md#mcp-events) and the `pull_requests` toolset.
+Enable [MCP events](../feature-flags.md#mcp-events) and the `pull_requests` toolset.
 These poll-only events require `pull_request_read` and are unavailable in
 lockdown mode. Start with a null cursor, read current state with the tool, then
 poll using the returned cursor. For example, to watch reviews on PR 9:
@@ -43,7 +43,7 @@ number) and `action`. They omit titles, bodies, actors and branch names.
   of 100 items per poll. Lifecycle polls look up at most five additional PRs to
   resolve IDs. Drain `hasMore` promptly and re-read state if `truncated` is set,
   for example when activity pushes a cursor outside a newest-first window.
-- With [forwarding](feature-flags.md#webhook-forwarding-stdio-optional), pull
+- With [forwarding](../feature-flags.md#webhook-forwarding-stdio-optional), pull
   request, review, review comment and review thread webhooks are wake-up hints
   only. Thread resolution may affect mergeability. Changes without a matching
   delivery, such as a change in checks, may wait for periodic reconciliation.
