@@ -14,5 +14,5 @@ func NewInventory(t translations.TranslationHelperFunc, opts ...ToolOption) *inv
 	return inventory.NewBuilder().
 		SetTools(AllTools(t, opts...)).
 		SetResources(AllResources(t)).
-		SetPrompts(AllPrompts(t))
+		SetPrompts(PromptsForHost(t, newToolConfig(opts).hostType))
 }

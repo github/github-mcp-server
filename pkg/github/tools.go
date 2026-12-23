@@ -222,10 +222,13 @@ func newToolConfig(opts []ToolOption) toolConfig {
 // AllTools returns all tools with their embedded toolset metadata.
 // Tool functions return ServerTool directly with toolset info.
 func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []inventory.ServerTool {
-	copilotReview := RequestCopilotReview(t)
-	if newToolConfig(opts).hostType == utils.HostTypeGHES {
-		// Keep the name valid in explicit tool lists, even when the host lacks Copilot review.
-		copilotReview.Enabled = func(context.Context) (bool, error) { return false, nil }
+	host := newToolConfig(opts).hostType
+	cloudOnly := func(tool inventory.ServerTool) inventory.ServerTool {
+		if host == utils.HostTypeGHES {
+			// Keep names valid in explicit tool lists while disabling unsupported tools.
+			tool.Enabled = func(context.Context) (bool, error) { return false, nil }
+		}
+		return tool
 	}
 	return withCSVOutput([]inventory.ServerTool{
 		// Context tools
@@ -306,8 +309,8 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		AddReplyToPullRequestComment(t),
 
 		// Copilot tools
-		AssignCopilotToIssue(t),
-		copilotReview,
+		cloudOnly(AssignCopilotToIssue(t)),
+		cloudOnly(RequestCopilotReview(t)),
 		ListAutomations(t),
 		GetAutomation(t),
 		ListAutomationRevisions(t),
@@ -327,7 +330,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetCopilotTaskStatus(t),
 
 		// Copilot issue intents (non-default, opt-in)
-		AssignCopilotToIssueWithIntent(t),
+		cloudOnly(AssignCopilotToIssueWithIntent(t)),
 
 		// Code quality tools
 		GetCodeQualityFinding(t),
