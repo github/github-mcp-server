@@ -1,11 +1,21 @@
 package github
 
 import (
-	"maps"
-
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
+
+func init() {
+	registerEventArea(eventArea{
+		definitions: securityEventDefinitions,
+		rest:        restSecurityEventBackends,
+	})
+	registerEventForwarding(forwardedArea{
+		webhooks: securityWebhookEvents,
+		targets:  securityForwardedTargets,
+		subjects: securityDeliverySubjects,
+	})
+}
 
 // restSecurityEventBackends polls the GitHub REST API for the security events.
 // The backends share one fetcher, so subscriptions that read the same list,
@@ -45,10 +55,10 @@ var securityEventDefinitions = []eventDefinition{
 // Webhook subjects of the security events, which tie a delivery to the
 // subscriptions it may have changed.
 const (
-	subjectCodeScanning       = "code_scanning"
-	subjectSecretScanning     = "secret_scanning"
-	subjectDependabot         = "dependabot"
-	subjectRepositoryAdvisory = "repository_advisory"
+	subjectCodeScanning       = "security:code_scanning"
+	subjectSecretScanning     = "security:secret_scanning"
+	subjectDependabot         = "security:dependabot"
+	subjectRepositoryAdvisory = "security:repository_advisory"
 )
 
 // securityWebhookEvents are the webhook events that signal a change to the
@@ -77,25 +87,20 @@ var securityForwardedTargets = map[string]forwardedTarget{
 	EventRepositoryAdvisoryChanged:         repositoryTarget(subjectRepositoryAdvisory),
 }
 
-// securityDeliverySubject names what a delivery of a security webhook may have
+// securityDeliverySubjects names what a delivery of a security webhook may have
 // changed. Every action of these webhooks can change a list, and a needless
-// read costs one conditional request, so none is filtered out.
-func securityDeliverySubject(d webhookforward.Delivery) (string, bool) {
+// read costs one conditional request, so none is filtered out. Other
+// deliveries name nothing.
+func securityDeliverySubjects(d webhookforward.Delivery) []string {
 	switch d.Event {
 	case "code_scanning_alert":
-		return subjectCodeScanning, true
+		return []string{subjectCodeScanning}
 	case "secret_scanning_alert":
-		return subjectSecretScanning, true
+		return []string{subjectSecretScanning}
 	case "dependabot_alert":
-		return subjectDependabot, true
+		return []string{subjectDependabot}
 	case "repository_advisory":
-		return subjectRepositoryAdvisory, true
+		return []string{subjectRepositoryAdvisory}
 	}
-	return "", false
-}
-
-func init() {
-	eventDefinitions = append(eventDefinitions, securityEventDefinitions...)
-	ForwardedWebhookEvents = append(ForwardedWebhookEvents, securityWebhookEvents...)
-	maps.Copy(forwardedTargets, securityForwardedTargets)
+	return nil
 }

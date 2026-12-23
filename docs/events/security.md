@@ -1,6 +1,6 @@
 # MCP events: security
 
-The security events extend the [MCP events](feature-flags.md#mcp-events)
+The security events extend the [MCP events](../feature-flags.md#mcp-events)
 (`events` feature flag, off by default) with the lifecycle of the alerts and
 advisories that the security toolsets read, so an agent can wait for "a code
 scanning alert on this repository was fixed" instead of looping over a list
@@ -130,7 +130,8 @@ endpoint reports without a `ref`. Use `appeared_in_branch` for other refs.
 
 ## Webhook forwarding
 
-With the optional `events_forwarding` flag, the repository webhook the stdio
+With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional)
+(the optional `events_forwarding` flag), the repository webhook the stdio
 server creates also subscribes to `code_scanning_alert`, `secret_scanning_alert`,
 `dependabot_alert` and `repository_advisory`. A delivery of any action of these
 events marks the matching subscriptions of that repository as possibly changed,

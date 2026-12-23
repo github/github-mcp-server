@@ -199,10 +199,12 @@ func newItem(fields map[string]any, mods ...itemMod) map[string]any {
 	return fields
 }
 
-func with(field string, value any) itemMod { return func(m map[string]any) { m[field] = value } }
+func securityWith(field string, value any) itemMod {
+	return func(m map[string]any) { m[field] = value }
+}
 
 // changedAt sets when the list says an item last changed.
-func changedAt(t time.Time) itemMod { return with("updated_at", fixtureTime(t)) }
+func changedAt(t time.Time) itemMod { return securityWith("updated_at", fixtureTime(t)) }
 
 // closedAs closes an alert at t, in the way its family records it.
 func closedAs(state, timeField string, t time.Time) itemMod {
@@ -498,7 +500,7 @@ func TestCodeScanningAlertChangedReportsEveryTransition(t *testing.T) {
 	h.api.setItems(codeScanningPath, "updated_at",
 		codeScanningFixture(1, start.Add(-3*time.Hour)),
 		codeScanningFixture(2, start.Add(-2*time.Hour), closedAs("fixed", "fixed_at", start.Add(-time.Hour))),
-		codeScanningFixture(3, start.Add(-90*time.Minute), closedAs("dismissed", "dismissed_at", start.Add(-30*time.Minute)), with("dismissed_reason", "won't fix")),
+		codeScanningFixture(3, start.Add(-90*time.Minute), closedAs("dismissed", "dismissed_at", start.Add(-30*time.Minute)), securityWith("dismissed_reason", "won't fix")),
 	)
 	sub := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
 	reqs := h.api.takeRequests()
@@ -522,7 +524,7 @@ func TestCodeScanningAlertChangedReportsEveryTransition(t *testing.T) {
 	h.advance(time.Minute)
 	t4 := h.now()
 	h.api.setItems(codeScanningPath, "updated_at",
-		codeScanningFixture(1, start.Add(-3*time.Hour), closedAs("dismissed", "dismissed_at", t1), with("dismissed_reason", "used in tests")),
+		codeScanningFixture(1, start.Add(-3*time.Hour), closedAs("dismissed", "dismissed_at", t1), securityWith("dismissed_reason", "used in tests")),
 		codeScanningFixture(2, start.Add(-2*time.Hour), reopenedAt(t2)),
 		codeScanningFixture(3, start.Add(-90*time.Minute), closedAs("fixed", "fixed_at", t3)),
 		codeScanningFixture(4, t3, closedAs("fixed", "fixed_at", t4)),
@@ -761,7 +763,7 @@ func TestSecurityFeedsRejectAForeignPosition(t *testing.T) {
 	for i := range ledger {
 		ledger[i] = strconv.Itoa(i) + ".o"
 	}
-	bad, err := json.Marshal(feedState{Ledger: ledger})
+	bad, err := json.Marshal(securityFeedState{Ledger: ledger})
 	require.NoError(t, err)
 	cursor := forgeCursor(t, EventCodeScanningAlertChanged, raw, bad)
 	_, err = h.reg.Poll(context.Background(), events.PollParams{Name: EventCodeScanningAlertChanged, Arguments: raw, Cursor: &cursor})
@@ -785,7 +787,7 @@ func forgeCursor(t *testing.T, name string, args, state json.RawMessage) string 
 }
 
 func mustFindContract(name string) *events.Contract {
-	for _, def := range eventDefinitions {
+	for _, def := range securityEventDefinitions {
 		if def.contract.Definition.Name == name {
 			return def.contract
 		}
@@ -799,7 +801,7 @@ func TestSecretScanningAlertChangedNeverCarriesTheSecret(t *testing.T) {
 	start := h.now()
 	h.api.setItems(secretScanningPath, "updated_at",
 		secretScanningFixture(1, start.Add(-3*time.Hour)),
-		secretScanningFixture(2, start.Add(-2*time.Hour), closedAs("resolved", "resolved_at", start.Add(-time.Hour)), with("resolution", "revoked")),
+		secretScanningFixture(2, start.Add(-2*time.Hour), closedAs("resolved", "resolved_at", start.Add(-time.Hour)), securityWith("resolution", "revoked")),
 	)
 	sub := h.subscribe(EventSecretScanningAlertChanged, securityArgs)
 	reqs := h.api.takeRequests()
@@ -816,11 +818,11 @@ func TestSecretScanningAlertChangedNeverCarriesTheSecret(t *testing.T) {
 	t4 := h.now()
 	h.api.setItems(secretScanningPath, "updated_at",
 		// 1: its validity is checked and found active, then it is resolved.
-		secretScanningFixture(1, start.Add(-3*time.Hour), closedAs("resolved", "resolved_at", t4), with("resolution", "false_positive"), with("validity", "active")),
+		secretScanningFixture(1, start.Add(-3*time.Hour), closedAs("resolved", "resolved_at", t4), securityWith("resolution", "false_positive"), securityWith("validity", "active")),
 		// 2: reopened.
 		secretScanningFixture(2, start.Add(-2*time.Hour), reopenedAt(t2)),
 		// 3: found when someone pushed past push protection.
-		secretScanningFixture(3, t3, with("push_protection_bypassed", true), with("push_protection_bypassed_at", fixtureTime(t3)), with("secret_type", "some secret type!")),
+		secretScanningFixture(3, t3, securityWith("push_protection_bypassed", true), securityWith("push_protection_bypassed_at", fixtureTime(t3)), securityWith("secret_type", "some secret type!")),
 	)
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"2:reopened", "3:created", "3:push_protection_bypassed", "1:resolved", "1:validity_changed"}, summarize(out),
@@ -869,10 +871,10 @@ func TestDependabotAlertChangedReportsEveryTransition(t *testing.T) {
 	h.advance(time.Minute)
 	t4 := h.now()
 	h.api.setItems(dependabotPath, "updated_at",
-		dependabotFixture(1, start.Add(-3*time.Hour), closedAs("dismissed", "dismissed_at", t1), with("dismissed_reason", "tolerable_risk")),
+		dependabotFixture(1, start.Add(-3*time.Hour), closedAs("dismissed", "dismissed_at", t1), securityWith("dismissed_reason", "tolerable_risk")),
 		dependabotFixture(2, start.Add(-2*time.Hour), closedAs("auto_dismissed", "auto_dismissed_at", t2)),
 		dependabotFixture(3, start.Add(-2*time.Hour), reopenedAt(t3)),
-		dependabotFixture(4, t4, with("dependency", map[string]any{"package": map[string]any{"ecosystem": "npm", "name": "<b>not a name</b>"}})),
+		dependabotFixture(4, t4, securityWith("dependency", map[string]any{"package": map[string]any{"ecosystem": "npm", "name": "<b>not a name</b>"}})),
 	)
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"1:dismissed", "2:auto_dismissed", "3:reopened", "4:created"}, summarize(out))
@@ -942,7 +944,7 @@ func TestRepositoryAdvisoryChangedFollowsAnAdvisoryFromReportToClosure(t *testin
 	h.advance(time.Minute)
 	published := h.now()
 	h.api.setItems(repoAdvisoriesPath, "updated_at", advisory(other, start.Add(-time.Hour)),
-		advisory(ghsa, created, with("state", "published"), with("published_at", fixtureTime(published)), changedAt(published)))
+		advisory(ghsa, created, securityWith("state", "published"), securityWith("published_at", fixtureTime(published)), changedAt(published)))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{ghsa + ":published"}, summarize(out), "publishing is not also an update")
 	assert.Equal(t, "published", out.Events[0].Data.(RepositoryAdvisoryChangedData).State)
@@ -950,14 +952,14 @@ func TestRepositoryAdvisoryChangedFollowsAnAdvisoryFromReportToClosure(t *testin
 	h.advance(time.Minute)
 	closed := h.now()
 	h.api.setItems(repoAdvisoriesPath, "updated_at", advisory(other, start.Add(-time.Hour)),
-		advisory(ghsa, created, with("state", "closed"), with("published_at", fixtureTime(published)), with("closed_at", fixtureTime(closed)), changedAt(closed)))
+		advisory(ghsa, created, securityWith("state", "closed"), securityWith("published_at", fixtureTime(published)), securityWith("closed_at", fixtureTime(closed)), changedAt(closed)))
 	assert.Equal(t, []string{ghsa + ":closed"}, summarize(sub.poll(0, 0)))
 
 	h.advance(time.Minute)
 	withdrawn := h.now()
 	h.api.setItems(repoAdvisoriesPath, "updated_at",
-		advisory(other, start.Add(-time.Hour), with("state", "withdrawn"), with("withdrawn_at", fixtureTime(withdrawn)), changedAt(withdrawn)),
-		advisory(ghsa, created, with("state", "closed"), with("published_at", fixtureTime(published)), with("closed_at", fixtureTime(closed)), changedAt(closed)))
+		advisory(other, start.Add(-time.Hour), securityWith("state", "withdrawn"), securityWith("withdrawn_at", fixtureTime(withdrawn)), changedAt(withdrawn)),
+		advisory(ghsa, created, securityWith("state", "closed"), securityWith("published_at", fixtureTime(published)), securityWith("closed_at", fixtureTime(closed)), changedAt(closed)))
 	withdrawal := sub.poll(0, 0)
 	assert.Equal(t, []string{other + ":withdrawn"}, summarize(withdrawal), "a withdrawn advisory is reported rather than dropped")
 	assert.Equal(t, "withdrawn", withdrawal.Events[0].Data.(RepositoryAdvisoryChangedData).State)
@@ -1028,7 +1030,7 @@ func TestGlobalAdvisoryChangedReadsWhatChangedSinceItsPosition(t *testing.T) {
 	advisories[d] = advisory(d, td, td)
 	h.advance(time.Minute)
 	tc := h.now()
-	advisories[c] = advisory(c, tc, tc, with("withdrawn_at", fixtureTime(tc)))
+	advisories[c] = advisory(c, tc, tc, securityWith("withdrawn_at", fixtureTime(tc)))
 	h.advance(time.Minute)
 	ta := h.now()
 	advisories[a] = advisory(a, secAt(-100), ta)
@@ -1106,7 +1108,7 @@ func TestCodeQualityFindingCreatedReportsNewFindingsOnly(t *testing.T) {
 
 	h.advance(time.Minute)
 	created := h.now()
-	h.api.setItems(codeQualityPath, "created_at", finding(1, start.Add(-time.Hour), with("state", "dismissed")), finding(2, created))
+	h.api.setItems(codeQualityPath, "created_at", finding(1, start.Add(-time.Hour), securityWith("state", "dismissed")), finding(2, created))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"2:created"}, summarize(out), "a dismissal is not dated by the API, so it is not reported")
 	assert.Equal(t, CodeQualityFindingCreatedData{Owner: "fixture", Repo: "widgets", FindingNumber: 2, State: "open", Severity: "warning"}, out.Events[0].Data)
@@ -1361,9 +1363,29 @@ func TestSecurityWebhooksWakeOnlyTheirSubscriptions(t *testing.T) {
 	}
 	assert.Equal(t, []string{dependabotPath}, paths)
 
-	assert.Subset(t, ForwardedWebhookEvents, []string{"issues", "workflow_run", "code_scanning_alert", "dependabot_alert", "repository_advisory", "secret_scanning_alert"})
-	assert.Contains(t, forwardedTargets, EventSecretScanningAlertChanged)
-	assert.Contains(t, forwardedTargets, EventRepositoryAdvisoryChanged)
-	assert.NotContains(t, forwardedTargets, EventGlobalAdvisoryChanged, "the global advisory feed is not tied to a repository")
-	assert.NotContains(t, forwardedTargets, EventCodeQualityFindingCreated, "there is no webhook for code quality findings")
+	assert.Subset(t, ForwardedWebhookEvents, []string{"code_scanning_alert", "dependabot_alert", "repository_advisory", "secret_scanning_alert"})
+	assert.Contains(t, securityForwardedTargets, EventSecretScanningAlertChanged)
+	assert.Contains(t, securityForwardedTargets, EventRepositoryAdvisoryChanged)
+	assert.NotContains(t, securityForwardedTargets, EventGlobalAdvisoryChanged, "the global advisory feed is not tied to a repository")
+	assert.NotContains(t, securityForwardedTargets, EventCodeQualityFindingCreated, "there is no webhook for code quality findings")
+	for name := range securityForwardedTargets {
+		assert.Contains(t, registeredForwarding.targets, name, "%s is registered for forwarding", name)
+	}
+}
+
+func TestSecurityDeliveriesNameWhatTheyMayHaveChanged(t *testing.T) {
+	t.Parallel()
+	for event, want := range map[string]string{
+		"code_scanning_alert":   subjectCodeScanning,
+		"secret_scanning_alert": subjectSecretScanning,
+		"dependabot_alert":      subjectDependabot,
+		"repository_advisory":   subjectRepositoryAdvisory,
+	} {
+		for _, action := range []string{"created", "fixed", "reopened", "dismissed", "appeared_in_branch", "validated"} {
+			assert.Equal(t, []string{want}, securityDeliverySubjects(securityDelivery(event, action)), "%s %s", event, action)
+		}
+	}
+	for _, event := range []string{"issues", "workflow_run", "push", "ping", ""} {
+		assert.Empty(t, securityDeliverySubjects(webhookforward.Delivery{Event: event, Body: []byte(`{"action":"closed"}`)}), event)
+	}
 }

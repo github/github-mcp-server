@@ -246,25 +246,25 @@ func positionOf(key string, ev feedEvent) feedPosition {
 	return feedPosition{At: ev.at.Unix(), Key: key, Order: ev.order}
 }
 
-// feedState is the position of a subscription: the last transition delivered,
+// securityFeedState is the position of a subscription: the last transition delivered,
 // and the ledger.
 //
 // Positions are in seconds, so a transition that becomes visible after a poll
 // with the same timestamp as one already delivered, and sorting before it, is
 // not seen; GitHub dates changes when it makes them, so such a gap needs the
 // two to land in one second, on opposite sides of a poll.
-type feedState struct {
+type securityFeedState struct {
 	At     int64    `json:"t"`
 	Key    string   `json:"k,omitempty"`
 	Order  int      `json:"o"`
 	Ledger []string `json:"l,omitempty"`
 }
 
-func (s feedState) position() feedPosition {
+func (s securityFeedState) position() feedPosition {
 	return feedPosition{At: s.At, Key: s.Key, Order: s.Order}
 }
 
-func (s feedState) valid() bool {
+func (s securityFeedState) valid() bool {
 	if s.At < 0 || len(s.Key) > 64 || s.Order < -1 || s.Order > 100 || len(s.Ledger) > feedLedgerSize {
 		return false
 	}
@@ -360,7 +360,7 @@ func (s *scanFeed[A]) poll(ctx context.Context, args A, req events.PollRequest) 
 	if req.State == nil {
 		return s.startFromNow(args, read)
 	}
-	var state feedState
+	var state securityFeedState
 	if err := json.Unmarshal(req.State, &state); err != nil || !state.valid() {
 		return events.PollResult{}, events.InvalidParams("cursor does not match this subscription")
 	}
@@ -453,7 +453,7 @@ walk:
 			ledger = ledger.with(it.key, it.entry)
 		}
 	}
-	result.State = encodeEventState(feedState{At: position.At, Key: position.Key, Order: position.Order, Ledger: ledger})
+	result.State = encodeEventState(securityFeedState{At: position.At, Key: position.Key, Order: position.Order, Ledger: ledger})
 	return result, nil
 }
 
@@ -473,6 +473,6 @@ func (s *scanFeed[A]) startFromNow(args A, read func(string) (feedRead, error)) 
 			}
 		}
 	}
-	state := feedState{At: position.At, Key: position.Key, Order: position.Order, Ledger: ledgerOf(first.items)}
+	state := securityFeedState{At: position.At, Key: position.Key, Order: position.Order, Ledger: ledgerOf(first.items)}
 	return events.PollResult{State: encodeEventState(state), NextPoll: first.pollInterval}, nil
 }

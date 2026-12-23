@@ -31,7 +31,9 @@ const oldProtocolVersion = "2025-11-25"
 type eventsRouterOptions struct {
 	eventsEnabled bool
 	toolsets      []string
-	lockdown      bool
+	// tools are configured in addition to the toolsets.
+	tools    []string
+	lockdown bool
 }
 
 // newEventsRouter serves the real handler and routing, backed by a GitHub API
@@ -67,7 +69,7 @@ func newEventsRouter(t *testing.T, opts eventsRouterOptions) http.Handler {
 		slog.Default(),
 		apiHost,
 		WithInventoryFactory(func(_ *http.Request) (*inventory.Inventory, error) {
-			return github.NewInventory(translations.NullTranslationHelper).WithToolsets(opts.toolsets).WithFeatureChecker(checker).Build()
+			return github.NewInventory(translations.NullTranslationHelper).WithToolsets(opts.toolsets).WithTools(opts.tools).WithFeatureChecker(checker).Build()
 		}),
 		WithScopeFetcher(allScopesFetcher{}),
 	)
@@ -169,7 +171,11 @@ func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		var list events.ListResult
 		require.NoError(t, json.Unmarshal(res.Result, &list))
-		assert.Len(t, list.Events, 2)
+		var names []string
+		for _, descriptor := range list.Events {
+			names = append(names, descriptor.Name)
+		}
+		assert.Subset(t, names, []string{github.EventWorkflowRunCompleted, github.EventIssueLifecycleChange})
 
 		status, res = rpc(t, router, events.ProtocolVersion, "tools/list", nil, nil)
 		require.Equal(t, http.StatusOK, status)
@@ -212,8 +218,13 @@ func TestEventsRoutingIsLeftAloneWhereTheyAreNotServed(t *testing.T) {
 		opts eventsRouterOptions
 	}{
 		{name: "feature off", opts: eventsRouterOptions{toolsets: []string{"actions", "issues"}}},
-		{name: "no reader tool", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"context"}}},
-		{name: "issue events withheld in lockdown", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"issues"}, lockdown: true}},
+		{name: "no tools", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{}}},
+		{
+			// Events gated by issue_read are withheld in lockdown, as its reads
+			// are restricted there.
+			name: "issue events withheld in lockdown",
+			opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{}, tools: []string{"issue_read"}, lockdown: true},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
