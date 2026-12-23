@@ -21,14 +21,13 @@ type EventBackends map[string]events.Backend
 // It is the OSS backend; a deployment with native delivery can supply other
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
-	return EventBackends{
-		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
-		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
-	}
+	backends := restActionsEventBackends(client)
+	backends[EventIssueLifecycleChange] = events.Backend{Poller: newRESTIssueLifecyclePoller(client)}
+	return backends
 }
 
-// eventDefinition ties an event type to the tool that reads the same data, so
-// an event is never offered where the corresponding read is not.
+// eventDefinition ties an event type to its toolset's reader. The caller's
+// token must also have access to the underlying REST resource.
 type eventDefinition struct {
 	contract *events.Contract
 	// reader is the tool whose availability gates the event.
@@ -39,7 +38,18 @@ type eventDefinition struct {
 }
 
 var eventDefinitions = []eventDefinition{
+	{contract: WorkflowRunRequestedContract, reader: "actions_get"},
+	{contract: WorkflowRunInProgressContract, reader: "actions_get"},
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
+	{contract: WorkflowDispatchCompletedContract, reader: "actions_get"},
+	{contract: WorkflowJobQueuedContract, reader: "actions_get"},
+	{contract: WorkflowJobWaitingContract, reader: "actions_get"},
+	{contract: WorkflowJobInProgressContract, reader: "actions_get"},
+	{contract: WorkflowJobCompletedContract, reader: "actions_get"},
+	{contract: CheckRunChangedContract, reader: "actions_get"},
+	{contract: CheckSuiteChangedContract, reader: "actions_get"},
+	{contract: DeploymentCreatedContract, reader: "actions_get"},
+	{contract: DeploymentStatusCreatedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
 }
 
@@ -79,8 +89,8 @@ func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenc
 // eventsPublisher returns the events extension for this connection, or nil when
 // the feature is off or no event can be served.
 //
-// An event is offered only when the tool that reads the same data is
-// configured, read with ConfiguredTools because discovery requests narrow the
+// An event is offered only when its reader tool is configured, checked with
+// ConfiguredTools because discovery requests narrow the
 // inventory they register. Toolset selection, tool allowlists, exclusions,
 // read-only mode and token-scope filtering therefore all apply. Issue events
 // are also withheld in lockdown mode, where reads of issue data are

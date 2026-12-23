@@ -358,7 +358,7 @@ func TestEventSubscriptionArguments(t *testing.T) {
 	}{
 		{"run", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":1}`, true},
 		{"run with a large ID", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":9007199254740993}`, true},
-		{"run without id", WorkflowRunCompletedContract, `{"owner":"o","repo":"r"}`, false},
+		{"repository runs", WorkflowRunCompletedContract, `{"owner":"o","repo":"r"}`, true},
 		{"run id zero", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":0}`, false},
 		{"run id as string", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":"1"}`, false},
 		{"run unknown argument", WorkflowRunCompletedContract, `{"owner":"o","repo":"r","run_id":1,"branch":"main"}`, false},
@@ -514,7 +514,7 @@ func TestWorkflowRunCompletedRejectsAForeignPosition(t *testing.T) {
 	api, client := newFakeGitHub(t)
 	api.setRun(1, workflowRun(1, 1, "completed", "success"))
 
-	poller := newRESTWorkflowRunPoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	poller := RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })[EventWorkflowRunCompleted].Poller
 	sub, err := WorkflowRunCompletedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","run_id":1}`))
 	require.NoError(t, err)
 
@@ -844,7 +844,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
 
-	both := []string{EventWorkflowRunCompleted, EventIssueLifecycleChange}
+	both := append(actionsEventNames(), EventIssueLifecycleChange)
 	tests := []struct {
 		name     string
 		flags    []string
@@ -856,7 +856,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		{name: "flag off", toolsets: []string{"issues", "actions"}},
 		{name: "unrelated flag", flags: []string{FeatureFlagCSVOutput}, toolsets: []string{"issues", "actions"}},
 		{name: "issues toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, want: []string{EventIssueLifecycleChange}},
-		{name: "actions toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions"}, want: []string{EventWorkflowRunCompleted}},
+		{name: "actions toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions"}, want: actionsEventNames()},
 		{name: "both toolsets", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, want: both},
 		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"context"}},
 		{
@@ -871,7 +871,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		{
 			name: "excluding issue_read withdraws the issue event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"issue_read"}) },
-			want: []string{EventWorkflowRunCompleted},
+			want: actionsEventNames(),
 		},
 		{
 			name: "excluding actions_get withdraws the workflow event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
@@ -911,7 +911,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		},
 		{
 			name: "lockdown withholds the issue event", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, lockdown: true,
-			want: []string{EventWorkflowRunCompleted},
+			want: actionsEventNames(),
 		},
 		{name: "lockdown with only issues offers nothing", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, lockdown: true},
 	}
@@ -1092,7 +1092,7 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 		backends[EventIssueLifecycleChange] = events.Backend{}
 		cfg.EventBackends = backends
 	}})
-	assert.Equal(t, []string{EventWorkflowRunCompleted}, listedEvents(t, session))
+	assert.ElementsMatch(t, actionsEventNames(), listedEvents(t, session))
 
 	onlyNonPolling := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, tune: func(cfg *MCPServerConfig, _ *inventory.Builder) {
 		cfg.EventBackends = EventBackends{EventIssueLifecycleChange: {}}

@@ -169,7 +169,11 @@ func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		var list events.ListResult
 		require.NoError(t, json.Unmarshal(res.Result, &list))
-		assert.Len(t, list.Events, 2)
+		var names []string
+		for _, descriptor := range list.Events {
+			names = append(names, descriptor.Name)
+		}
+		assert.Subset(t, names, []string{github.EventWorkflowRunCompleted, github.EventIssueLifecycleChange})
 
 		status, res = rpc(t, router, events.ProtocolVersion, "tools/list", nil, nil)
 		require.Equal(t, http.StatusOK, status)

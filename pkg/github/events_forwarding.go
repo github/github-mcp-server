@@ -29,7 +29,7 @@ const (
 
 // ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
 // to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
+var ForwardedWebhookEvents = []string{"issues", "workflow_run", "workflow_job", "check_run", "check_suite", "deployment", "deployment_status"}
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -69,7 +69,7 @@ type EventForwarding struct {
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	subject string // event resource, scoped to repo
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -107,10 +107,18 @@ func (ef *EventForwarding) Close(ctx context.Context) error {
 type forwardedTarget func(sub events.Subscription) (owner, repo, subject string, ok bool)
 
 var forwardedTargets = map[string]forwardedTarget{
-	EventWorkflowRunCompleted: func(sub events.Subscription) (string, string, string, bool) {
-		args, ok := sub.Arguments.(WorkflowRunCompletedArgs)
-		return args.Owner, args.Repo, "run:" + strconv.FormatInt(args.RunID, 10), ok
-	},
+	EventWorkflowRunRequested:      actionsForwardedTarget,
+	EventWorkflowRunInProgress:     actionsForwardedTarget,
+	EventWorkflowRunCompleted:      actionsForwardedTarget,
+	EventWorkflowDispatchCompleted: actionsForwardedTarget,
+	EventWorkflowJobQueued:         actionsForwardedTarget,
+	EventWorkflowJobWaiting:        actionsForwardedTarget,
+	EventWorkflowJobInProgress:     actionsForwardedTarget,
+	EventWorkflowJobCompleted:      actionsForwardedTarget,
+	EventCheckRunChanged:           actionsForwardedTarget,
+	EventCheckSuiteChanged:         actionsForwardedTarget,
+	EventDeploymentCreated:         actionsForwardedTarget,
+	EventDeploymentStatusCreated:   actionsForwardedTarget,
 	EventIssueLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
 		args, ok := sub.Arguments.(IssueLifecycleChangedArgs)
 		return args.Owner, args.Repo, "issue:" + strconv.Itoa(args.IssueNumber), ok
@@ -222,24 +230,22 @@ func (ef *EventForwarding) evictOldest() {
 
 // onDelivery marks the subscriptions a webhook delivery may change.
 func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Delivery) {
-	subject, ok := deliverySubject(d)
-	if !ok {
+	subjects := deliverySubjects(d)
+	if len(subjects) == 0 {
 		return
 	}
 	repoKey := strings.ToLower(owner + "/" + repo)
 	ef.mu.Lock()
 	defer ef.mu.Unlock()
 	for _, sub := range ef.subs {
-		if sub.repo == repoKey && sub.subject == subject {
+		if sub.repo == repoKey && slices.Contains(subjects, sub.subject) {
 			sub.dirty = true
 		}
 	}
 }
 
-// deliverySubject names what a delivery may have changed, for the deliveries
-// that matter to a supported event: an issue's lifecycle actions and a workflow
-// run's completion. Other deliveries are ignored, so they never cause a read.
-func deliverySubject(d webhookforward.Delivery) (string, bool) {
+// deliverySubjects names what a delivery may have changed.
+func deliverySubjects(d webhookforward.Delivery) []string {
 	switch d.Event {
 	case "issues":
 		var payload struct {
@@ -249,20 +255,10 @@ func deliverySubject(d webhookforward.Delivery) (string, bool) {
 			} `json:"issue"`
 		}
 		if json.Unmarshal(d.Body, &payload) != nil || payload.Issue.Number <= 0 || !slices.Contains(issueLifecycleActions, payload.Action) {
-			return "", false
+			return nil
 		}
-		return "issue:" + strconv.Itoa(payload.Issue.Number), true
-	case "workflow_run":
-		var payload struct {
-			Action      string `json:"action"`
-			WorkflowRun struct {
-				ID int64 `json:"id"`
-			} `json:"workflow_run"`
-		}
-		if json.Unmarshal(d.Body, &payload) != nil || payload.WorkflowRun.ID <= 0 || payload.Action != "completed" {
-			return "", false
-		}
-		return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
+		return []string{"issue:" + strconv.Itoa(payload.Issue.Number)}
+	default:
+		return actionsDeliverySubjects(d)
 	}
-	return "", false
 }

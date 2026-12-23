@@ -178,29 +178,63 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool |
 |-------|------------------------|-------------------|-----------|------------|
-| `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
+| `actions.workflow_run.requested`, `actions.workflow_run.in_progress` | `owner`, `repo`, optional `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status` | `<event>:<run_id>:<run_attempt>` | `actions_get` |
+| `actions.workflow_run.completed` | `owner`, `repo`, optional `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` when available | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
+| `actions.workflow_dispatch.completed` | `owner`, `repo`, optional `run_id` | Same as run completion, only for `workflow_dispatch` runs | `<event>:<run_id>:<run_attempt>` | `actions_get` |
+| `actions.workflow_job.queued`, `actions.workflow_job.waiting`, `actions.workflow_job.in_progress`, `actions.workflow_job.completed` | `owner`, `repo`, `job_id` | `owner`, `repo`, `job_id`, `status`, `previous_status`, optional `conclusion` | `<event>:<job_id>:<transition>` | `actions_get` |
+| `actions.check_run.changed`, `actions.check_suite.changed` | `owner`, `repo`, `check_run_id` or `check_suite_id` respectively | `owner`, `repo`, the same ID, `status`, `previous_status`, optional `conclusion` | `<event>:<id>:<transition>` | `actions_get` |
+| `actions.deployment.created` | `owner`, `repo` | `owner`, `repo`, `deployment_id` | `<event>:<deployment_id>` | `actions_get` |
+| `actions.deployment_status.created` | `owner`, `repo`, `deployment_id` | `owner`, `repo`, `deployment_id`, `status_id`, `state` | `<event>:<status_id>` | `actions_get` |
 | `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
 ```
 
-A run completes once per attempt, so a rerun reports again with a higher
-`run_attempt` and a new `eventId`. Every close, reopen, label or assignment
+For Actions, `owner` and `repo` are annotated with `x-mcp-header`. The server
+uses the caller's token and the corresponding REST API:
+
+- **Runs:** Omit `run_id` to watch the 30 most recently created runs in the
+  repository. The cursor tracks each run separately because runs finish out
+  of order. This window can miss reruns of older runs; `truncated` signals
+  detected gaps, including pending runs falling out of the window. Supply a
+  `run_id` to watch just that run and catch up on earlier attempts via the
+  run attempts API. `requested` identifies a new run or attempt, even when
+  the first poll already sees it running. `in_progress` requires observing
+  that state: cancellation before execution is possible. Each rerun has a
+  higher `run_attempt` and its own completion ID.
+- **Dispatches:** Subscribe before triggering a workflow. The dispatch
+  completion event watches runs with `event=workflow_dispatch`, including
+  reruns. It reports the run ID and conclusion, not the inputs. A dispatch
+  accepted without a run ID cannot be correlated to a particular request
+  when several dispatches overlap. Use `run_id` if known.
+- **Jobs and checks:** Watch an existing job, check run or check suite by ID.
+  The first snapshot establishes the baseline. Jobs report entry into the
+  selected state; check suites report status changes and check runs also
+  report conclusion changes. `previous_status` is the previous observed
+  state. These APIs do not provide a transition log: a state that starts
+  and ends between polls can be missed. If GitHub gives no transition time,
+  the timestamp is the observation time.
+- **Deployments:** Watch new deployments in the repository, then use a
+  `deployment_id` to watch its status records, including repeated states.
+  Each poll reads at most five pages of 100 records. Older unseen records
+  beyond that bound cause `truncated: true`.
+
+Every close, reopen, label or assignment
 change of an issue is its own occurrence, so repeated transitions are never
 collapsed. Pull requests share the issue number space but are never reported:
 subscribing to one fails with `NotFound`. Payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
-An event is offered only when the tool that reads the same data is available to
-the connection: `actions_get` for workflow runs and `issue_read` for issues.
+An event is offered only when its reader tool is available to the connection:
+`actions_get` for Actions and `issue_read` for issues.
 Toolset selection, tool allowlists and exclusions, read-only mode and
 token-scope filtering therefore apply as they do to tools; enabling another
 tool of the toolset does not offer the event. Issue events are also withheld
 in lockdown mode, where `issue_read` restricts what it returns, so a locked
-down connection never receives issue data a normal read would withhold. Only
-the caller's own token is used to read GitHub, so a caller can never receive
-more than it could read with the tools.
+down connection never receives issue data a normal read would withhold.
+GitHub separately enforces Actions, Checks and Deployments read permissions
+on the corresponding REST requests.
 
 Polling follows the extension's rules:
 
@@ -217,6 +251,10 @@ Polling follows the extension's rules:
   long backlog drains over successive polls. Each poll costs a few REST
   requests against the caller's rate limit, and rate limiting is reported as
   `ResourceExhausted`.
+- Actions polls revalidate unchanged resources with `If-None-Match` or
+  `If-Modified-Since` when GitHub supplies a validator. Concurrent interests
+  using the same client and conditional request share the in-flight read.
+  `nextPollMs` accounts for GitHub's `X-Poll-Interval` recommendation.
 
 Over Streamable HTTP, `events/poll` requires an `Mcp-Name` header equal to
 `params.name` (or its `=?base64?...?=` form). The HTTP server in `pkg/http`
@@ -230,7 +268,8 @@ can call `events.ValidateNameHeader` before routing to return `400`.
 
 Polling the REST API is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events` and the
-contracts in `pkg/github/events_contracts.go`, separate from the REST pollers.
+contracts in `pkg/github/events_contracts.go` and
+`pkg/github/events_actions_contracts.go`, separate from the REST pollers.
 An integrator can supply different backends for the same contracts through
 `MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
 nil, is not listed, and does not change what clients see for the others.
@@ -265,9 +304,10 @@ mid-stream. What changes is when the API is read:
 - While a repository's link is up, a poll that no delivery has touched, whose
   cursor is the one the last read returned, is answered without any API request,
   and `nextPollMs` is 5 seconds.
-- A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
-  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
-  of that issue or run read the API.
+- A relevant `issues`, `workflow_run`, `workflow_job`, `check_run`,
+  `check_suite`, `deployment` or `deployment_status` delivery makes the next
+  poll of the matching resource read the API. A dispatch outcome is signaled
+  by `workflow_run.completed`, not by the dispatch request.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

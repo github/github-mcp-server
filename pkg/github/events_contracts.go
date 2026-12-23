@@ -37,12 +37,12 @@ var issueLifecycleActions = []string{
 	IssueActionUnassigned,
 }
 
-// WorkflowRunCompletedArgs are the subscription arguments of
-// actions.workflow_run.completed: the exact workflow run to watch.
+// WorkflowRunCompletedArgs watches a specific run, or recent repository runs
+// when RunID is omitted.
 type WorkflowRunCompletedArgs struct {
 	Owner string `json:"owner"`
 	Repo  string `json:"repo"`
-	RunID int64  `json:"run_id"`
+	RunID int64  `json:"run_id,omitempty"`
 }
 
 // WorkflowRunCompletedData is the payload of actions.workflow_run.completed.
@@ -56,7 +56,7 @@ type WorkflowRunCompletedData struct {
 	RunID      int64  `json:"run_id"`
 	RunAttempt int    `json:"run_attempt"`
 	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
+	Conclusion string `json:"conclusion,omitempty"`
 }
 
 // WorkflowRunCompletedEventID identifies one attempt of a run. A rerun is a new
@@ -116,38 +116,7 @@ func NewIssueLifecycleChangedOccurrence(issueEventID int64, data IssueLifecycleC
 var (
 	// WorkflowRunCompletedContract is the contract of
 	// actions.workflow_run.completed.
-	WorkflowRunCompletedContract = events.MustContract(events.Definition{
-		Name:        EventWorkflowRunCompleted,
-		Title:       "Workflow run completed",
-		Description: "A workflow run attempt finished. Emitted once per attempt of the run, so a rerun reports again with a higher run_attempt.",
-		InputSchema: objectSchema(
-			map[string]*jsonschema.Schema{
-				"owner":  stringSchema("Repository owner"),
-				"repo":   stringSchema("Repository name"),
-				"run_id": integerSchema("ID of the workflow run to watch"),
-			},
-			"owner", "repo", "run_id",
-		),
-		PayloadSchema: objectSchema(
-			map[string]*jsonschema.Schema{
-				"owner":       stringSchema("Repository owner"),
-				"repo":        stringSchema("Repository name"),
-				"run_id":      integerSchema("ID of the workflow run"),
-				"run_attempt": integerSchema("Attempt that finished, starting at 1"),
-				"status":      stringSchema("Run status; always completed"),
-				"conclusion":  stringSchema("Run conclusion, such as success, failure or cancelled"),
-			},
-			"owner", "repo", "run_id", "run_attempt", "status", "conclusion",
-		),
-	}, func(a WorkflowRunCompletedArgs) (WorkflowRunCompletedArgs, error) {
-		if err := validateEventRepository(a.Owner, a.Repo); err != nil {
-			return a, err
-		}
-		if a.RunID < 1 {
-			return a, fmt.Errorf("run_id must be positive")
-		}
-		return a, nil
-	})
+	WorkflowRunCompletedContract = workflowEventContract(EventWorkflowRunCompleted, "Workflow run completed", "A workflow run attempt finished. Emitted once per attempt of the run, so a rerun reports again with a higher run_attempt.")
 
 	// IssueLifecycleChangedContract is the contract of issues.lifecycle.changed.
 	IssueLifecycleChangedContract = events.MustContract(events.Definition{
