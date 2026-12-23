@@ -202,6 +202,9 @@ down connection never receives issue data a normal read would withhold. Only
 the caller's own token is used to read GitHub, so a caller can never receive
 more than it could read with the tools.
 
+The Copilot coding agent, code review and agent automation events are described
+in [Copilot events](events-copilot.md).
+
 Polling follows the extension's rules:
 
 - `cursor: null` (or absent) starts from now and replays nothing. Subscribe

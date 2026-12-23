@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
@@ -21,10 +22,12 @@ type EventBackends map[string]events.Backend
 // It is the OSS backend; a deployment with native delivery can supply other
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
-	return EventBackends{
+	backends := EventBackends{
 		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
 		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
 	}
+	maps.Copy(backends, restCopilotEventBackends(client))
+	return backends
 }
 
 // eventDefinition ties an event type to the tool that reads the same data, so
