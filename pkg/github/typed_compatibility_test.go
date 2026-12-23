@@ -131,7 +131,7 @@ func TestTypedCompatibilityPullRequestAfter(t *testing.T) {
 	for _, method := range pullRequestArgumentSpecs["read"].methods {
 		args := map[string]any{"method": method, "owner": "owner", "repo": "repo", "pullNumber": 1, "after": 42}
 		normalized, err := tool.GetInputNormalizer()(json.RawMessage(mustMarshalJSON(t, args)))
-		if method == "get_review_comments" {
+		if method == "get_review_comments" || method == "get_review_thread_comments" {
 			require.ErrorContains(t, err, "after")
 		} else {
 			require.NoError(t, err)
@@ -145,12 +145,12 @@ func TestTypedCompatibilityPullRequestAfter(t *testing.T) {
 	}))}
 	for _, protocol := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
 		session := connectTypedSearchClient(t, tool, deps, protocol)
-		for _, method := range []string{"get_files", "get_review_comments"} {
+		for _, method := range []string{"get_files", "get_review_comments", "get_review_thread_comments"} {
 			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 				Name: tool.Tool.Name, Arguments: map[string]any{"method": method, "owner": "owner", "repo": "repo", "pullNumber": 1, "after": 42},
 			})
 			require.NoError(t, err)
-			if method == "get_review_comments" {
+			if method == "get_review_comments" || method == "get_review_thread_comments" {
 				assert.True(t, result.IsError)
 				assert.Contains(t, getErrorResult(t, result).Text, "after")
 			} else {

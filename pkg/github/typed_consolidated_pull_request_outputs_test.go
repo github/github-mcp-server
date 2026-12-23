@@ -95,7 +95,7 @@ func consolidatedPullRequestSession(t *testing.T, deps BaseDeps, protocol string
 const (
 	typedPRJSON          = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`
 	typedPRDiff          = "diff --git a/file b/file\n+added\n"
-	typedPRReviewThreads = `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":false,"isOutdated":false,"isCollapsed":false,"comments":{"nodes":[{"id":"C_1","body":"nit","path":"file","line":3,"originalLine":3,"startLine":null,"originalStartLine":null,"author":{"login":"octocat"},"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","url":"https://github.com/owner/repo/pull/1#discussion_r1"}],"totalCount":1}}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"s","endCursor":"e"},"totalCount":1}}}}}`
+	typedPRReviewThreads = `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":false,"isOutdated":false,"isCollapsed":false,"comments":{"nodes":[{"id":"C_1","body":"nit","path":"file","line":3,"originalLine":3,"startLine":null,"originalStartLine":null,"author":{"login":"octocat"},"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","url":"https://github.com/owner/repo/pull/1#discussion_r1"}],"totalCount":101,"pageInfo":{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"comment-start","endCursor":"comment-end"}}}],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"s","endCursor":"e"},"totalCount":1}}}}}`
 )
 
 func consolidatedPullRequestDeps(t *testing.T) BaseDeps {
@@ -182,6 +182,8 @@ func consolidatedPullRequestDeps(t *testing.T) BaseDeps {
 		case strings.Contains(q, "resolveReviewThread("):
 			body = `{"data":{"resolveReviewThread":{"thread":{"id":"T_1","isResolved":true}}}}`
 		case strings.Contains(q, "reviewThreads("):
+			assert.Equal(t, 2, strings.Count(q, "pageInfo{"),
+				"both review threads and nested comments must request pagination metadata")
 			body = typedPRReviewThreads
 		case strings.Contains(q, "reviews(first: 100"):
 			body = `{"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{"id":"R_1","author":{"userId":"U_1"}}],"pageInfo":{"hasNextPage":false,"endCursor":""}}}}}}`
@@ -276,7 +278,7 @@ func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
 		{"pull_request_read", map[string]any{"method": "get_files", "pullNumber": 2}, `[]`},
 		{"pull_request_read", map[string]any{"method": "get_commits", "pullNumber": 1}, `[{"sha":"abc","html_url":"https://github.com/owner/repo/commit/abc","message":"msg","author":{"name":"Octo","email":"octo@example.com","date":"2026-01-01T00:00:00Z"}}]`},
 		{"pull_request_read", map[string]any{"method": "get_commits", "pullNumber": 2}, `[]`},
-		{"pull_request_read", map[string]any{"method": "get_review_comments", "pullNumber": 1, "perPage": 10, "after": "cursor"}, `{"review_threads":[{"id":"T_1","is_resolved":false,"is_outdated":false,"is_collapsed":false,"comments":[{"body":"nit","path":"file","line":3,"original_line":3,"author":"octocat","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/owner/repo/pull/1#discussion_r1"}],"total_count":1}],"totalCount":1,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"s","endCursor":"e"}}`},
+		{"pull_request_read", map[string]any{"method": "get_review_comments", "pullNumber": 1, "perPage": 10, "after": "cursor"}, `{"review_threads":[{"id":"T_1","is_resolved":false,"is_outdated":false,"is_collapsed":false,"comments":[{"body":"nit","path":"file","line":3,"original_line":3,"author":"octocat","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/owner/repo/pull/1#discussion_r1"}],"total_count":101,"pageInfo":{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"comment-start","endCursor":"comment-end"}}],"totalCount":1,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"s","endCursor":"e"}}`},
 		{"pull_request_read", map[string]any{"method": "get_reviews", "pullNumber": 1}, `[{"id":9,"state":"APPROVED","body":"lgtm","html_url":"https://github.com/owner/repo/pull/1#pullrequestreview-9","user":{"login":"octocat"},"commit_id":"abc","author_association":"MEMBER"}]`},
 		{"pull_request_read", map[string]any{"method": "get_reviews", "pullNumber": 2}, `[]`},
 		{"pull_request_read", map[string]any{"method": "get_reviews", "pullNumber": 3}, `[]`},
@@ -307,6 +309,175 @@ func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
 			session, schemas := consolidatedPullRequestSession(t, consolidatedPullRequestDeps(t), protocol, false)
 			runTypedPullRequestCases(t, session, schemas, cases)
 		})
+	}
+}
+
+func TestTypedPullRequestReviewThreadComments(t *testing.T) {
+	const visibleComment = `{"body":"nit","path":"file","line":3,"original_line":3,"author":"octocat","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/owner/repo/pull/1#discussion_r1"}`
+
+	const externalComment = `{"body":"external","path":"file","line":3,"original_line":3,"author":"external-user","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/owner/repo/pull/1#discussion_r2"}`
+
+	const graphqlComments = `[
+        {
+            "id":"C_1",
+            "body":"nit",
+            "path":"file",
+            "line":3,
+            "originalLine":3,
+            "author":{"login":"octocat"},
+            "createdAt":"2026-01-01T00:00:00Z",
+            "updatedAt":"2026-01-01T00:00:00Z",
+            "url":"https://github.com/owner/repo/pull/1#discussion_r1"
+        },
+        {
+            "id":"C_2",
+            "body":"external",
+            "path":"file",
+            "line":3,
+            "originalLine":3,
+            "author":{"login":"external-user"},
+            "createdAt":"2026-01-01T00:00:00Z",
+            "updatedAt":"2026-01-01T00:00:00Z",
+            "url":"https://github.com/owner/repo/pull/1#discussion_r2"
+        }
+    ]`
+
+	tests := []struct {
+		name             string
+		lockdown         bool
+		allFiltered      bool
+		hasNextPage      bool
+		expectedComments string
+		expectedCount    string
+	}{
+		{
+			name:             "lockdown disabled",
+			hasNextPage:      true,
+			expectedComments: visibleComment + "," + externalComment,
+			expectedCount:    `,"total_count":3`,
+		},
+		{
+			name:             "lockdown paginated count omitted",
+			lockdown:         true,
+			hasNextPage:      true,
+			expectedComments: visibleComment,
+		},
+		{
+			name:             "lockdown complete thread count present",
+			lockdown:         true,
+			expectedComments: visibleComment,
+			expectedCount:    `,"total_count":1`,
+		},
+		{
+			name:          "lockdown complete thread count zero",
+			lockdown:      true,
+			allFiltered:   true,
+			expectedCount: `,"total_count":0`,
+		},
+	}
+
+	for _, protocol := range typedPullRequestProtocols {
+		for _, tc := range tests {
+			t.Run("protocol="+protocol+"/"+tc.name, func(t *testing.T) {
+				totalCount := 2
+				pageInfo := `{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"comment-start","endCursor":"comment-end"}`
+
+				if tc.hasNextPage {
+					totalCount = 3
+					pageInfo = `{"hasNextPage":true,"hasPreviousPage":false,"startCursor":"comment-start","endCursor":"comment-end"}`
+				}
+
+				gql := &http.Client{
+					Transport: recorderTransport{
+						handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							var req struct {
+								Query     string         `json:"query"`
+								Variables map[string]any `json:"variables"`
+							}
+
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+							assert.Contains(t, req.Query, "node(id: $threadID)")
+							assert.Contains(t, req.Query, "comments(first: $first, after: $after)")
+							assert.Contains(t, req.Query, "pageInfo{")
+							assert.Equal(t, "T_1", req.Variables["threadID"])
+							assert.Equal(t, float64(2), req.Variables["first"])
+							assert.Contains(t, req.Variables, "after")
+							assert.Nil(t, req.Variables["after"])
+
+							response := map[string]any{
+								"data": map[string]any{
+									"node": map[string]any{
+										"id":          "T_1",
+										"isResolved":  false,
+										"isOutdated":  false,
+										"isCollapsed": false,
+										"pullRequest": map[string]any{
+											"number": 1,
+											"repository": map[string]any{
+												"nameWithOwner": "owner/repo",
+											},
+										},
+										"comments": map[string]any{
+											"totalCount": totalCount,
+											"pageInfo":   json.RawMessage(pageInfo),
+											"nodes":      json.RawMessage(graphqlComments),
+										},
+									},
+								},
+							}
+
+							_, _ = w.Write([]byte(mustMarshalJSON(t, response)))
+						}),
+					},
+				}
+
+				cache := stubRepoAccessCache(nil, time.Minute)
+
+				if tc.lockdown {
+					permission := "write"
+					if tc.allFiltered {
+						permission = "read"
+					}
+
+					rest := mockRESTPermissionServer(t, "read", map[string]string{
+						"octocat":       permission,
+						"external-user": "read",
+					})
+
+					cache = stubRepoAccessCache(rest, time.Minute)
+				}
+
+				deps := BaseDeps{
+					Client:          mustNewGHClient(t, nil),
+					GQLClient:       githubv4.NewClient(gql),
+					RepoAccessCache: cache,
+					Flags: stubFeatureFlags(map[string]bool{
+						"lockdown-mode": tc.lockdown,
+					}),
+				}
+
+				expected := `{"id":"T_1","is_resolved":false,"is_outdated":false,"is_collapsed":false,"comments":[` +
+					tc.expectedComments + `]` +
+					tc.expectedCount + `,"pageInfo":` + pageInfo + `}`
+
+				session, schemas := consolidatedPullRequestSession(
+					t, deps, protocol, false,
+				)
+
+				runTypedPullRequestCases(t, session, schemas, []typedPullRequestCase{
+					{
+						"pull_request_read",
+						map[string]any{
+							"method":     "get_review_thread_comments",
+							"pullNumber": 1,
+							"threadId":   "T_1",
+							"perPage":    2,
+						},
+						expected,
+					},
+				})
+			})
+		}
 	}
 }
 

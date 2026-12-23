@@ -1392,7 +1392,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **pull_request_read** - Get details for a single pull request
   - **OAuth Challenge Scopes**: `repo`
-  - `after`: Cursor for pagination, used only by the get_review_comments method. Pass the endCursor from the previous page's PageInfo to fetch the next page. (string, optional)
+  - `after`: Cursor for pagination, used by get_review_comments and get_review_thread_comments. Pass the endCursor from the corresponding previous page's PageInfo to fetch the next page. (string, optional)
   - `method`: Action to specify what pull request data needs to be retrieved from GitHub. 
     Possible options: 
      1. get - Get details of a specific pull request.
@@ -1400,16 +1400,18 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
      3. get_status - Get combined commit status of a head commit in a pull request.
      4. get_files - Get the list of files changed in a pull request. Use with pagination parameters to control the number of results returned.
      5. get_commits - Get the list of commits on a pull request. Use with pagination parameters to control the number of results returned.
-     6. get_review_comments - Get review threads on a pull request. Each thread contains logically grouped review comments made on the same code location during pull request reviews. Returns thread metadata and comments with nullable current and original line-range coordinates (line, start_line, original_line, original_start_line). Current coordinates are omitted when unavailable, such as for outdated comments. Use cursor-based pagination (perPage, after) to control results.
+     6. get_review_comments - Get review threads on a pull request. Each thread contains logically grouped review comments made on the same code location during pull request reviews. Returns thread metadata and comments with nullable current and original line-range coordinates (line, start_line, original_line, original_start_line). Current coordinates are omitted when unavailable, such as for outdated comments. Use cursor-based pagination (perPage, after) to paginate review threads. If a thread has more comments, use get_review_thread_comments with its id and nested pageInfo.endCursor.
      7. get_reviews - Get the reviews on a pull request. When asked for review comments, use get_review_comments method. Use with pagination parameters to control the number of results returned.
      8. get_comments - Get comments on a pull request. Use this if user doesn't specifically want review comments. Use with pagination parameters to control the number of results returned.
      9. get_check_runs - Get check runs for the head commit of a pull request. Check runs are the individual CI/CD jobs and checks that run on the PR.
+     10. get_review_thread_comments - Get a page of comments within an individual pull request review thread. Requires threadId. Use perPage and after for cursor-based pagination. Under lockdown mode, total_count is omitted when the full visible comment count is unknown.
      (string, required)
   - `owner`: Repository owner (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
   - `pullNumber`: Pull request number (number, required)
   - `repo`: Repository name (string, required)
+  - `threadId`: Review thread node ID, required for get_review_thread_comments. Obtain it from get_review_comments. (string, optional)
 
 - **pull_request_review_write** - Write operations (create, submit, delete) on pull request reviews
   - **OAuth Challenge Scopes**: `repo`
