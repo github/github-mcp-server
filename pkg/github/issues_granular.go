@@ -230,7 +230,8 @@ func GranularUpdateIssueBody(t translations.TranslationHelperFunc) inventory.Ser
 }
 
 // GranularUpdateIssueAssignees creates a tool to update an issue's assignees.
-func GranularUpdateIssueAssignees(t translations.TranslationHelperFunc) inventory.ServerTool {
+func GranularUpdateIssueAssignees(t translations.TranslationHelperFunc, opts ...ToolOption) inventory.ServerTool {
+	supportsIntentMetadata := newToolConfig(opts).hostType != utils.HostTypeGHES
 	st := NewTool[GranularIssueAssigneesInput, *MinimalResponse](
 		ToolsetMetadataIssues,
 		mcp.Tool{
@@ -306,7 +307,19 @@ func GranularUpdateIssueAssignees(t translations.TranslationHelperFunc) inventor
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
 			}
 
-			body := granularIssueAssigneesPayload(args.Assignees)
+			var body any
+			if !supportsIntentMetadata {
+				logins := make([]string, len(args.Assignees))
+				for i, entry := range args.Assignees {
+					if entry.IsSuggestion {
+						return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_assignees"), nil, nil
+					}
+					logins[i] = entry.Login
+				}
+				body = &github.UpdateIssueRequest{Assignees: logins}
+			} else {
+				body = granularIssueAssigneesPayload(args.Assignees)
+			}
 
 			apiURL := fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, issueNumber)
 			req, err := client.NewRequest(ctx, "PATCH", apiURL, body)
@@ -504,7 +517,8 @@ type issueTypeUpdateRequest struct {
 }
 
 // GranularUpdateIssueType creates a tool to set or clear an issue's type.
-func GranularUpdateIssueType(t translations.TranslationHelperFunc) inventory.ServerTool {
+func GranularUpdateIssueType(t translations.TranslationHelperFunc, opts ...ToolOption) inventory.ServerTool {
+	supportsIntentMetadata := newToolConfig(opts).hostType != utils.HostTypeGHES
 	st := NewTool[GranularIssueTypeInput, *MinimalResponse](
 		ToolsetMetadataIssues,
 		mcp.Tool{
@@ -569,11 +583,15 @@ func GranularUpdateIssueType(t translations.TranslationHelperFunc) inventory.Ser
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
 			}
 
+			if !supportsIntentMetadata && isSuggestion {
+				return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_type"), nil, nil
+			}
+
 			var body any
 			switch {
 			case issueType == nil:
 				body = map[string]any{"type": nil}
-			case rationale != "" || isSuggestion || confidence != "":
+			case supportsIntentMetadata && (rationale != "" || isSuggestion || confidence != ""):
 				body = &issueTypeUpdateRequest{
 					Type: issueTypeWithIntent{
 						Value:      *issueType,
@@ -628,7 +646,8 @@ type stateUpdateRequest struct {
 }
 
 // GranularUpdateIssueState creates a tool to update an issue's state.
-func GranularUpdateIssueState(t translations.TranslationHelperFunc) inventory.ServerTool {
+func GranularUpdateIssueState(t translations.TranslationHelperFunc, opts ...ToolOption) inventory.ServerTool {
+	supportsIntentMetadata := newToolConfig(opts).hostType != utils.HostTypeGHES
 	st := NewTool[GranularIssueStateInput, *MinimalResponse](
 		ToolsetMetadataIssues,
 		mcp.Tool{
@@ -702,8 +721,17 @@ func GranularUpdateIssueState(t translations.TranslationHelperFunc) inventory.Se
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), nil, nil
 			}
 
+			if !supportsIntentMetadata {
+				if isSuggestion {
+					return utils.NewToolResultError("is_suggestion is not supported on GitHub Enterprise Server for update_issue_state"), nil, nil
+				}
+				if duplicateOf != 0 {
+					return utils.NewToolResultError("duplicate_of is not supported on GitHub Enterprise Server for update_issue_state"), nil, nil
+				}
+			}
+
 			var body any
-			if rationale != "" || isSuggestion || confidence != "" || duplicateOf != 0 {
+			if supportsIntentMetadata && (rationale != "" || isSuggestion || confidence != "" || duplicateOf != 0) {
 				req := &stateUpdateRequest{
 					State: stateWithIntent{
 						Value:      state,
