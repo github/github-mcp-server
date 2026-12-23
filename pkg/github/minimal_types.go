@@ -506,6 +506,18 @@ type MinimalCollaborator struct {
 	RoleName string `json:"role_name"`
 }
 
+// MinimalMilestone is the trimmed output type for repository milestones.
+type MinimalMilestone struct {
+	Number       int    `json:"number"`
+	Title        string `json:"title"`
+	Description  string `json:"description,omitempty"`
+	State        string `json:"state"`
+	DueOn        string `json:"due_on,omitempty" jsonschema:"Due date in RFC3339 format, when set."`
+	OpenIssues   int    `json:"open_issues"`
+	ClosedIssues int    `json:"closed_issues"`
+	HTMLURL      string `json:"html_url,omitempty"`
+}
+
 type MinimalProject struct {
 	ID               *int64            `json:"id,omitempty"`
 	NodeID           *string           `json:"node_id,omitempty"`
@@ -652,6 +664,7 @@ type MinimalIssue struct {
 	Labels            []string                 `json:"labels,omitempty"`
 	Assignees         []string                 `json:"assignees"`
 	Milestone         string                   `json:"milestone,omitempty"`
+	MilestoneNumber   int                      `json:"milestone_number,omitempty"`
 	Comments          int                      `json:"comments,omitempty"`
 	Reactions         *MinimalReactions        `json:"reactions,omitempty"`
 	CreatedAt         string                   `json:"created_at,omitempty"`
@@ -934,6 +947,7 @@ func convertToMinimalIssue(issue *github.Issue) MinimalIssue {
 
 	if milestone := issue.GetMilestone(); milestone != nil {
 		m.Milestone = milestone.GetTitle()
+		m.MilestoneNumber = milestone.GetNumber()
 	}
 
 	if issueType := issue.GetType(); issueType != nil {
@@ -2116,6 +2130,22 @@ func convertToMinimalBranch(branch *github.Branch) MinimalBranch {
 		SHA:       branch.GetCommit().GetSHA(),
 		Protected: branch.GetProtected(),
 	}
+}
+
+func convertToMinimalMilestone(milestone *github.Milestone) MinimalMilestone {
+	m := MinimalMilestone{
+		Number:       milestone.GetNumber(),
+		Title:        milestone.GetTitle(),
+		Description:  milestone.GetDescription(),
+		State:        milestone.GetState(),
+		OpenIssues:   milestone.GetOpenIssues(),
+		ClosedIssues: milestone.GetClosedIssues(),
+		HTMLURL:      milestone.GetHTMLURL(),
+	}
+	if milestone.DueOn != nil {
+		m.DueOn = milestone.DueOn.Format(time.RFC3339)
+	}
+	return m
 }
 
 func convertToMinimalRelease(release *github.RepositoryRelease) MinimalRelease {

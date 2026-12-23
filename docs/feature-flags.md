@@ -452,7 +452,7 @@ as output formatting) won't appear here.
 - **update_issue_milestone** - Update Issue Milestone
   - **OAuth Challenge Scopes**: `repo`
   - `issue_number`: The issue number to update (number, required)
-  - `milestone`: The milestone number to set on the issue (integer, required)
+  - `milestone`: The milestone number to set on the issue. Use list_milestones to find it. (integer, required)
   - `owner`: Repository owner (username or organization) (string, required)
   - `repo`: Repository name (string, required)
 

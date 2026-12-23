@@ -268,6 +268,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		ListIssues(t),
 		ListIssueTypes(t),
 		ListIssueFields(t),
+		ListMilestones(t),
 		IssueWrite(t),
 		UpdateIssueStatus(t),
 		AddIssueComment(t),
