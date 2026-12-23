@@ -1192,6 +1192,19 @@ func TestCodeScanningAlertAppearedInBranchFailsLoudlyBeyondItsLimit(t *testing.T
 	assert.Contains(t, data, "openAlertsOnRef")
 }
 
+// listedSecurityScopeEvents lists the offered events these tests assert on: the
+// security events and the issues baseline. Other areas add events to toolsets
+// of their own and to shared ones such as issues, so exact assertions on the
+// whole list would break as areas compose.
+func listedSecurityScopeEvents(t *testing.T, session *mcp.ClientSession) []string {
+	t.Helper()
+	inScope := []string{EventIssueLifecycleChange}
+	for _, def := range securityEventDefinitions {
+		inScope = append(inScope, def.contract.Definition.Name)
+	}
+	return slices.DeleteFunc(listedEvents(t, session), func(name string) bool { return !slices.Contains(inScope, name) })
+}
+
 func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeSecurityAPI(t)
@@ -1213,7 +1226,7 @@ func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: tc.toolsets})
-			assert.ElementsMatch(t, tc.want, listedEvents(t, session))
+			assert.ElementsMatch(t, tc.want, listedSecurityScopeEvents(t, session))
 		})
 	}
 
@@ -1231,7 +1244,7 @@ func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 				b.WithExcludeTools([]string{"list_code_scanning_alerts"})
 			},
 		})
-		assert.ElementsMatch(t, []string{EventDependabotAlertChanged}, listedEvents(t, session))
+		assert.ElementsMatch(t, []string{EventDependabotAlertChanged}, listedSecurityScopeEvents(t, session))
 	})
 
 	t.Run("read-only mode still reads", func(t *testing.T) {
@@ -1240,7 +1253,7 @@ func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 			flags: []string{FeatureFlagEvents}, toolsets: []string{"secret_protection"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },
 		})
-		assert.ElementsMatch(t, []string{EventSecretScanningAlertChanged}, listedEvents(t, session))
+		assert.ElementsMatch(t, []string{EventSecretScanningAlertChanged}, listedSecurityScopeEvents(t, session))
 	})
 
 	t.Run("token scopes decide as they do for the tools", func(t *testing.T) {
@@ -1249,7 +1262,7 @@ func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 			flags: []string{FeatureFlagEvents}, toolsets: []string{"code_security", "secret_protection", "dependabot", "security_advisories"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithFilter(CreateToolScopeFilter([]string{"gist"})) },
 		})
-		assert.Empty(t, listedEvents(t, unscoped), "a token that cannot list alerts is not offered their events")
+		assert.Empty(t, listedSecurityScopeEvents(t, unscoped), "a token that cannot list alerts is not offered their events")
 
 		scoped := newEventsServer(t, client, eventsServerOptions{
 			flags: []string{FeatureFlagEvents}, toolsets: []string{"code_security", "secret_protection", "dependabot", "security_advisories"},
@@ -1257,7 +1270,7 @@ func TestSecurityEventsAreOfferedWithTheirReaderTools(t *testing.T) {
 				b.WithFilter(CreateToolScopeFilter([]string{"security_events"}))
 			},
 		})
-		assert.Len(t, listedEvents(t, scoped), 6)
+		assert.Len(t, listedSecurityScopeEvents(t, scoped), 6)
 	})
 
 	t.Run("every reader is a tool of the toolset", func(t *testing.T) {
