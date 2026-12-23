@@ -2279,6 +2279,108 @@ func TestIssueWriteReportsUnappliedLabels(t *testing.T) {
 	}
 }
 
+func TestIssueWriteReportsUnappliedAssigneesAndType(t *testing.T) {
+	tests := []struct {
+		name        string
+		method      string
+		requestArgs map[string]any
+		response    *github.Issue
+		expected    []string
+	}{
+		{
+			name:   "create reports silently dropped assignees",
+			method: "create",
+			requestArgs: map[string]any{
+				"title":     "Test issue",
+				"assignees": []any{"octocat"},
+			},
+			response: &github.Issue{ID: new(int64(123)), HTMLURL: new("https://github.com/owner/repo/issues/123")},
+			expected: []string{
+				"issue created but requested assignees were not fully applied",
+				`requested=["octocat"]`, "applied=[]", `missing=["octocat"]`, "unexpected=[]",
+				"may lack push access to set assignees",
+			},
+		},
+		{
+			name:   "create reports silently dropped type",
+			method: "create",
+			requestArgs: map[string]any{
+				"title": "Test issue",
+				"type":  "Bug",
+			},
+			response: &github.Issue{ID: new(int64(123)), HTMLURL: new("https://github.com/owner/repo/issues/123")},
+			expected: []string{
+				"issue created but requested type was not fully applied",
+				`requested=["Bug"]`, "applied=[]", `missing=["Bug"]`, "unexpected=[]",
+				"may lack push access to set the issue type",
+			},
+		},
+		{
+			name:   "update reports silently dropped assignees and type clear",
+			method: "update",
+			requestArgs: map[string]any{
+				"issue_number": float64(123),
+				"assignees":    []any{"octocat"},
+			},
+			response: &github.Issue{
+				ID:        new(int64(123)),
+				HTMLURL:   new("https://github.com/owner/repo/issues/123"),
+				Assignees: []*github.User{{Login: new("hubot")}},
+			},
+			expected: []string{
+				"issue updated but requested assignees were not fully applied",
+				`missing=["octocat"]`, `unexpected=["hubot"]`,
+			},
+		},
+		{
+			name:   "update reports type that was not cleared",
+			method: "update",
+			requestArgs: map[string]any{
+				"issue_number": float64(123),
+				"type":         nil,
+			},
+			response: &github.Issue{
+				ID:      new(int64(123)),
+				HTMLURL: new("https://github.com/owner/repo/issues/123"),
+				Type:    &github.IssueType{Name: new("Bug")},
+			},
+			expected: []string{
+				"issue updated but requested type was not fully applied",
+				"requested=[]", `unexpected=["Bug"]`,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := PostReposIssuesByOwnerByRepo
+			status := http.StatusCreated
+			if tc.method == "update" {
+				endpoint = PatchReposIssuesByOwnerByRepoByIssueNumber
+				status = http.StatusOK
+			}
+			deps := BaseDeps{
+				Client:    mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{endpoint: mockResponse(t, status, tc.response)})),
+				GQLClient: githubv4.NewClient(githubv4mock.NewMockedHTTPClient()),
+			}
+			args := map[string]any{"method": tc.method, "owner": "owner", "repo": "repo"}
+			for k, v := range tc.requestArgs {
+				args[k] = v
+			}
+			serverTool := IssueWrite(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			resultText := getErrorResult(t, result).Text
+			for _, expected := range tc.expected {
+				assert.Contains(t, resultText, expected)
+			}
+		})
+	}
+}
+
 // Test_IssueWrite_MCPAppsFeature_UIGate verifies the MCP Apps feature UI gate
 // behavior: UI clients get a form message, non-UI clients execute directly.
 func Test_IssueWrite_MCPAppsFeature_UIGate(t *testing.T) {
@@ -4709,7 +4811,11 @@ func TestIssueWriteUpdatesIssueType(t *testing.T) {
 				PatchReposIssuesByOwnerByRepoByIssueNumber: func(w http.ResponseWriter, r *http.Request) {
 					gotRequestBody, readErr = io.ReadAll(r.Body)
 					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write([]byte(`{"number":123,"html_url":"https://github.com/owner/repo/issues/123"}`))
+					if tc.name == "set issue type" {
+						_, _ = w.Write([]byte(`{"number":123,"html_url":"https://github.com/owner/repo/issues/123","type":{"name":"Bug"}}`))
+					} else {
+						_, _ = w.Write([]byte(`{"number":123,"html_url":"https://github.com/owner/repo/issues/123"}`))
+					}
 				},
 			}))
 			deps := BaseDeps{
