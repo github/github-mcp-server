@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -17,10 +18,14 @@ type SearchAccountsInput struct {
 
 type SearchRepositoriesInput struct {
 	SearchAccountsInput
-	MinimalOutput *bool `json:"minimal_output,omitempty"`
+	MinimalOutput *bool    `json:"minimal_output,omitempty"`
+	Fields        []string `json:"fields,omitempty"`
 }
 
-type SearchCommitsInput = SearchAccountsInput
+type SearchCommitsInput struct {
+	SearchAccountsInput
+	Fields []string `json:"fields,omitempty"`
+}
 
 // SearchRepositoriesOutput is the structured repository search result. Minimal
 // output reuses MinimalRepository; full output adds a compact set of
@@ -31,8 +36,72 @@ type SearchRepositoriesOutput struct {
 	Items             []SearchRepository `json:"items"`
 }
 
+type SearchCommitsOutput struct {
+	TotalCount        int                      `json:"total_count"`
+	IncompleteResults bool                     `json:"incomplete_results"`
+	Items             []SearchCommitOutputItem `json:"items"`
+}
+
+type SearchCommitOutputItem struct {
+	SHA        *string            `json:"sha,omitempty"`
+	HTMLURL    *string            `json:"html_url,omitempty"`
+	Commit     *MinimalCommitInfo `json:"commit,omitempty"`
+	Author     *MinimalUser       `json:"author,omitempty"`
+	Committer  *MinimalUser       `json:"committer,omitempty"`
+	Repository *MinimalRepoRef    `json:"repository,omitempty"`
+}
+
+func structuredSearchCommitsOutput(result *MinimalSearchCommitsResult, fields []string) *SearchCommitsOutput {
+	output := &SearchCommitsOutput{
+		TotalCount:        result.TotalCount,
+		IncompleteResults: result.IncompleteResults,
+		Items:             make([]SearchCommitOutputItem, 0, len(result.Items)),
+	}
+	selected := func(field string) bool {
+		return len(fields) == 0 || slices.Contains(fields, field)
+	}
+	for _, commit := range result.Items {
+		item := SearchCommitOutputItem{}
+		if selected("sha") {
+			item.SHA = new(commit.SHA)
+		}
+		if selected("html_url") {
+			item.HTMLURL = new(commit.HTMLURL)
+		}
+		if selected("commit") {
+			item.Commit = commit.Commit
+		}
+		if selected("author") {
+			item.Author = commit.Author
+		}
+		if selected("committer") {
+			item.Committer = commit.Committer
+		}
+		if selected("repository") {
+			item.Repository = commit.Repository
+		}
+		output.Items = append(output.Items, item)
+	}
+	return output
+}
+
 type SearchRepository struct {
-	MinimalRepository
+	ID             *int64                       `json:"id,omitempty"`
+	Name           *string                      `json:"name,omitempty"`
+	FullName       *string                      `json:"full_name,omitempty"`
+	Description    string                       `json:"description,omitempty"`
+	HTMLURL        *string                      `json:"html_url,omitempty"`
+	Language       string                       `json:"language,omitempty"`
+	Stars          *int                         `json:"stargazers_count,omitempty"`
+	Forks          *int                         `json:"forks_count,omitempty"`
+	OpenIssues     *int                         `json:"open_issues_count,omitempty"`
+	UpdatedAt      string                       `json:"updated_at,omitempty"`
+	CreatedAt      string                       `json:"created_at,omitempty"`
+	Topics         []string                     `json:"topics,omitempty"`
+	Private        *bool                        `json:"private,omitempty"`
+	Fork           *bool                        `json:"fork,omitempty"`
+	Archived       *bool                        `json:"archived,omitempty"`
+	DefaultBranch  string                       `json:"default_branch,omitempty"`
 	Homepage       string                       `json:"homepage,omitempty" jsonschema:"Repository homepage URL"`
 	Visibility     string                       `json:"visibility,omitempty" jsonschema:"Repository visibility"`
 	PushedAt       string                       `json:"pushed_at,omitempty" jsonschema:"Last push time as an ISO 8601 UTC timestamp"`
@@ -101,20 +170,98 @@ func minimalSearchRepository(repo *github.Repository) MinimalRepository {
 	return minimalRepo
 }
 
-func fullSearchRepository(repo *github.Repository) SearchRepository {
-	out := SearchRepository{
-		MinimalRepository: minimalSearchRepository(repo),
-		Homepage:          repo.GetHomepage(),
-		Visibility:        repo.GetVisibility(),
-		WatchersCount:     repo.WatchersCount,
-		Size:              repo.Size,
-		Disabled:          repo.Disabled,
-		IsTemplate:        repo.IsTemplate,
-		HasIssues:         repo.HasIssues,
-		HasProjects:       repo.HasProjects,
-		HasWiki:           repo.HasWiki,
-		HasDiscussions:    repo.HasDiscussions,
+func searchRepositoryFromMinimal(minimal MinimalRepository) SearchRepository {
+	return SearchRepository{
+		ID:            new(minimal.ID),
+		Name:          new(minimal.Name),
+		FullName:      new(minimal.FullName),
+		Description:   minimal.Description,
+		HTMLURL:       new(minimal.HTMLURL),
+		Language:      minimal.Language,
+		Stars:         new(minimal.Stars),
+		Forks:         new(minimal.Forks),
+		OpenIssues:    new(minimal.OpenIssues),
+		UpdatedAt:     minimal.UpdatedAt,
+		CreatedAt:     minimal.CreatedAt,
+		Topics:        minimal.Topics,
+		Private:       new(minimal.Private),
+		Fork:          new(minimal.Fork),
+		Archived:      new(minimal.Archived),
+		DefaultBranch: minimal.DefaultBranch,
 	}
+}
+
+func projectSearchRepository(repo SearchRepository, fields []string) SearchRepository {
+	if len(fields) == 0 {
+		return repo
+	}
+	selected := func(field string) bool {
+		return slices.Contains(fields, field)
+	}
+	var out SearchRepository
+	if selected("id") {
+		out.ID = repo.ID
+	}
+	if selected("name") {
+		out.Name = repo.Name
+	}
+	if selected("full_name") {
+		out.FullName = repo.FullName
+	}
+	if selected("description") {
+		out.Description = repo.Description
+	}
+	if selected("html_url") {
+		out.HTMLURL = repo.HTMLURL
+	}
+	if selected("language") {
+		out.Language = repo.Language
+	}
+	if selected("stargazers_count") {
+		out.Stars = repo.Stars
+	}
+	if selected("forks_count") {
+		out.Forks = repo.Forks
+	}
+	if selected("open_issues_count") {
+		out.OpenIssues = repo.OpenIssues
+	}
+	if selected("updated_at") {
+		out.UpdatedAt = repo.UpdatedAt
+	}
+	if selected("created_at") {
+		out.CreatedAt = repo.CreatedAt
+	}
+	if selected("topics") {
+		out.Topics = repo.Topics
+	}
+	if selected("private") {
+		out.Private = repo.Private
+	}
+	if selected("fork") {
+		out.Fork = repo.Fork
+	}
+	if selected("archived") {
+		out.Archived = repo.Archived
+	}
+	if selected("default_branch") {
+		out.DefaultBranch = repo.DefaultBranch
+	}
+	return out
+}
+
+func fullSearchRepository(repo *github.Repository) SearchRepository {
+	out := searchRepositoryFromMinimal(minimalSearchRepository(repo))
+	out.Homepage = repo.GetHomepage()
+	out.Visibility = repo.GetVisibility()
+	out.WatchersCount = repo.WatchersCount
+	out.Size = repo.Size
+	out.Disabled = repo.Disabled
+	out.IsTemplate = repo.IsTemplate
+	out.HasIssues = repo.HasIssues
+	out.HasProjects = repo.HasProjects
+	out.HasWiki = repo.HasWiki
+	out.HasDiscussions = repo.HasDiscussions
 	if repo.PushedAt != nil {
 		out.PushedAt = repo.PushedAt.Format("2006-01-02T15:04:05Z")
 	}
@@ -151,6 +298,17 @@ func normalizeSearchArguments(minimalOutput bool) func(json.RawMessage) (json.Ra
 			if _, err := OptionalBoolParamWithDefault(args, "minimal_output", true); err != nil {
 				return nil, err
 			}
+		}
+		if fields, present := args["fields"]; present && fields == nil {
+			delete(args, "fields")
+			var err error
+			raw, err = json.Marshal(args)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := OptionalStringArrayParam(args, "fields"); err != nil {
+			return nil, err
 		}
 		return normalizeRepositoryArguments(raw)
 	}

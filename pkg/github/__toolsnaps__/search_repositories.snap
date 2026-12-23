@@ -7,6 +7,31 @@
   "description": "Find GitHub repositories by name, description, readme, topics, or other metadata. Perfect for discovering projects, finding examples, or locating specific repositories across GitHub.",
   "inputSchema": {
     "properties": {
+      "fields": {
+        "description": "Subset of fields to return for each repository search result. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields (e.g. 'full_name', 'html_url', 'language').",
+        "items": {
+          "enum": [
+            "id",
+            "name",
+            "full_name",
+            "description",
+            "html_url",
+            "language",
+            "stargazers_count",
+            "forks_count",
+            "open_issues_count",
+            "updated_at",
+            "created_at",
+            "topics",
+            "private",
+            "fork",
+            "archived",
+            "default_branch"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "minimal_output": {
         "default": true,
         "description": "Return minimal repository information (default: true). When false, modern clients receive additional curated repository details, not the complete GitHub API object. Legacy clients retain full GitHub API repository objects.",
@@ -63,7 +88,10 @@
           "additionalProperties": false,
           "properties": {
             "archived": {
-              "type": "boolean"
+              "type": [
+                "null",
+                "boolean"
+              ]
             },
             "created_at": {
               "type": "string"
@@ -82,13 +110,22 @@
               ]
             },
             "fork": {
-              "type": "boolean"
+              "type": [
+                "null",
+                "boolean"
+              ]
             },
             "forks_count": {
-              "type": "integer"
+              "type": [
+                "null",
+                "integer"
+              ]
             },
             "full_name": {
-              "type": "string"
+              "type": [
+                "null",
+                "string"
+              ]
             },
             "has_discussions": {
               "type": [
@@ -119,10 +156,16 @@
               "type": "string"
             },
             "html_url": {
-              "type": "string"
+              "type": [
+                "null",
+                "string"
+              ]
             },
             "id": {
-              "type": "integer"
+              "type": [
+                "null",
+                "integer"
+              ]
             },
             "is_template": {
               "description": "Whether the repository is a template",
@@ -155,10 +198,16 @@
               ]
             },
             "name": {
-              "type": "string"
+              "type": [
+                "null",
+                "string"
+              ]
             },
             "open_issues_count": {
-              "type": "integer"
+              "type": [
+                "null",
+                "integer"
+              ]
             },
             "permissions": {
               "additionalProperties": false,
@@ -201,7 +250,10 @@
               ]
             },
             "private": {
-              "type": "boolean"
+              "type": [
+                "null",
+                "boolean"
+              ]
             },
             "pushed_at": {
               "description": "Last push time as an ISO 8601 UTC timestamp",
@@ -215,7 +267,10 @@
               ]
             },
             "stargazers_count": {
-              "type": "integer"
+              "type": [
+                "null",
+                "integer"
+              ]
             },
             "topics": {
               "items": {
@@ -246,18 +301,6 @@
               ]
             }
           },
-          "required": [
-            "id",
-            "name",
-            "full_name",
-            "html_url",
-            "stargazers_count",
-            "forks_count",
-            "open_issues_count",
-            "private",
-            "fork",
-            "archived"
-          ],
           "type": "object"
         },
         "type": [
