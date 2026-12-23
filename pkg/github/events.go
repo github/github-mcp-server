@@ -24,6 +24,7 @@ func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error
 	return EventBackends{
 		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
 		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
+		EventLabelLifecycleChange: {Poller: newRESTLabelLifecyclePoller(client)},
 	}
 }
 
@@ -41,6 +42,7 @@ type eventDefinition struct {
 var eventDefinitions = []eventDefinition{
 	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
 	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+	{contract: LabelLifecycleChangedContract, reader: "list_label"},
 }
 
 // EventAccess describes what the current connection may read.

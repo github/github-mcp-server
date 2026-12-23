@@ -29,7 +29,7 @@ const (
 
 // ForwardedWebhookEvents are the webhook events the forwarding hook subscribes
 // to: those from which the supported event types are derived.
-var ForwardedWebhookEvents = []string{"issues", "workflow_run"}
+var ForwardedWebhookEvents = []string{"issues", "issue_comment", "sub_issues", "issue_dependencies", "label", "workflow_run"}
 
 // eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
@@ -69,7 +69,7 @@ type EventForwarding struct {
 // forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo
-	subject string // "issue:<number>" or "run:<id>"
+	subject string // "issue:<number>", "issues", "labels" or "run:<id>"
 	// epoch is the link epoch captured before the last read; zero when that
 	// read was not under a working link.
 	epoch  uint64
@@ -113,7 +113,11 @@ var forwardedTargets = map[string]forwardedTarget{
 	},
 	EventIssueLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
 		args, ok := sub.Arguments.(IssueLifecycleChangedArgs)
-		return args.Owner, args.Repo, "issue:" + strconv.Itoa(args.IssueNumber), ok
+		return args.Owner, args.Repo, forwardedIssueSubject(args.IssueNumber), ok
+	},
+	EventLabelLifecycleChange: func(sub events.Subscription) (string, string, string, bool) {
+		args, ok := sub.Arguments.(LabelLifecycleChangedArgs)
+		return args.Owner, args.Repo, forwardedRepositoryLabels, ok
 	},
 }
 
@@ -222,7 +226,7 @@ func (ef *EventForwarding) evictOldest() {
 
 // onDelivery marks the subscriptions a webhook delivery may change.
 func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Delivery) {
-	subject, ok := deliverySubject(d)
+	subjects, ok := deliverySubjects(d)
 	if !ok {
 		return
 	}
@@ -230,39 +234,40 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 	ef.mu.Lock()
 	defer ef.mu.Unlock()
 	for _, sub := range ef.subs {
-		if sub.repo == repoKey && sub.subject == subject {
+		if sub.repo == repoKey && slices.Contains(subjects, sub.subject) {
 			sub.dirty = true
 		}
 	}
 }
 
-// deliverySubject names what a delivery may have changed, for the deliveries
-// that matter to a supported event: an issue's lifecycle actions and a workflow
-// run's completion. Other deliveries are ignored, so they never cause a read.
-func deliverySubject(d webhookforward.Delivery) (string, bool) {
-	switch d.Event {
-	case "issues":
-		var payload struct {
-			Action string `json:"action"`
-			Issue  struct {
-				Number int `json:"number"`
-			} `json:"issue"`
-		}
-		if json.Unmarshal(d.Body, &payload) != nil || payload.Issue.Number <= 0 || !slices.Contains(issueLifecycleActions, payload.Action) {
-			return "", false
-		}
-		return "issue:" + strconv.Itoa(payload.Issue.Number), true
-	case "workflow_run":
-		var payload struct {
-			Action      string `json:"action"`
-			WorkflowRun struct {
-				ID int64 `json:"id"`
-			} `json:"workflow_run"`
-		}
-		if json.Unmarshal(d.Body, &payload) != nil || payload.WorkflowRun.ID <= 0 || payload.Action != "completed" {
-			return "", false
-		}
-		return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
+// deliverySubjects names what a delivery may have changed, for the deliveries
+// that matter to a supported event: the issue and label webhooks, and a
+// workflow run's completion. Other deliveries are ignored, so they never cause
+// a read.
+func deliverySubjects(d webhookforward.Delivery) ([]string, bool) {
+	if subjects, ok := issueDeliverySubjects(d); ok {
+		return subjects, true
 	}
-	return "", false
+	if subject, ok := deliverySubject(d); ok {
+		return []string{subject}, true
+	}
+	return nil, false
+}
+
+// deliverySubject names the subject of the deliveries that concern one thing:
+// a workflow run's completion.
+func deliverySubject(d webhookforward.Delivery) (string, bool) {
+	if d.Event != "workflow_run" {
+		return "", false
+	}
+	var payload struct {
+		Action      string `json:"action"`
+		WorkflowRun struct {
+			ID int64 `json:"id"`
+		} `json:"workflow_run"`
+	}
+	if json.Unmarshal(d.Body, &payload) != nil || payload.WorkflowRun.ID <= 0 || payload.Action != "completed" {
+		return "", false
+	}
+	return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
 }

@@ -179,7 +179,8 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool |
 |-------|------------------------|-------------------|-----------|------------|
 | `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
-| `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
+| `issues.lifecycle.changed` | `owner`, `repo`, optional `issue_number` (omit for every issue in the repository) | `owner`, `repo`, `issue_number`, `issue_id`, `action` (36 actions: opened, edited, closed, reopened, labels, assignees, milestones, locking, comments, issue types, field values, status, transfers, sub-issues, blocked-by and blocking links), plus the fields the action needs | decimal GitHub issue event ID, or a derived ID; see [Issue and label events](events-issues.md) | `issue_read` |
+| `labels.lifecycle.changed` | `owner`, `repo` | `owner`, `repo`, `label_id`, `action` (`created`, `edited`, `deleted`), `label`, plus `previous_label`, `color` and `changes` where relevant | `label-created:<label_id>`, `label-edited:<label_id>:<before>:<after>:<time>`, `label-deleted:<label_id>` | `list_label` |
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
@@ -190,10 +191,13 @@ A run completes once per attempt, so a rerun reports again with a higher
 change of an issue is its own occurrence, so repeated transitions are never
 collapsed. Pull requests share the issue number space but are never reported:
 subscribing to one fails with `NotFound`. Payloads carry identifiers and
-outcomes only, never titles, bodies, branch names or actors.
+outcomes only, never titles, bodies, branch names or actors. [Issue and label
+events](events-issues.md) lists each issue and label action, the REST source it
+is read from, and what the REST API cannot report.
 
 An event is offered only when the tool that reads the same data is available to
-the connection: `actions_get` for workflow runs and `issue_read` for issues.
+the connection: `actions_get` for workflow runs, `issue_read` for issues and
+`list_label` for labels.
 Toolset selection, tool allowlists and exclusions, read-only mode and
 token-scope filtering therefore apply as they do to tools; enabling another
 tool of the toolset does not offer the event. Issue events are also withheld
@@ -265,9 +269,11 @@ mid-stream. What changes is when the API is read:
 - While a repository's link is up, a poll that no delivery has touched, whose
   cursor is the one the last read returned, is answered without any API request,
   and `nextPollMs` is 5 seconds.
-- A relevant delivery (an issue's `closed`, `reopened`, `labeled`, `unlabeled`,
-  `assigned` or `unassigned`; a workflow run's `completed`) makes the next poll
-  of that issue or run read the API.
+- A relevant delivery (an `issues`, `issue_comment`, `sub_issues`,
+  `issue_dependencies` or `label` webhook that changes what an issue or label
+  event reports, see [Issue and label events](events-issues.md#webhook-forwarding);
+  a workflow run's `completed`) makes the next poll of the subscriptions it
+  concerns read the API.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

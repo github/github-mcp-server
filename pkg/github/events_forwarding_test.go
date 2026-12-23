@@ -108,7 +108,7 @@ func TestADeliveryTriggersAReadThatYieldsWhatPollingYields(t *testing.T) {
 	// Deliveries that cannot concern this subscription, or that are not
 	// lifecycle changes, do not cause a read.
 	ef.onDelivery("fixture", "widgets", issueDelivery("closed", 8))
-	ef.onDelivery("fixture", "widgets", issueDelivery("edited", 7))
+	ef.onDelivery("fixture", "widgets", issueDelivery("deleted", 7))
 	ef.onDelivery("fixture", "widgets", runDelivery("completed", 7))
 	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "issues", Body: []byte(`not json`)})
 	ef.onDelivery("fixture", "other", issueDelivery("closed", 7))

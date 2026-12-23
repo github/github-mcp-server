@@ -102,11 +102,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(parts) == 5 {
-			body := map[string]any{"number": number}
+			body := map[string]any{"number": number, "id": 1000 + number}
 			if issue.pullRequest {
 				body["pull_request"] = map[string]any{"url": "https://example.test/pull"}
 			}
 			_ = json.NewEncoder(w).Encode(body)
+			return
+		}
+		if parts[5] != "events" {
+			// Comments, sub-issues and field values: none to report.
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		f.serveIssueEvents(w, r, issue)
@@ -321,9 +326,9 @@ func TestEventContractsFixWireFormat(t *testing.T) {
 			data IssueLifecycleChangedData
 			json string
 		}{
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionClosed}, `{"issue_number":7,"action":"closed"}`},
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionLabeled, Label: "bug"}, `{"issue_number":7,"action":"labeled","label":"bug"}`},
-			{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionAssigned, AssigneeID: 99}, `{"issue_number":7,"action":"assigned","assignee_id":99}`},
+			{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionClosed}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"closed"}`},
+			{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionLabeled, Label: "bug"}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"labeled","label":"bug"}`},
+			{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionAssigned, AssigneeID: 99}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"assigned","assignee_id":99}`},
 		} {
 			occurrence := NewIssueLifecycleChangedOccurrence(555, tc.data, eventsTestEpoch)
 			assert.Equal(t, "555", occurrence.EventID, "the event ID is the decimal GitHub issue event ID")
@@ -370,6 +375,8 @@ func TestEventSubscriptionArguments(t *testing.T) {
 		{"issue fractional number", IssueLifecycleChangedContract, `{"owner":"o","repo":"r","issue_number":1.5}`, false},
 		{"issue without owner", IssueLifecycleChangedContract, `{"repo":"r","issue_number":3}`, false},
 		{"issue no arguments", IssueLifecycleChangedContract, ``, false},
+		{"repository without an issue number", IssueLifecycleChangedContract, `{"owner":"o","repo":"r"}`, true},
+		{"negative issue number", IssueLifecycleChangedContract, `{"owner":"o","repo":"r","issue_number":-1}`, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -539,7 +546,7 @@ func TestIssueLifecycleReportsEveryTransitionAcrossPages(t *testing.T) {
 		issueEvent(3, "closed"),
 		issueEvent(4, "reopened"),
 		issueEvent(5, "closed"),
-		issueEvent(6, "locked"),
+		issueEvent(6, "subscribed"),
 		issueEvent(7, "labeled", withLabel("needs-info")),
 		issueEvent(8, "unlabeled", withLabel("needs-info")),
 		issueEvent(9, "assigned", withAssignee(77)),
@@ -555,14 +562,20 @@ func TestIssueLifecycleReportsEveryTransitionAcrossPages(t *testing.T) {
 		assert.Equal(t, EventIssueLifecycleChange, o.Name)
 		data = append(data, o.Data.(IssueLifecycleChangedData))
 	}
+	base := IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 1007}
+	with := func(mod func(*IssueLifecycleChangedData)) IssueLifecycleChangedData {
+		d := base
+		mod(&d)
+		return d
+	}
 	assert.Equal(t, []IssueLifecycleChangedData{
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "reopened"},
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "labeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "unlabeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "assigned", AssigneeID: 77},
-		{IssueNumber: 7, Action: "unassigned", AssigneeID: 77},
+		with(func(d *IssueLifecycleChangedData) { d.Action = "closed" }),
+		with(func(d *IssueLifecycleChangedData) { d.Action = "reopened" }),
+		with(func(d *IssueLifecycleChangedData) { d.Action = "closed" }),
+		with(func(d *IssueLifecycleChangedData) { d.Action, d.Label = "labeled", "needs-info" }),
+		with(func(d *IssueLifecycleChangedData) { d.Action, d.Label = "unlabeled", "needs-info" }),
+		with(func(d *IssueLifecycleChangedData) { d.Action, d.AssigneeID = "assigned", 77 }),
+		with(func(d *IssueLifecycleChangedData) { d.Action, d.AssigneeID = "unassigned", 77 }),
 	}, data)
 	assert.Equal(t, eventsTestEpoch.Add(3*time.Minute), out.Events[0].Timestamp)
 
@@ -647,7 +660,7 @@ func TestIssueLifecycleHonoursMaxEvents(t *testing.T) {
 	api.setIssue(3, false)
 	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(3))
 	api.addIssueEvents(3,
-		issueEvent(1, "closed"), issueEvent(2, "locked"), issueEvent(3, "reopened"),
+		issueEvent(1, "closed"), issueEvent(2, "subscribed"), issueEvent(3, "reopened"),
 		issueEvent(4, "closed"), issueEvent(5, "reopened"), issueEvent(6, "closed"))
 
 	out := sub.poll(4, 0)
@@ -1007,7 +1020,7 @@ func TestEventsEndToEndOverMCP(t *testing.T) {
 	res := call(&first.Cursor)
 	require.Len(t, res.Events, 3)
 	assert.Equal(t, []string{"2", "3", "4"}, ids(res.Events))
-	assert.Equal(t, map[string]any{"issue_number": float64(7), "action": "closed"}, res.Events[0].Data)
+	assert.Equal(t, map[string]any{"owner": "fixture", "repo": "widgets", "issue_number": float64(7), "issue_id": float64(1007), "action": "closed"}, res.Events[0].Data)
 	assert.Equal(t, int64(30000), res.NextPollMs)
 
 	// An event this connection does not offer cannot be polled.
@@ -1038,7 +1051,7 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 			out := events.PollResult{State: json.RawMessage(`1`)}
 			if string(req.State) == "0" {
 				out.Events = append(out.Events, NewIssueLifecycleChangedOccurrence(3,
-					IssueLifecycleChangedData{IssueNumber: args.IssueNumber, Action: IssueActionClosed}, eventsTestEpoch.Add(3*time.Minute)))
+					IssueLifecycleChangedData{Owner: args.Owner, Repo: args.Repo, IssueNumber: args.IssueNumber, IssueID: 1007, Action: IssueActionClosed}, eventsTestEpoch.Add(3*time.Minute)))
 			}
 			delivered = out.Events
 			return out, nil
