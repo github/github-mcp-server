@@ -858,7 +858,7 @@ func TestEventsAreOffByDefaultAndFollowTheirReaderTools(t *testing.T) {
 		{name: "issues toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"issues"}, want: []string{EventIssueLifecycleChange}},
 		{name: "actions toolset only", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions"}, want: []string{EventWorkflowRunCompleted}},
 		{name: "both toolsets", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"}, want: both},
-		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"context"}},
+		{name: "no relevant toolset", flags: []string{FeatureFlagEvents}, toolsets: []string{"git"}},
 		{
 			name: "read-only mode still reads", flags: []string{FeatureFlagEvents}, toolsets: []string{"actions", "issues"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithReadOnly(true) },

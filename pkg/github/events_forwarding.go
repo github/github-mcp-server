@@ -264,5 +264,5 @@ func deliverySubject(d webhookforward.Delivery) (string, bool) {
 		}
 		return "run:" + strconv.FormatInt(payload.WorkflowRun.ID, 10), true
 	}
-	return "", false
+	return accountsDeliverySubject(d)
 }

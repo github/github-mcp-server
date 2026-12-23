@@ -235,6 +235,11 @@ An integrator can supply different backends for the same contracts through
 `MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
 nil, is not listed, and does not change what clients see for the others.
 
+Events for notifications, organizations, teams, users, rulesets and custom
+properties, how their cursors work, and which of them can be woken by webhook
+forwarding are documented in
+[events-notifications-orgs-users.md](events-notifications-orgs-users.md).
+
 ### Webhook forwarding (stdio, optional)
 
 Polling spends API requests even when nothing happens, and it only notices a

@@ -212,7 +212,7 @@ func TestEventsRoutingIsLeftAloneWhereTheyAreNotServed(t *testing.T) {
 		opts eventsRouterOptions
 	}{
 		{name: "feature off", opts: eventsRouterOptions{toolsets: []string{"actions", "issues"}}},
-		{name: "no reader tool", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"context"}}},
+		{name: "no reader tool", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"git"}}},
 		{name: "issue events withheld in lockdown", opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"issues"}, lockdown: true}},
 	}
 	for _, tc := range tests {
