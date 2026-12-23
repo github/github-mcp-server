@@ -14,11 +14,21 @@ import (
 	"github.com/shurcooL/githubv4"
 )
 
-// ProjectsEventBackends serves the Projects v2 events by reading the GraphQL
+func init() {
+	registerEventArea(eventArea{
+		definitions: []eventDefinition{
+			{contract: ProjectsV2LifecycleChangedContract, reader: "projects_get"},
+			{contract: ProjectsV2ItemChangedContract, reader: "projects_get"},
+			{contract: ProjectsV2StatusUpdateChangedContract, reader: "projects_get"},
+		},
+		graphQL: graphQLProjectsBackends,
+	})
+}
+
+// graphQLProjectsBackends serves the Projects v2 events by reading the GraphQL
 // API with the caller's own client, which is where Projects v2 data is
-// available. Like the REST backends, it replaces how an event is sourced and
-// never its definition.
-func ProjectsEventBackends(client func(ctx context.Context) (*githubv4.Client, error)) EventBackends {
+// available.
+func graphQLProjectsBackends(client func(ctx context.Context) (*githubv4.Client, error)) EventBackends {
 	return newProjectsEventSource(func(ctx context.Context) (projectsReader, error) {
 		c, err := client(ctx)
 		if err != nil {

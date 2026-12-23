@@ -12,6 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// projectWebhookEvents are the organization webhook events that can change a
+// project.
+var projectWebhookEvents = []string{"projects_v2", "projects_v2_item", "projects_v2_status_update"}
+
 func projectDelivery(event, action string) webhookforward.Delivery {
 	return webhookforward.Delivery{Event: event, Body: []byte(fmt.Sprintf(`{"action":%q,"organization":{"login":"fixture"}}`, action))}
 }
@@ -76,7 +80,7 @@ func TestProjectDeliveriesWakeProjectSubscriptions(t *testing.T) {
 
 func TestEachKindOfProjectDeliveryWakesSubscriptions(t *testing.T) {
 	t.Parallel()
-	for _, event := range ForwardedOrgWebhookEvents {
+	for _, event := range projectWebhookEvents {
 		t.Run(event, func(t *testing.T) {
 			h, ef, _, item := forwardedProjectsHarness(t)
 			lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
@@ -113,12 +117,30 @@ func TestProjectEventsAreWatchedAsOrganizations(t *testing.T) {
 	for _, contract := range []*events.Contract{ProjectsV2LifecycleChangedContract, ProjectsV2ItemChangedContract, ProjectsV2StatusUpdateChangedContract} {
 		sub, err := contract.Subscribe(json.RawMessage(`{"owner":"Octo","project_number":3}`))
 		require.NoError(t, err)
-		owner, repo, subject, ok := forwardedTargets[contract.Definition.Name](sub)
+		target, registered := registeredForwarding.targets[contract.Definition.Name]
+		require.True(t, registered, contract.Definition.Name)
+		owner, repo, subject, ok := target(sub)
 		assert.True(t, ok, contract.Definition.Name)
 		assert.Equal(t, "octo", owner)
 		assert.Empty(t, repo, "a project's webhooks are the organization's, not a repository's")
 		assert.Equal(t, projectsSubject, subject)
 	}
-	assert.NotContains(t, ForwardedWebhookEvents, "projects_v2_item", "a repository hook cannot carry the organization events")
-	assert.ElementsMatch(t, []string{"projects_v2", "projects_v2_item", "projects_v2_status_update"}, ForwardedOrgWebhookEvents)
+	for _, event := range projectWebhookEvents {
+		assert.Contains(t, ForwardedOrgWebhookEvents, event)
+		assert.NotContains(t, ForwardedWebhookEvents, event, "a repository hook cannot carry the organization events")
+	}
+}
+
+func TestProjectDeliveriesNameEveryProjectOfTheOrganization(t *testing.T) {
+	t.Parallel()
+	for _, event := range projectWebhookEvents {
+		assert.Equal(t, []string{projectsSubject}, projectsDeliverySubjects(projectDelivery(event, "edited")), event)
+	}
+	for _, d := range []webhookforward.Delivery{
+		issueDelivery("closed", 1),
+		runDelivery("completed", 5),
+		{Event: "push"},
+	} {
+		assert.Empty(t, projectsDeliverySubjects(d), d.Event)
+	}
 }

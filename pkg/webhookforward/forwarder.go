@@ -486,6 +486,7 @@ func (l *link) acquireHook(ctx context.Context) (hook, error) {
 	resp, err := l.call(ctx, http.MethodPost, l.hooksPath(), map[string]any{
 		"name":   hookName,
 		"events": l.events(),
+		"active": false,
 		"config": map[string]string{"content_type": "json", "insecure_ssl": "0"},
 	}, &h)
 	if err == nil {

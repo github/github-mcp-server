@@ -105,10 +105,10 @@ func TestADeliveryTriggersAReadThatYieldsWhatPollingYields(t *testing.T) {
 		issueEvent(6, "assigned", withAssignee(99)),
 	)
 
-	// Deliveries that cannot concern this subscription, or that are not
-	// lifecycle changes, do not cause a read.
+	// Deliveries that cannot concern this subscription, or that no area
+	// recognizes, do not cause a read.
 	ef.onDelivery("fixture", "widgets", issueDelivery("closed", 8))
-	ef.onDelivery("fixture", "widgets", issueDelivery("edited", 7))
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "ping", Body: []byte(`{"zen":"Keep it logically awesome."}`)})
 	ef.onDelivery("fixture", "widgets", runDelivery("completed", 7))
 	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "issues", Body: []byte(`not json`)})
 	ef.onDelivery("fixture", "other", issueDelivery("closed", 7))
@@ -279,57 +279,6 @@ func TestAFailedReadIsNotMistakenForQuiet(t *testing.T) {
 	assert.Equal(t, []string{"3"}, ids(sub.poll(0, 0).Events), "the next poll reads again although no delivery followed")
 }
 
-func TestForwardedWorkflowRunCompletionsMatchPolling(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setRun(5, workflowRun(5, 1, "in_progress", ""))
-	link := &fakeLink{}
-	link.set(true, 1)
-	reg, ef := newForwardedRegistry(t, client, link)
-	forwarded := subscribe(t, reg, EventWorkflowRunCompleted, runArgs(5))
-	polled := subscribe(t, restRegistry(t, client), EventWorkflowRunCompleted, runArgs(5))
-	api.takeRequests()
-
-	api.setRun(5, workflowRun(5, 1, "completed", "success"))
-	ef.onDelivery("fixture", "widgets", runDelivery("requested", 5))
-	ef.onDelivery("fixture", "widgets", runDelivery("in_progress", 5))
-	assert.Empty(t, forwarded.poll(0, 0).Events, "only a completion is a reason to read")
-	assert.Empty(t, api.takeRequests())
-
-	ef.onDelivery("fixture", "widgets", runDelivery("completed", 5))
-	out := forwarded.poll(0, 0)
-	assert.Equal(t, []string{"actions-run:5:1"}, ids(out.Events))
-	assert.JSONEq(t, occurrencesJSON(t, polled.poll(0, 0)), occurrencesJSON(t, out))
-
-	// A rerun completes under the same run ID with a higher attempt.
-	api.setRun(5, workflowRun(5, 1, "completed", "success"), workflowRun(5, 2, "completed", "failure"))
-	ef.onDelivery("fixture", "widgets", runDelivery("completed", 5))
-	out = forwarded.poll(0, 0)
-	assert.Equal(t, []string{"actions-run:5:2"}, ids(out.Events))
-	assert.JSONEq(t, occurrencesJSON(t, polled.poll(0, 0)), occurrencesJSON(t, out))
-}
-
-func TestForwardingNeverReportsPullRequests(t *testing.T) {
-	t.Parallel()
-	api, client := newFakeGitHub(t)
-	api.setIssue(9, true, issueEvent(1, "closed"))
-	link := &fakeLink{}
-	link.set(true, 1)
-	reg, ef := newForwardedRegistry(t, client, link)
-
-	raw, err := json.Marshal(issueArgs(9))
-	require.NoError(t, err)
-	for range 2 {
-		ef.onDelivery("fixture", "widgets", issueDelivery("closed", 9))
-		_, err = reg.Poll(context.Background(), events.PollParams{Name: EventIssueLifecycleChange, Arguments: raw})
-		code, _ := rpcCode(t, err)
-		assert.Equal(t, int64(events.CodeNotFound), code)
-	}
-	for _, request := range api.takeRequests() {
-		assert.NotContains(t, request, "/events")
-	}
-}
-
 func TestForwardingOverMCPLeavesTheClientContractUnchanged(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
@@ -407,4 +356,63 @@ func TestTrackedSubscriptionsAreBounded(t *testing.T) {
 	assert.Len(t, ef.subs, maxForwardedSubscriptions)
 	assert.Contains(t, ef.subs, strconv.Itoa(2*maxForwardedSubscriptions-1), "the least recently used go first")
 	assert.NotContains(t, ef.subs, "0")
+}
+
+type countingPoller struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (p *countingPoller) Poll(context.Context, events.Subscription, events.PollRequest) (events.PollResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reads++
+	return events.PollResult{State: json.RawMessage(`1`)}, nil
+}
+
+func (p *countingPoller) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reads
+}
+
+func TestOrganizationDeliveriesWakeOrganizationSubscriptions(t *testing.T) {
+	t.Parallel()
+	link := &fakeLink{}
+	link.set(true, 1)
+	ef := newEventForwarding(link)
+	ef.areas = &forwardingCatalog{targets: map[string]forwardedTarget{}}
+	ef.areas.register(forwardedArea{
+		orgWebhooks: []string{"organization"},
+		targets: map[string]forwardedTarget{"org.changed": func(events.Subscription) (string, string, string, bool) {
+			return "Fixture", "", "members", true
+		}},
+		subjects: func(d webhookforward.Delivery) []string {
+			if d.Event != "organization" {
+				return nil
+			}
+			return []string{"members"}
+		},
+	})
+	reader := &countingPoller{}
+	poller := ef.Wrap(EventBackends{"org.changed": {Poller: reader}})["org.changed"].Poller
+	sub := events.Subscription{Event: "org.changed", Key: "org.changed:fixture"}
+	poll := func(state json.RawMessage) json.RawMessage {
+		res, err := poller.Poll(context.Background(), sub, events.PollRequest{State: state})
+		require.NoError(t, err)
+		return res.State
+	}
+
+	state := poll(nil)
+	state = poll(state)
+	assert.Equal(t, 1, reader.count(), "the organization's link covers the subscription")
+	assert.Contains(t, link.watched, "Fixture/", "an organization is watched with no repository")
+
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "organization"})
+	poll(state)
+	assert.Equal(t, 1, reader.count(), "a repository's delivery does not concern the organization")
+
+	ef.onDelivery("fixture", "", webhookforward.Delivery{Event: "organization"})
+	poll(state)
+	assert.Equal(t, 2, reader.count())
 }

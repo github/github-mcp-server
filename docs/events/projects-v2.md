@@ -1,6 +1,6 @@
 # Projects v2 events
 
-With the [`events` flag](feature-flags.md#mcp-events) on and the `projects`
+With the [`events` flag](../feature-flags.md#mcp-events) on and the `projects`
 toolset (tool `projects_get`) available, a client can wait for changes to one
 user or organization Projects v2 project instead of listing its items in a loop.
 Three events cover the projects tools' lifecycles. All take the same
@@ -147,8 +147,9 @@ left out rather than guessed:
 
 ## Webhook forwarding
 
-The `events_forwarding` flag (see [Webhook forwarding](feature-flags.md#webhook-forwarding-stdio-optional))
-also covers these events, where GitHub has webhooks for them:
+The `events_forwarding` flag (see [Webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional))
+also covers these events, where GitHub has webhooks for them. Projects are
+forwarded as organizations, which the flag's page says an area must state:
 
 - Projects v2 webhooks (`projects_v2`, `projects_v2_item`,
   `projects_v2_status_update`) exist **only for organization-owned projects, and
