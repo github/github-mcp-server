@@ -62,6 +62,9 @@ const FeatureFlagSkillsExtension = "skills"
 // FeatureFlagLocalizedToolTitles enables experimental static translations for tool titles.
 const FeatureFlagLocalizedToolTitles = "localized_tool_titles"
 
+// FeatureFlagFilesExtension enables experimental public file download targets.
+const FeatureFlagFilesExtension = "files_extension"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -84,6 +87,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 	FeatureFlagLocalizedToolTitles,
+	FeatureFlagFilesExtension,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.

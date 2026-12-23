@@ -51,6 +51,22 @@ language is fixed for the process; this does not implement per-request language
 negotiation or SEP-2792. Tool names, descriptions, schemas, and per-key
 translation overrides are unchanged.
 
+## Experimental file downloads
+
+The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
+extension. It is off by default and is not enabled by Insiders Mode. Clients
+must use MCP 2026-07-28 or later and declare the download capability on each
+tool call. For public github.com repositories, `get_file_contents` can return
+a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
+repositories, GitHub Enterprise, and clients without the capability retain the
+existing behavior. Uploads and authenticated private downloads are not supported.
+Library integrations may provide a separate credential-free transport for the
+anonymous raw-content request; it must not reuse the authenticated GitHub
+transport. The download rejects redirects.
+
+Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
+or the remote server's features header or query parameter.
+
 ## Issue-to-fix review
 
 The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
