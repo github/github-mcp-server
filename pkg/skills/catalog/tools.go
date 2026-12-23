@@ -49,7 +49,7 @@ var requirements = map[string]toolRequirements{
 	},
 	"pull-request-code-review": {
 		required: [][]string{{"pull_request_read"}, {"pull_request_review_write", "create_pull_request_review"}, {"pull_request_review_write", "submit_pending_pull_request_review"}, {"add_comment_to_pending_review", "add_pull_request_review_comment"}},
-		optional: []string{"get_file_contents", "get_code_quality_finding", "delete_pending_pull_request_review", "resolve_review_thread", "unresolve_review_thread"},
+		optional: []string{"get_file_contents", "get_code_quality_finding", "delete_pending_pull_request_review", "resolve_review_thread", "unresolve_review_thread", "create_pull_request_review_comment"},
 	},
 	"pull-request-review-feedback": {
 		required: [][]string{{"pull_request_read"}, {"add_reply_to_pull_request_comment"}},

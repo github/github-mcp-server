@@ -304,6 +304,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		PullRequestReviewWrite(t, opts...),
 		AddCommentToPendingReview(t),
 		AddReplyToPullRequestComment(t),
+		CreatePullRequestReviewComment(t),
 
 		// Copilot tools
 		AssignCopilotToIssue(t),
