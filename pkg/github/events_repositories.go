@@ -16,11 +16,20 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
-func registerRepositoryPollers(backends EventBackends, client eventsClientFunc) {
+func init() {
+	registerEventArea(eventArea{
+		definitions: repositoryEventDefinitions,
+		rest:        repositoryEventBackends,
+	})
+}
+
+func repositoryEventBackends(client eventsClientFunc) EventBackends {
 	p := &repositoryPoller{client: client, feeds: make(map[repoFeedKey]*repoFeedPage), now: time.Now}
+	backends := make(EventBackends, len(repositoryEventDefinitions))
 	for _, def := range repositoryEventDefinitions {
 		backends[def.contract.Definition.Name] = events.Backend{Poller: p}
 	}
+	return backends
 }
 
 type repositoryPoller struct {

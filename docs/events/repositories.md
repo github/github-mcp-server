@@ -1,6 +1,6 @@
 # Repository, Git and star events
 
-Enable [MCP events](feature-flags.md#mcp-events) and the relevant tools, for
+Enable [MCP events](../feature-flags.md#mcp-events) and the relevant tools, for
 example `--features=events --toolsets=repos,git,stargazers`. These are `poll`
 subscriptions, not tools. All take `owner` and `repo`. Start with a null
 cursor, save each returned cursor, and follow `hasMore` and `nextPollMs`.
@@ -71,9 +71,14 @@ status description or webhook body is delivered.
   A `404` cannot distinguish deletion from lost access, so there is no
   repository deletion event.
 
+## Webhook forwarding
+
 Requests revalidate using ETag or Last-Modified when available. Optional
-stdio forwarding uses `create`, `delete`, `push`, `fork`, `star`, `status`,
+[stdio forwarding](../feature-flags.md#webhook-forwarding-stdio-optional)
+uses `create`, `delete`, `push`, `fork`, `star`, `status`,
 `member`, `repository` and `release` as repository-scoped wake-ups only.
 Creation of a repository is polled without forwarding because a webhook
 cannot be installed before the repository exists. A hint cannot make a
-delayed event appear in GitHub's feed any sooner.
+delayed event appear in GitHub's feed any sooner. A hint arriving before
+`X-Poll-Interval` expires stays pending until the next eligible read. Clients
+can still drain a `hasMore` backlog immediately.

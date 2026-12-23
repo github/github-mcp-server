@@ -37,6 +37,7 @@ type fakeGitHub struct {
 	refuseWS   bool
 	wsRequests []wsRequest
 	patched    []map[string]any
+	created    [][]string // the events each hook was created with
 	acks       chan []byte
 	conns      chan *websocket.Conn
 }
@@ -63,6 +64,12 @@ func newFakeGitHub(t *testing.T) (*fakeGitHub, *gogithub.Client) {
 	mux.HandleFunc("GET /api/v3/repos/{owner}/{repo}/hooks", f.listHooks)
 	mux.HandleFunc("PATCH /api/v3/repos/{owner}/{repo}/hooks/{id}", f.patchHook)
 	mux.HandleFunc("DELETE /api/v3/repos/{owner}/{repo}/hooks/{id}", f.deleteHook)
+	// Organization hooks behave as repository hooks do; with no repo in the
+	// path, they are keyed by the bare owner.
+	mux.HandleFunc("POST /api/v3/orgs/{owner}/hooks", f.createHook)
+	mux.HandleFunc("GET /api/v3/orgs/{owner}/hooks", f.listHooks)
+	mux.HandleFunc("PATCH /api/v3/orgs/{owner}/hooks/{id}", f.patchHook)
+	mux.HandleFunc("DELETE /api/v3/orgs/{owner}/hooks/{id}", f.deleteHook)
 	f.api = httptest.NewServer(mux)
 	f.ws = httptest.NewServer(http.HandlerFunc(f.serveWS))
 	t.Cleanup(f.api.Close)
@@ -101,6 +108,7 @@ func (f *fakeGitHub) createHook(w http.ResponseWriter, r *http.Request) {
 	assert.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
 	assert.Equal(f.t, "cli", body.Name)
 	assert.False(f.t, body.Active, "a hook is created inactive and activated once connected")
+	f.created = append(f.created, body.Events)
 	for _, h := range f.hooks {
 		if h.repo == repo {
 			http.Error(w, `{"message":"Validation Failed","errors":[{"message":"Hook already exists on this repository"}]}`, http.StatusUnprocessableEntity)

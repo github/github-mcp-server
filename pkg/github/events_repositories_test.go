@@ -19,7 +19,7 @@ import (
 
 const repoEventPath = "/repos/fixture/widgets"
 
-func repoArgs() map[string]any {
+func repositoryEventTestArgs() map[string]any {
 	return map[string]any{"owner": "fixture", "repo": "widgets"}
 }
 
@@ -49,6 +49,10 @@ func assertRepoData(t *testing.T, got *events.PollOutcome, name string, want Rep
 func TestRepositoryEventsFollowToolsets(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
+	var names []string
+	for _, def := range repositoryEventDefinitions {
+		names = append(names, def.contract.Definition.Name)
+	}
 	for _, tc := range []struct {
 		toolset string
 		want    []string
@@ -64,7 +68,10 @@ func TestRepositoryEventsFollowToolsets(t *testing.T) {
 			EventCollaboratorAdded, EventCollaboratorRemoved,
 		}},
 	} {
-		session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{tc.toolset}})
+		session := newEventsServer(t, client, eventsServerOptions{
+			flags: []string{FeatureFlagEvents}, toolsets: []string{tc.toolset},
+			tune: onlyEvents(client, nil, names...),
+		})
 		assert.ElementsMatch(t, tc.want, listedEvents(t, session), tc.toolset)
 	}
 }
@@ -122,7 +129,7 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 	}
 	subs := make(map[string]*eventsSubscription)
 	for _, tc := range tests {
-		args := repoArgs()
+		args := repositoryEventTestArgs()
 		if tc.name == EventBranchPushed {
 			args["ref"] = "refs/heads/main"
 		}
@@ -169,6 +176,34 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 	assert.Len(t, api.takeRequests(), 1)
 }
 
+func TestRepositoryFeedDrainsBacklogBeforeNextRefresh(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	link := &fakeLink{}
+	link.set(true, 1)
+	reg, ef := newForwardedRegistry(t, client, link)
+	api.fail(repoEventPath+"/events", repoJSON(`[]`))
+	sub := subscribe(t, reg, EventBranchCreated, repositoryEventTestArgs())
+	api.fail(repoEventPath+"/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Poll-Interval", "60")
+		repoJSON(`[
+			{"id":"2","type":"CreateEvent","payload":{"ref_type":"branch","ref":"two"},"created_at":"2026-05-01T12:00:02Z"},
+			{"id":"1","type":"CreateEvent","payload":{"ref_type":"branch","ref":"one"},"created_at":"2026-05-01T12:00:01Z"}
+		]`)(w, r)
+	})
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "create"})
+	first := sub.poll(1, 0)
+	assertRepoData(t, first, EventBranchCreated, RepositoryEventData{Ref: "refs/heads/one"})
+	require.True(t, first.HasMore)
+	assert.Zero(t, first.NextPoll)
+	assert.Len(t, api.takeRequests(), 2)
+
+	second := sub.poll(1, 0)
+	assertRepoData(t, second, EventBranchCreated, RepositoryEventData{Ref: "refs/heads/two"})
+	assert.False(t, second.HasMore)
+	assert.Empty(t, api.takeRequests(), "drain the cached page without another upstream read")
+}
+
 func TestRepositoryFeedDoesNotShareAcrossClients(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
@@ -181,7 +216,7 @@ func TestRepositoryFeedDoesNotShareAcrossClients(t *testing.T) {
 	backends := RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })
 	reg, err := NewEventsRegistry(backends, EventAccess{ToolConfigured: func(string) bool { return true }})
 	require.NoError(t, err)
-	sub := subscribe(t, reg, EventBranchCreated, repoArgs())
+	sub := subscribe(t, reg, EventBranchCreated, repositoryEventTestArgs())
 	client = otherClient
 	_, err = sub.pollErr(0, 0)
 	code, _ := rpcCode(t, err)
@@ -192,7 +227,7 @@ func TestRepositoryCommitAndPathHistory(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	reg := restRegistry(t, client)
-	args := repoArgs()
+	args := repositoryEventTestArgs()
 	args["ref"] = "refs/heads/topic/x"
 	for _, name := range []string{EventCommitAdded, EventFileChanged} {
 		if name == EventFileChanged {
@@ -244,7 +279,7 @@ func TestRepositoryStatusHistory(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	sha := strings.Repeat("a", 40)
-	args := repoArgs()
+	args := repositoryEventTestArgs()
 	args["sha"] = sha
 	path := repoEventPath + "/commits/" + sha + "/statuses"
 	api.fail(path, repoJSON(`[]`))
@@ -297,7 +332,7 @@ func TestRepositorySnapshotTransitions(t *testing.T) {
 			link := &fakeLink{}
 			link.set(true, 1)
 			reg, ef := newForwardedRegistry(t, client, link)
-			args := repoArgs()
+			args := repositoryEventTestArgs()
 			if tc.name == EventRefChanged {
 				args["ref"] = tc.want.Ref
 			}
@@ -325,7 +360,7 @@ func TestRepositoryCreationRequiresNewIdentityAndCreationTime(t *testing.T) {
 	api, client := newFakeGitHub(t)
 	reg := restRegistry(t, client)
 	api.fail(repoEventPath, status(404))
-	sub := subscribe(t, reg, EventRepositoryCreated, repoArgs())
+	sub := subscribe(t, reg, EventRepositoryCreated, repositoryEventTestArgs())
 	api.fail(repoEventPath, repoJSON(`{"id":1,"created_at":"2000-01-01T12:00:00Z"}`))
 	assert.Empty(t, sub.poll(0, 0).Events, "gaining access isn't creation")
 	api.fail(repoEventPath, repoJSON(fmt.Sprintf(`{"id":2,"created_at":%q}`, time.Now().UTC().Format(time.RFC3339))))
@@ -343,7 +378,7 @@ func TestRepositorySnapshotBoundaries(t *testing.T) {
 	reg := restRegistry(t, client)
 	path := repoEventPath + "/collaborators"
 	api.fail(path, repoJSON(`[]`))
-	sub := subscribe(t, reg, EventCollaboratorAdded, repoArgs())
+	sub := subscribe(t, reg, EventCollaboratorAdded, repositoryEventTestArgs())
 	api.fail(path, repoJSON(`[{"id":9},{"id":2},{"id":5}]`))
 	first := sub.poll(1, 0)
 	assert.True(t, first.HasMore)
@@ -367,7 +402,7 @@ func TestRepositorySnapshotBoundaries(t *testing.T) {
 
 	path = repoEventPath + "/releases"
 	api.fail(path, repoJSON(`[{"id":10}]`))
-	sub = subscribe(t, reg, EventReleaseDeleted, repoArgs())
+	sub = subscribe(t, reg, EventReleaseDeleted, repositoryEventTestArgs())
 	api.fail(path, partial)
 	api.fail(path+"/10", repoJSON(`{"id":10}`))
 	out = sub.poll(0, 0)
@@ -376,7 +411,7 @@ func TestRepositorySnapshotBoundaries(t *testing.T) {
 	api.fail(path, repoJSON(`[{"id":21}]`))
 	assertRepoData(t, sub.poll(0, 0), EventReleaseDeleted, RepositoryEventData{ReleaseID: 20})
 
-	args := repoArgs()
+	args := repositoryEventTestArgs()
 	args["release_id"] = 10
 	sub = subscribe(t, reg, EventReleaseDeleted, args)
 	api.fail(path+"/10", status(404))
