@@ -60,9 +60,10 @@ type GranularSubmitPullRequestReviewInput struct {
 
 type GranularPullRequestReviewCommentInput struct {
 	GranularPullRequestCoordinate
-	Path        string                            `json:"path"`
+	ThreadID    string                            `json:"threadID,omitempty"`
+	Path        string                            `json:"path,omitempty"`
 	Body        string                            `json:"body"`
-	SubjectType GranularPullRequestCommentSubject `json:"subjectType"`
+	SubjectType GranularPullRequestCommentSubject `json:"subjectType,omitempty"`
 	Line        *int                              `json:"line,omitempty"`
 	Side        *GranularPullRequestDiffSide      `json:"side,omitempty"`
 	StartLine   *int                              `json:"startLine,omitempty"`
@@ -273,10 +274,9 @@ func normalizeGranularPullRequestFields(args map[string]any, kind string) error 
 		ignoredString("body")
 	case "delete_review":
 	case "comment":
-		for _, field := range []string{"path", "body", "subjectType"} {
-			if err := requiredString(field); err != nil {
-				return err
-			}
+		reply, err := normalizePendingReviewCommentFields(args, "threadID")
+		if err != nil || reply {
+			return err
 		}
 		line, err := OptionalIntParam(args, "line")
 		if err != nil {

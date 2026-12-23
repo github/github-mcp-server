@@ -67,6 +67,7 @@ func granularPRCases() []granularPRCase {
 		{"delete_pending_pull_request_review", map[string]any{}, "pending pull request review successfully deleted", `"pullRequestReviewId":"R_1"`},
 		{"add_pull_request_review_comment", map[string]any{"path": "file", "body": "nit", "subjectType": "LINE", "line": "3e0", "side": "RIGHT", "startLine": "2.0", "startSide": "LEFT"}, "pull request review comment successfully added to pending review", `"line":3`},
 		{"add_pull_request_review_comment", map[string]any{"path": "file", "body": "nit", "subjectType": "FILE", "line": 0, "startLine": 0, "side": 3, "startSide": false}, "pull request review comment successfully added to pending review", `"subjectType":"FILE"`},
+		{"add_pull_request_review_comment", map[string]any{"threadID": "PRRT_1", "body": "agreed", "path": "file", "line": false, "startLine": 1.5}, "pull request review reply successfully added to pending review", `"pullRequestReviewThreadId":"PRRT_1"`},
 		{"resolve_review_thread", map[string]any{"threadID": "T_1"}, "review thread resolved successfully", `"threadId":"T_1"`},
 		{"resolve_review_thread", map[string]any{"threadID": "T_1", "resolutionReason": ""}, "review thread resolved successfully", `"threadId":"T_1"`},
 		{"unresolve_review_thread", map[string]any{"threadID": "T_1"}, "review thread unresolved successfully", `"threadId":"T_1"`},
@@ -93,6 +94,8 @@ func granularPRValidationCases() []granularPRCase {
 		{"add_pull_request_review_comment", map[string]any{"path": "file", "body": "", "subjectType": false}, "missing required parameter: body", ""},
 		{"add_pull_request_review_comment", map[string]any{"path": "file", "body": "nit", "subjectType": "LINE", "line": false, "startLine": 1.5}, "parameter line is not a valid number: expected number, got bool", ""},
 		{"add_pull_request_review_comment", map[string]any{"path": "file", "body": "nit", "subjectType": "LINE", "startLine": nil}, "parameter startLine is not a valid number: expected number, got <nil>", ""},
+		{"add_pull_request_review_comment", map[string]any{"threadID": "PRRT_1", "body": ""}, "missing required parameter: body", ""},
+		{"add_pull_request_review_comment", map[string]any{"threadID": 3, "body": "agreed"}, "parameter threadID is not of type string, is float64", ""},
 		{"resolve_review_thread", map[string]any{"threadID": ""}, "missing required parameter: threadID", ""},
 		{"unresolve_review_thread", map[string]any{"threadID": 3}, "parameter threadID is not of type string", ""},
 		{"add_pull_request_review_comment_reaction", map[string]any{"comment_id": 0, "content": nil}, "missing required parameter: comment_id", ""},
@@ -159,6 +162,8 @@ func granularPRDeps(t *testing.T, current **granularPRCase, outcome string) Base
 			body = `{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"PR_1","isDraft":false}}}}`
 		case strings.Contains(q, "addPullRequestReviewThread("):
 			body = `{"data":{"addPullRequestReviewThread":{"thread":{"id":"T_2"}}}}`
+		case strings.Contains(q, "addPullRequestReviewThreadReply("):
+			body = `{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_1"}}}}`
 		case strings.Contains(q, "addPullRequestReview("):
 			body = `{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"R_1"}}}}`
 		case strings.Contains(q, "submitPullRequestReview("):
@@ -438,7 +443,7 @@ func TestTypedInputDescriptionsMatchMain(t *testing.T) {
 		"add_pull_request_review_comment": {
 			"side":        "The side of the diff to comment on (optional)",
 			"startSide":   "The start side of a multi-line comment (optional)",
-			"subjectType": "The subject type of the comment",
+			"subjectType": "The subject type of the comment (required unless threadID is provided)",
 		},
 		"add_pull_request_review_comment_reaction": {
 			"content": "The emoji reaction type",

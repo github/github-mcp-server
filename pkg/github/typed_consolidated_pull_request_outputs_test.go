@@ -171,6 +171,8 @@ func consolidatedPullRequestDeps(t *testing.T) BaseDeps {
 		switch q := req.Query; {
 		case strings.Contains(q, "addPullRequestReviewThread("):
 			body = `{"data":{"addPullRequestReviewThread":{"thread":{"id":"T_2"}}}}`
+		case strings.Contains(q, "addPullRequestReviewThreadReply("):
+			body = `{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_1"}}}}`
 		case strings.Contains(q, "addPullRequestReview("):
 			body = `{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"R_1"}}}}`
 		case strings.Contains(q, "submitPullRequestReview("):
@@ -297,6 +299,7 @@ func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
 		{"pull_request_review_write", map[string]any{"method": "resolve_thread", "threadId": "T_1"}, "review thread resolved successfully"},
 		{"pull_request_review_write", map[string]any{"method": "unresolve_thread", "threadId": "T_1"}, "review thread unresolved successfully"},
 		{"add_comment_to_pending_review", map[string]any{"pullNumber": "1", "path": "file", "body": "nit", "subjectType": "LINE", "line": "3", "side": "RIGHT", "startLine": 2, "startSide": 7}, "pull request review comment successfully added to pending review"},
+		{"add_comment_to_pending_review", map[string]any{"pullNumber": "1", "threadId": "PRRT_1", "body": "agreed", "path": "file", "line": "x"}, "pull request review reply successfully added to pending review"},
 		{"add_reply_to_pull_request_comment", map[string]any{"pullNumber": "1", "commentId": "42", "body": "reply"}, `{"id":"43","url":"https://github.com/owner/repo/pull/1#discussion_r43"}`},
 		{"add_reply_to_pull_request_comment", map[string]any{"commentId": 42, "pullNumber": "x", "reaction": "heart"}, `{"id":"77","url":"https://api.github.com/repos/owner/repo/pulls/comments/42/reactions/77"}`},
 		{"add_reply_to_pull_request_comment", map[string]any{"commentId": 42, "reaction": "heart"}, `{"id":"77","url":"https://api.github.com/repos/owner/repo/pulls/comments/42/reactions/77"}`},
@@ -404,6 +407,7 @@ func TestTypedConsolidatedPullRequestErrors(t *testing.T) {
 		{"update_pull_request", map[string]any{"pullNumber": 1, "draft": "yes"}, "parameter draft is not of type bool, is string"},
 		{"pull_request_review_write", map[string]any{"method": "nope", "pullNumber": 1}, "unknown method: nope"},
 		{"add_comment_to_pending_review", map[string]any{"pullNumber": 1, "body": "nit", "subjectType": "LINE"}, "missing required parameter: path"},
+		{"add_comment_to_pending_review", map[string]any{"pullNumber": 1, "threadId": "PRRT_1", "subjectType": "LINE"}, "missing required parameter: body"},
 		{"add_reply_to_pull_request_comment", map[string]any{"commentId": 0, "body": "reply"}, "missing required parameter: commentId"},
 		{"add_reply_to_pull_request_comment", map[string]any{"commentId": -1, "body": "reply"}, "commentId must be greater than 0"},
 		{"create_pull_request", map[string]any{"head": "feature", "base": "main"}, "missing required parameter: title"},

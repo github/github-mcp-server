@@ -4,7 +4,7 @@
     "readOnlyHint": false,
     "title": "Add review comment to the requester's latest pending pull request review"
   },
-  "description": "Add review comment to the requester's latest pending pull request review. A pending review needs to already exist to call this (check with the user if not sure).",
+  "description": "Add review comment to the requester's latest pending pull request review, either on the diff or, with threadId, as a reply in an existing review thread. A pending review needs to already exist to call this (check with the user if not sure).",
   "inputSchema": {
     "properties": {
       "body": {
@@ -20,7 +20,7 @@
         "type": "string"
       },
       "path": {
-        "description": "The relative path to the file that necessitates a comment",
+        "description": "The relative path to the file that necessitates a comment. Required unless threadId is provided.",
         "type": "string"
       },
       "pullNumber": {
@@ -52,11 +52,15 @@
         "type": "string"
       },
       "subjectType": {
-        "description": "The level at which the comment is targeted",
+        "description": "The level at which the comment is targeted. Required unless threadId is provided.",
         "enum": [
           "FILE",
           "LINE"
         ],
+        "type": "string"
+      },
+      "threadId": {
+        "description": "The node ID of an existing review thread to reply to (e.g., PRRT_kwDOxxx), from pull_request_read with method get_review_comments. Not the numeric comment ID that add_reply_to_pull_request_comment takes. When set, the comment is a reply in that thread, and path, subjectType, line, side, startLine and startSide are ignored.",
         "type": "string"
       }
     },
@@ -64,9 +68,7 @@
       "owner",
       "repo",
       "pullNumber",
-      "path",
-      "body",
-      "subjectType"
+      "body"
     ],
     "type": "object"
   },

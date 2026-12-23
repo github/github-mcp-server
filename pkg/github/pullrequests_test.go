@@ -3919,6 +3919,7 @@ func TestAddPullRequestReviewCommentToPendingReview(t *testing.T) {
 	assert.Contains(t, schema.Properties, "owner")
 	assert.Contains(t, schema.Properties, "repo")
 	assert.Contains(t, schema.Properties, "pullNumber")
+	assert.Contains(t, schema.Properties, "threadId")
 	assert.Contains(t, schema.Properties, "path")
 	assert.Contains(t, schema.Properties, "body")
 	assert.Contains(t, schema.Properties, "subjectType")
@@ -3926,7 +3927,26 @@ func TestAddPullRequestReviewCommentToPendingReview(t *testing.T) {
 	assert.Contains(t, schema.Properties, "side")
 	assert.Contains(t, schema.Properties, "startLine")
 	assert.Contains(t, schema.Properties, "startSide")
-	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "pullNumber", "path", "body", "subjectType"})
+	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "pullNumber", "body"})
+
+	pendingReview := getPendingReviewsQuery(getPendingReviewsQueryParams{
+		owner:   "owner",
+		repo:    "repo",
+		prNum:   42,
+		reviews: []pendingReviewQueryReview{{id: "PR_kwDODKw3uc6WYN1T", authorID: "U_viewer"}},
+	})
+	threadReplyMutation := struct {
+		AddPullRequestReviewThreadReply struct {
+			Comment struct {
+				ID githubv4.ID
+			}
+		} `graphql:"addPullRequestReviewThreadReply(input: $input)"`
+	}{}
+	threadReplyInput := githubv4.AddPullRequestReviewThreadReplyInput{
+		PullRequestReviewThreadID: githubv4.ID("PRRT_kwDOthread"),
+		Body:                      githubv4.String("Agreed, see the new comment below"),
+		PullRequestReviewID:       githubv4.NewID("PR_kwDODKw3uc6WYN1T"),
+	}
 
 	tests := []struct {
 		name               string
@@ -3934,7 +3954,70 @@ func TestAddPullRequestReviewCommentToPendingReview(t *testing.T) {
 		requestArgs        map[string]any
 		expectToolError    bool
 		expectedToolErrMsg string
+		expectedText       string
 	}{
+		{
+			name: "reply in existing thread ignores diff position",
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"pullNumber":  float64(42),
+				"threadId":    "PRRT_kwDOthread",
+				"body":        "Agreed, see the new comment below",
+				"path":        "file.go",
+				"subjectType": "LINE",
+				"line":        1.5,
+				"side":        float64(7),
+			},
+			mockedClient: githubv4mock.NewMockedHTTPClient(
+				viewerIDQuery("U_viewer"),
+				pendingReview,
+				githubv4mock.NewMutationMatcher(
+					threadReplyMutation,
+					threadReplyInput,
+					nil,
+					githubv4mock.DataResponse(map[string]any{
+						"addPullRequestReviewThreadReply": map[string]any{
+							"comment": map[string]any{"id": "PRRC_kwDOreply"},
+						},
+					}),
+				),
+			),
+			expectedText: "pull request review reply successfully added to pending review",
+		},
+		{
+			name: "reply in existing thread requires body",
+			requestArgs: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"threadId":   "PRRT_kwDOthread",
+			},
+			expectToolError:    true,
+			expectedToolErrMsg: "missing required parameter: body",
+		},
+		{
+			name: "reply in thread GitHub rejects",
+			requestArgs: map[string]any{
+				"owner":      "owner",
+				"repo":       "repo",
+				"pullNumber": float64(42),
+				"threadId":   "PRRT_kwDOthread",
+				"body":       "Agreed, see the new comment below",
+			},
+			mockedClient: githubv4mock.NewMockedHTTPClient(
+				viewerIDQuery("U_viewer"),
+				pendingReview,
+				githubv4mock.NewMutationMatcher(
+					threadReplyMutation,
+					threadReplyInput,
+					nil,
+					githubv4mock.ErrorResponse("Could not resolve to a node with the global id of 'PRRT_kwDOthread'"),
+				),
+			),
+			expectToolError:    true,
+			expectedToolErrMsg: "failed to add reply to pending review",
+		},
 		{
 			name: "selects viewer pending review by ID",
 			requestArgs: map[string]any{
@@ -4164,8 +4247,11 @@ func TestAddPullRequestReviewCommentToPendingReview(t *testing.T) {
 				return
 			}
 
-			// Parse the result and get the text content if no error
-			require.Equal(t, textContent.Text, "pull request review comment successfully added to pending review")
+			expectedText := tc.expectedText
+			if expectedText == "" {
+				expectedText = "pull request review comment successfully added to pending review"
+			}
+			require.Equal(t, expectedText, textContent.Text)
 		})
 	}
 }
