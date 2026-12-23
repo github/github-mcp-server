@@ -1160,6 +1160,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
     - 'reprioritize' - change the order of sub-issues within a parent issue in a GitHub repository. Use either 'after_id' or 'before_id' to specify the new position.
     Writes issue hierarchy. To move a sub-issue to a new parent, use `add` with `replace_parent=true`; there is no writable parent field.
      (string, required)
+  - `minimal_output`: When true, return a compact confirmation payload (method, issue_number, sub_issue_id) instead of the full parent issue object. Defaults to false. (boolean, optional)
   - `owner`: Repository owner (string, required)
   - `replace_parent`: When true, replaces the sub-issue's current parent issue. Use with 'add' method only. (boolean, optional)
   - `repo`: Repository name (string, required)

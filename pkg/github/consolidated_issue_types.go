@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -447,6 +449,79 @@ var subIssueWriteOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	return schema
 })
 
+type SubIssueWriteMinimalOutput struct {
+	Method      string `json:"method"`
+	IssueNumber int    `json:"issue_number"`
+	SubIssueID  int    `json:"sub_issue_id"`
+}
+
+type SubIssueWriteResult struct {
+	Method  string                      `json:"method"`
+	Issue   *SubIssueOutput             `json:"issue,omitempty"`
+	Minimal *SubIssueWriteMinimalOutput `json:"-"`
+}
+
+func (out SubIssueWriteResult) MarshalJSON() ([]byte, error) {
+	if out.Minimal != nil {
+		return json.Marshal(out.Minimal)
+	}
+	method := out.Method
+	if method == "" {
+		method = "add"
+	}
+	return json.Marshal(SubIssueWriteOutput{Method: method, Issue: out.Issue})
+}
+
+func subIssueWriteToolResult(method string, issueNumber, subIssueID int, minimalOutput bool) func(*mcp.CallToolResult, *SubIssueOutput, error) (*mcp.CallToolResult, *SubIssueWriteResult, error) {
+	return func(result *mcp.CallToolResult, output *SubIssueOutput, err error) (*mcp.CallToolResult, *SubIssueWriteResult, error) {
+		if err != nil {
+			return result, nil, err
+		}
+		if result == nil || result.IsError {
+			return result, &SubIssueWriteResult{Method: method, Issue: output}, nil
+		}
+		if minimalOutput {
+			minimal := &SubIssueWriteMinimalOutput{
+				Method:      method,
+				IssueNumber: issueNumber,
+				SubIssueID:  subIssueID,
+			}
+			r, marshalErr := json.Marshal(minimal)
+			if marshalErr != nil {
+				return nil, nil, fmt.Errorf("failed to marshal minimal response: %w", marshalErr)
+			}
+			return utils.NewToolResultText(string(r)), &SubIssueWriteResult{Method: method, Minimal: minimal}, nil
+		}
+		return result, &SubIssueWriteResult{Method: method, Issue: output}, nil
+	}
+}
+
+var subIssueWriteToolOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
+	schema := inventory.CloneSchema(subIssueWriteOutputSchema())
+	minimal := issueDTOschema[SubIssueWriteMinimalOutput]()
+	schema.Properties["issue_number"] = minimal.Properties["issue_number"]
+	schema.Properties["issue_number"].Description = "The parent issue number."
+	schema.Properties["sub_issue_id"] = minimal.Properties["sub_issue_id"]
+	schema.Properties["sub_issue_id"].Description = "The ID of the sub-issue."
+	schema.Required = []string{"method"}
+	schema.OneOf = []*jsonschema.Schema{
+		{
+			Required: []string{"issue"},
+			Properties: map[string]*jsonschema.Schema{
+				"issue_number": forbiddenIssueVariantProperty(),
+				"sub_issue_id": forbiddenIssueVariantProperty(),
+			},
+		},
+		{
+			Required: []string{"issue_number", "sub_issue_id"},
+			Properties: map[string]*jsonschema.Schema{
+				"issue": forbiddenIssueVariantProperty(),
+			},
+		},
+	}
+	return schema
+})
+
 func subIssueSchema() *jsonschema.Schema {
 	schema := issueDTOschema[SubIssueOutput]()
 	schema.Properties["state"].Enum = []any{"open", "closed"}
@@ -525,6 +600,9 @@ func normalizeConsolidatedIssueArguments(kind string) func(json.RawMessage) (jso
 		}
 		if kind == "sub" {
 			if _, err := OptionalParam[bool](args, "replace_parent"); err != nil {
+				return nil, err
+			}
+			if _, err := OptionalBoolParamWithDefault(args, "minimal_output", false); err != nil {
 				return nil, err
 			}
 			for _, field := range []string{"after_id", "before_id"} {

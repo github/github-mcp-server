@@ -23,6 +23,11 @@
         "description": "The action to perform on a single sub-issue\nOptions are:\n- 'add' - add a sub-issue to a parent issue in a GitHub repository.\n- 'remove' - remove a sub-issue from a parent issue in a GitHub repository.\n- 'reprioritize' - change the order of sub-issues within a parent issue in a GitHub repository. Use either 'after_id' or 'before_id' to specify the new position.\nWrites issue hierarchy. To move a sub-issue to a new parent, use `add` with `replace_parent=true`; there is no writable parent field.\n",
         "type": "string"
       },
+      "minimal_output": {
+        "default": false,
+        "description": "When true, return a compact confirmation payload (method, issue_number, sub_issue_id) instead of the full parent issue object. Defaults to false.",
+        "type": "boolean"
+      },
       "owner": {
         "description": "Repository owner",
         "type": "string"
@@ -52,6 +57,38 @@
   "name": "sub_issue_write",
   "outputSchema": {
     "additionalProperties": false,
+    "oneOf": [
+      {
+        "properties": {
+          "issue_number": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "sub_issue_id": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "issue"
+        ]
+      },
+      {
+        "properties": {
+          "issue": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "issue_number",
+          "sub_issue_id"
+        ]
+      }
+    ],
     "properties": {
       "issue": {
         "additionalProperties": false,
@@ -247,6 +284,10 @@
           "null"
         ]
       },
+      "issue_number": {
+        "description": "The parent issue number.",
+        "type": "integer"
+      },
       "method": {
         "enum": [
           "add",
@@ -254,11 +295,14 @@
           "reprioritize"
         ],
         "type": "string"
+      },
+      "sub_issue_id": {
+        "description": "The ID of the sub-issue.",
+        "type": "integer"
       }
     },
     "required": [
-      "method",
-      "issue"
+      "method"
     ],
     "type": "object"
   }

@@ -360,6 +360,7 @@ func TestTypedSubIssueWriteProtocols(t *testing.T) {
 	require.NoError(t, err)
 	structured, err := json.Marshal(SubIssueWriteOutput{Method: "add", Issue: subIssue})
 	require.NoError(t, err)
+	minimal := `{"method":"add","issue_number":123,"sub_issue_id":23}`
 
 	for _, protocol := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
 		t.Run(protocol, func(t *testing.T) {
@@ -372,15 +373,19 @@ func TestTypedSubIssueWriteProtocols(t *testing.T) {
 			list, err := session.ListTools(context.Background(), nil)
 			require.NoError(t, err)
 			require.Len(t, list.Tools, 1)
+			var resolvedSchema *jsonschema.Resolved
 			if protocol == inventory.ProtocolVersionMultiRoundTrip {
 				require.NotNil(t, list.Tools[0].OutputSchema)
 				var outputSchema jsonschema.Schema
 				require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, list.Tools[0].OutputSchema)), &outputSchema))
-				resolvedSchema, err := outputSchema.Resolve(nil)
+				resolvedSchema, err = outputSchema.Resolve(nil)
 				require.NoError(t, err)
 				var output any
 				require.NoError(t, json.Unmarshal(structured, &output))
 				require.NoError(t, resolvedSchema.Validate(output))
+				var minimalOutput any
+				require.NoError(t, json.Unmarshal([]byte(minimal), &minimalOutput))
+				require.NoError(t, resolvedSchema.Validate(minimalOutput))
 			} else {
 				assert.Nil(t, list.Tools[0].OutputSchema)
 			}
@@ -397,23 +402,84 @@ func TestTypedSubIssueWriteProtocols(t *testing.T) {
 			if protocol != inventory.ProtocolVersionMultiRoundTrip {
 				assert.Equal(t, string(legacy), getTextResult(t, result).Text)
 				assert.Nil(t, result.StructuredContent)
-				return
+			} else {
+				require.NotNil(t, result.StructuredContent)
+				assert.JSONEq(t, string(structured), mustMarshalJSON(t, result.StructuredContent))
+				assert.JSONEq(t, string(structured), getTextResult(t, result).Text)
 			}
-			require.NotNil(t, result.StructuredContent)
-			assert.JSONEq(t, string(structured), mustMarshalJSON(t, result.StructuredContent))
-			assert.JSONEq(t, string(structured), getTextResult(t, result).Text)
 
-			invalid, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			falseResult, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 				Name: "sub_issue_write",
 				Arguments: map[string]any{
 					"method": "add", "owner": "owner", "repo": "repo",
-					"issue_number": 123, "sub_issue_id": 23, "replace_parent": nil,
+					"issue_number": 123, "sub_issue_id": 23, "minimal_output": false,
 				},
 			})
 			require.NoError(t, err)
-			require.True(t, invalid.IsError)
-			assert.Contains(t, getErrorResult(t, invalid).Text, "parameter replace_parent is not of type bool")
-			assert.Nil(t, invalid.StructuredContent)
+			require.False(t, falseResult.IsError)
+			if protocol != inventory.ProtocolVersionMultiRoundTrip {
+				assert.Equal(t, string(legacy), getTextResult(t, falseResult).Text)
+				assert.Nil(t, falseResult.StructuredContent)
+			} else {
+				require.NotNil(t, falseResult.StructuredContent)
+				assert.JSONEq(t, string(structured), mustMarshalJSON(t, falseResult.StructuredContent))
+				assert.JSONEq(t, string(structured), getTextResult(t, falseResult).Text)
+			}
+
+			minimalResult, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+				Name: "sub_issue_write",
+				Arguments: map[string]any{
+					"method": "ADD", "owner": "owner", "repo": "repo",
+					"issue_number": "123.0", "sub_issue_id": "23.0", "replace_parent": true, "minimal_output": true,
+				},
+			})
+			require.NoError(t, err)
+			require.False(t, minimalResult.IsError)
+			assert.JSONEq(t, minimal, getTextResult(t, minimalResult).Text)
+			if protocol != inventory.ProtocolVersionMultiRoundTrip {
+				assert.Nil(t, minimalResult.StructuredContent)
+			} else {
+				require.NotNil(t, minimalResult.StructuredContent)
+				assert.JSONEq(t, minimal, mustMarshalJSON(t, minimalResult.StructuredContent))
+				var output any
+				require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, minimalResult.StructuredContent)), &output))
+				require.NoError(t, resolvedSchema.Validate(output))
+			}
+
+			for _, tc := range []struct {
+				args map[string]any
+				text string
+			}{
+				{
+					args: map[string]any{
+						"method": "add", "owner": "owner", "repo": "repo",
+						"issue_number": 123, "sub_issue_id": 23, "replace_parent": nil,
+					},
+					text: "parameter replace_parent is not of type bool",
+				},
+				{
+					args: map[string]any{
+						"method": "add", "owner": "owner", "repo": "repo",
+						"issue_number": 123, "sub_issue_id": 23, "minimal_output": nil,
+					},
+					text: "parameter minimal_output is not of type bool",
+				},
+				{
+					args: map[string]any{
+						"method": "add", "owner": "owner", "repo": "repo",
+						"issue_number": 123, "sub_issue_id": 23, "minimal_output": "true",
+					},
+					text: "parameter minimal_output is not of type bool",
+				},
+			} {
+				invalid, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+					Name: "sub_issue_write", Arguments: tc.args,
+				})
+				require.NoError(t, err)
+				require.True(t, invalid.IsError)
+				assert.Contains(t, getErrorResult(t, invalid).Text, tc.text)
+				assert.Nil(t, invalid.StructuredContent)
+			}
 		})
 	}
 }
