@@ -1229,6 +1229,9 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				if err := json.Unmarshal(r, &output); err != nil {
 					return nil, nil, fmt.Errorf("failed to decode typed directory contents: %w", err)
 				}
+				if output == nil {
+					output = []*RepositoryDirectoryEntryOutput{}
+				}
 				if len(fields) == 0 {
 					for _, entry := range output {
 						if entry != nil {
@@ -1236,7 +1239,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						}
 					}
 				}
-				return attachIFC(utils.NewToolResultText(string(r))), &RepositoryContentsOutput{Directory: output}, nil
+				return attachIFC(utils.NewToolResultText(string(r))), &RepositoryContentsOutput{Directory: &RepositoryDirectoryOutput{Entries: output}}, nil
 			}
 
 			return utils.NewToolResultError("failed to get file contents"), nil, nil
