@@ -333,31 +333,3 @@ func (p *restCopilotGitHubPollers) codeReviewCompleted() events.TypedPoller[Copi
 		return result, nil
 	}
 }
-
-// restCopilotEventBackends are the REST backends of the Copilot events. The
-// agent tasks API, the automations API and the GitHub REST API each have their
-// own poller; the task events share one read of a task, and all of them
-// revalidate with ETags where the API supplies them.
-func restCopilotEventBackends(client eventsClientFunc) EventBackends {
-	return buildCopilotEventBackends(client, copilotTaskReadTTL)
-}
-
-// buildCopilotEventBackends is restCopilotEventBackends with the time a task
-// read is shared chosen by the caller.
-func buildCopilotEventBackends(client eventsClientFunc, taskReadTTL time.Duration) EventBackends {
-	getter := newConditionalGetter()
-	tasks := &copilotTaskPollers{reader: newCopilotTaskReader(client, getter, taskReadTTL)}
-	automations := &restCopilotAutomationPollers{client: client, http: getter}
-	github := &restCopilotGitHubPollers{client: client, http: getter}
-	return EventBackends{
-		EventCopilotTaskUpdated:            {Poller: tasks.updated()},
-		EventCopilotTaskCompleted:          {Poller: tasks.completed()},
-		EventCopilotTaskPullRequestOpened:  {Poller: tasks.pullRequestOpened()},
-		EventCopilotSessionActivity:        {Poller: tasks.sessionActivity()},
-		EventCopilotSessionCompleted:       {Poller: tasks.sessionCompleted()},
-		EventCopilotAutomationCreated:      {Poller: automations.created()},
-		EventCopilotAutomationChanged:      {Poller: automations.changed()},
-		EventCopilotIssuePullRequestOpened: {Poller: github.issuePullRequestOpened()},
-		EventCopilotCodeReviewCompleted:    {Poller: github.codeReviewCompleted()},
-	}
-}

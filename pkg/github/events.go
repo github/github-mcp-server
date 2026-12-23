@@ -2,14 +2,17 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	gogithub "github.com/google/go-github/v92/github"
+	"github.com/shurcooL/githubv4"
 )
 
 // EventBackends supplies the backend that produces each event type, keyed by
@@ -18,16 +21,52 @@ import (
 // it cannot serve.
 type EventBackends map[string]events.Backend
 
-// RESTEventBackends polls the GitHub REST API with the caller's own client.
-// It is the OSS backend; a deployment with native delivery can supply other
+// RESTEventBackends polls the GitHub REST API with the caller's own client,
+// for every event an area reads from it. With GraphQLEventBackends it is the
+// OSS source of occurrences; a deployment with native delivery can supply other
 // backends for the same contracts through MCPServerConfig.EventBackends.
 func RESTEventBackends(client func(ctx context.Context) (*gogithub.Client, error)) EventBackends {
-	backends := EventBackends{
-		EventWorkflowRunCompleted: {Poller: newRESTWorkflowRunPoller(client)},
-		EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)},
+	backends := EventBackends{}
+	for _, area := range registeredEvents.rest {
+		addEventBackends(backends, area(client))
 	}
-	maps.Copy(backends, restCopilotEventBackends(client))
 	return backends
+}
+
+// GraphQLEventBackends polls the GitHub GraphQL API with the caller's own
+// client, for every event an area reads from it.
+func GraphQLEventBackends(client func(ctx context.Context) (*githubv4.Client, error)) EventBackends {
+	backends := EventBackends{}
+	for _, area := range registeredEvents.graphQL {
+		addEventBackends(backends, area(client))
+	}
+	return backends
+}
+
+// addEventBackends adds src to dst. Two backends for one event are a
+// programming error, so they panic rather than one silently winning.
+func addEventBackends(dst, src EventBackends) {
+	for name, backend := range src {
+		if _, dup := dst[name]; dup {
+			panic(fmt.Sprintf("github: event %q has more than one backend", name))
+		}
+		dst[name] = backend
+	}
+}
+
+// eventsClientFunc returns the REST client for the caller of the current
+// request, so a poll reads with exactly the access the caller's token grants.
+type eventsClientFunc func(ctx context.Context) (*gogithub.Client, error)
+
+func (f eventsClientFunc) resolve(ctx context.Context) (*gogithub.Client, error) {
+	client, err := f(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("creating GitHub client: %w", err)
+	}
+	if client == nil {
+		return nil, errors.New("no GitHub client is available")
+	}
+	return client, nil
 }
 
 // eventDefinition ties an event type to the tool that reads the same data, so
@@ -41,9 +80,55 @@ type eventDefinition struct {
 	withheldInLockdown bool
 }
 
-var eventDefinitions = []eventDefinition{
-	{contract: WorkflowRunCompletedContract, reader: "actions_get"},
-	{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+// eventArea is one area's contribution to the events extension: its event
+// types and the OSS pollers that read them. Each area registers its own with
+// registerEventArea from an init function in its own files, so areas are
+// added and extended without editing shared lists. How an area's events are
+// woken by webhooks is registered separately, with registerEventForwarding.
+type eventArea struct {
+	definitions []eventDefinition
+	// rest returns the area's REST pollers, keyed by event name.
+	rest func(client eventsClientFunc) EventBackends
+	// graphQL returns the area's GraphQL pollers, keyed by event name.
+	graphQL func(client func(ctx context.Context) (*githubv4.Client, error)) EventBackends
+}
+
+// eventCatalog is what the areas have registered.
+type eventCatalog struct {
+	// definitions are sorted by event name, so events are listed in the same
+	// order whatever order the areas register in.
+	definitions []eventDefinition
+	rest        []func(eventsClientFunc) EventBackends
+	graphQL     []func(func(ctx context.Context) (*githubv4.Client, error)) EventBackends
+}
+
+var registeredEvents eventCatalog
+
+func registerEventArea(area eventArea) { registeredEvents.register(area) }
+
+// register adds an area's events. Defining an event twice, or without a
+// contract or a reader, is a programming error and panics when the package is
+// initialized, as registering a database/sql driver twice does.
+func (c *eventCatalog) register(area eventArea) {
+	for _, def := range area.definitions {
+		if def.contract == nil || def.reader == "" {
+			panic("github: an event definition needs a contract and a reader tool")
+		}
+		name := def.contract.Definition.Name
+		if slices.ContainsFunc(c.definitions, func(d eventDefinition) bool { return d.contract.Definition.Name == name }) {
+			panic(fmt.Sprintf("github: event %q is defined twice", name))
+		}
+		c.definitions = append(c.definitions, def)
+	}
+	slices.SortFunc(c.definitions, func(a, b eventDefinition) int {
+		return strings.Compare(a.contract.Definition.Name, b.contract.Definition.Name)
+	})
+	if area.rest != nil {
+		c.rest = append(c.rest, area.rest)
+	}
+	if area.graphQL != nil {
+		c.graphQL = append(c.graphQL, area.graphQL)
+	}
 }
 
 // EventAccess describes what the current connection may read.
@@ -60,7 +145,7 @@ type EventAccess struct {
 // a backend is supplied.
 func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Registry, error) {
 	registry := events.NewRegistry()
-	for _, def := range eventDefinitions {
+	for _, def := range registeredEvents.definitions {
 		backend, ok := backends[def.contract.Definition.Name]
 		if !ok || !access.ToolConfigured(def.reader) || (def.withheldInLockdown && access.Lockdown) {
 			continue
@@ -85,10 +170,10 @@ func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenc
 // An event is offered only when the tool that reads the same data is
 // configured, read with ConfiguredTools because discovery requests narrow the
 // inventory they register. Toolset selection, tool allowlists, exclusions,
-// read-only mode and token-scope filtering therefore all apply. Issue events
-// are also withheld in lockdown mode, where reads of issue data are
-// restricted. Polls then run with the caller's own client, so what a caller can
-// receive is what the token can read.
+// read-only mode and token-scope filtering therefore all apply. Events whose
+// reads are restricted in lockdown mode are withheld there. Polls then run
+// with the caller's own client, so what a caller can receive is what the token
+// can read.
 func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) (*events.Publisher, error) {
 	if !deps.IsFeatureEnabled(ctx, FeatureFlagEvents) {
 		return nil, nil
@@ -101,6 +186,7 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	backends := cfg.EventBackends
 	if backends == nil {
 		backends = RESTEventBackends(deps.GetClient)
+		addEventBackends(backends, GraphQLEventBackends(deps.GetGQLClient))
 	}
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
@@ -140,4 +226,10 @@ func eventsAPIError(operation, target string, resp *gogithub.Response, err error
 		}
 	}
 	return fmt.Errorf("%s: %w", operation, err)
+}
+
+func encodeEventState(state any) json.RawMessage {
+	// State types are small structs of integers, which always encode.
+	raw, _ := json.Marshal(state)
+	return raw
 }

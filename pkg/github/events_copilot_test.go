@@ -181,14 +181,10 @@ func onlyCopilotEvents(names []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !isCopilotEventName(name) })
 }
 
-// withoutCopilotEvents drops the Copilot events from a listing, for tests of
-// the core events whose toolsets also read what the Copilot events follow.
+// withoutCopilotEvents drops the Copilot events from a listing, leaving the
+// events of other areas that the same toolsets may also offer.
 func withoutCopilotEvents(names []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), isCopilotEventName)
-}
-
-func withoutCopilotDescriptors(descriptors []events.Descriptor) []events.Descriptor {
-	return slices.DeleteFunc(slices.Clone(descriptors), func(d events.Descriptor) bool { return isCopilotEventName(d.Name) })
 }
 
 // copilotRegistry serves every event from the fake, sharing no task reads
@@ -201,15 +197,15 @@ func copilotRegistry(t *testing.T, client *gogithub.Client, taskReadTTL time.Dur
 	return reg
 }
 
-func taskArgs(id string) map[string]any { return map[string]any{"task_id": id} }
+func copilotTaskArgs(id string) map[string]any { return map[string]any{"task_id": id} }
 
-func automationArgs(id string) map[string]any {
+func copilotAutomationArgs(id string) map[string]any {
 	return map[string]any{"owner": "fixture", "repo": "widgets", "automation_id": id}
 }
 
-func repoArgs() map[string]any { return map[string]any{"owner": "fixture", "repo": "widgets"} }
+func copilotRepoArgs() map[string]any { return map[string]any{"owner": "fixture", "repo": "widgets"} }
 
-func payloads(t *testing.T, occurrences []events.Occurrence) []string {
+func copilotPayloads(t *testing.T, occurrences []events.Occurrence) []string {
 	t.Helper()
 	out := make([]string, len(occurrences))
 	for i, o := range occurrences {
@@ -220,7 +216,7 @@ func payloads(t *testing.T, occurrences []events.Occurrence) []string {
 	return out
 }
 
-func requireEventError(t *testing.T, err error, code int64) {
+func requireCopilotEventError(t *testing.T, err error, code int64) {
 	t.Helper()
 	require.Error(t, err)
 	got, _ := rpcCode(t, err)
@@ -354,7 +350,7 @@ func TestCopilotSubscriptionArguments(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			requireEventError(t, err, int64(jsonrpc.CodeInvalidParams))
+			requireCopilotEventError(t, err, int64(jsonrpc.CodeInvalidParams))
 		})
 	}
 
@@ -371,7 +367,7 @@ func TestCopilotTaskUpdatedReportsEveryStateTheTaskReaches(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 
 	f.set(copilotTaskURL, copilotTaskBody("queued", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "queued", "")}))
-	sub := subscribe(t, reg, EventCopilotTaskUpdated, taskArgs(copilotTask))
+	sub := subscribe(t, reg, EventCopilotTaskUpdated, copilotTaskArgs(copilotTask))
 
 	steps := []struct{ state, updated string }{
 		{"in_progress", "2026-12-01T10:01:00Z"},
@@ -385,7 +381,7 @@ func TestCopilotTaskUpdatedReportsEveryStateTheTaskReaches(t *testing.T) {
 		out := sub.poll(0, 0)
 		require.Len(t, out.Events, 1, step.state)
 		assert.Equal(t, fmt.Sprintf("%s:task:%s:%s", copilotTask, step.state, step.updated), out.Events[0].EventID)
-		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q,"archived":false}`, copilotTask, step.state), payloads(t, out.Events)[0])
+		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q,"archived":false}`, copilotTask, step.state), copilotPayloads(t, out.Events)[0])
 	}
 
 	// Another change to the task that leaves its state alone reports nothing.
@@ -400,14 +396,14 @@ func TestCopilotTaskUpdatedReportsArchivingWithoutCallingItACompletion(t *testin
 
 	// The API reports archiving as a time beside the state, which stays as it was.
 	f.set(copilotTaskURL, copilotTaskBody("idle", "2026-12-01T10:00:00Z", nil))
-	updated := subscribe(t, reg, EventCopilotTaskUpdated, taskArgs(copilotTask))
-	completed := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
+	updated := subscribe(t, reg, EventCopilotTaskUpdated, copilotTaskArgs(copilotTask))
+	completed := subscribe(t, reg, EventCopilotTaskCompleted, copilotTaskArgs(copilotTask))
 
 	f.set(copilotTaskURL, copilotArchivedTaskBody("idle", "2026-12-01T10:10:00Z", "2026-12-01T10:09:00Z"))
 	out := updated.poll(0, 0)
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, copilotTask+":task:idle:2026-12-01T10:09:00Z:archived", out.Events[0].EventID)
-	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"idle","archived":true}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"idle","archived":true}`, copilotPayloads(t, out.Events)[0])
 	assert.Empty(t, completed.poll(0, 0).Events, "an archived idle task has not completed")
 	assert.Empty(t, updated.poll(0, 0).Events, "nothing is reported twice")
 
@@ -415,14 +411,14 @@ func TestCopilotTaskUpdatedReportsArchivingWithoutCallingItACompletion(t *testin
 	f.set(copilotTaskURL, copilotArchivedTaskBody("failed", "2026-12-01T10:20:00Z", "2026-12-01T10:09:00Z"))
 	out = updated.poll(0, 0)
 	require.Len(t, out.Events, 1)
-	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":true}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":true}`, copilotPayloads(t, out.Events)[0])
 	require.Len(t, completed.poll(0, 0).Events, 1, "a terminal state completes the task, archived or not")
 
 	f.set(copilotTaskURL, copilotTaskBody("failed", "2026-12-01T10:30:00Z", nil))
 	out = updated.poll(0, 0)
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, copilotTask+":task:failed:2026-12-01T10:30:00Z:unarchived", out.Events[0].EventID)
-	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":false}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","state":"failed","archived":false}`, copilotPayloads(t, out.Events)[0])
 }
 
 func TestCopilotTaskSubscriptionsDoNotReplayTheCurrentState(t *testing.T) {
@@ -433,7 +429,7 @@ func TestCopilotTaskSubscriptionsDoNotReplayTheCurrentState(t *testing.T) {
 	f.set(copilotTaskURL, copilotTaskBody("completed", "2026-12-01T10:00:00Z",
 		[]string{copilotSession("s1", "completed", "2026-12-01T10:00:00Z")}, copilotPull(5, "PR_a")))
 	for _, name := range []string{EventCopilotTaskUpdated, EventCopilotTaskCompleted, EventCopilotSessionCompleted, EventCopilotTaskPullRequestOpened} {
-		sub := subscribe(t, reg, name, taskArgs(copilotTask))
+		sub := subscribe(t, reg, name, copilotTaskArgs(copilotTask))
 		assert.Empty(t, sub.poll(0, 0).Events, name)
 	}
 	sub := subscribe(t, reg, EventCopilotSessionActivity, map[string]any{"task_id": copilotTask, "session_id": "s1"})
@@ -446,7 +442,7 @@ func TestCopilotTaskCompletedIgnoresPausesAndNeverMistakesThemForCompletion(t *t
 	reg := copilotRegistry(t, client, 0)
 
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "in_progress", "")}))
-	sub := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
+	sub := subscribe(t, reg, EventCopilotTaskCompleted, copilotTaskArgs(copilotTask))
 
 	// Archiving is the API's archived_at, not a state, so no state called
 	// archived is a completion either.
@@ -463,7 +459,7 @@ func TestCopilotTaskCompletedIgnoresPausesAndNeverMistakesThemForCompletion(t *t
 		f.set(copilotTaskURL, copilotTaskBody(terminal, "2026-12-01T11:05:00Z", []string{copilotSession("s1", terminal, "2026-12-01T11:05:00Z")}))
 		out := sub.poll(0, 0)
 		require.Len(t, out.Events, 1, terminal)
-		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q}`, copilotTask, terminal), payloads(t, out.Events)[0])
+		assert.JSONEq(t, fmt.Sprintf(`{"task_id":%q,"state":%q}`, copilotTask, terminal), copilotPayloads(t, out.Events)[0])
 	}
 }
 
@@ -478,8 +474,8 @@ func TestCopilotSessionCompletedIsNotTaskCompletion(t *testing.T) {
 		copilotSession("s3", "in_progress", ""),
 		copilotSession("s4", "in_progress", ""),
 	}))
-	sessions := subscribe(t, reg, EventCopilotSessionCompleted, taskArgs(copilotTask))
-	task := subscribe(t, reg, EventCopilotTaskCompleted, taskArgs(copilotTask))
+	sessions := subscribe(t, reg, EventCopilotSessionCompleted, copilotTaskArgs(copilotTask))
+	task := subscribe(t, reg, EventCopilotTaskCompleted, copilotTaskArgs(copilotTask))
 
 	// Three sessions end, one of them by timing out, while the task, which
 	// still has work to do, goes on.
@@ -507,7 +503,7 @@ func TestCopilotSessionCompletedDrainsAcrossPolls(t *testing.T) {
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", []string{
 		copilotSession("s1", "in_progress", ""), copilotSession("s2", "in_progress", ""), copilotSession("s3", "in_progress", ""),
 	}))
-	sub := subscribe(t, reg, EventCopilotSessionCompleted, taskArgs(copilotTask))
+	sub := subscribe(t, reg, EventCopilotSessionCompleted, copilotTaskArgs(copilotTask))
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:10:00Z", []string{
 		copilotSession("s1", "failed", "2026-12-01T10:01:00Z"), copilotSession("s2", "completed", "2026-12-01T10:02:00Z"), copilotSession("s3", "completed", "2026-12-01T10:03:00Z"),
 	}))
@@ -536,7 +532,7 @@ func TestCopilotSessionActivityReportsStartAndFailure(t *testing.T) {
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:01:00Z", []string{copilotSession("s1", "in_progress", "")}))
 	out := sub.poll(0, 0)
 	require.Len(t, out.Events, 1)
-	assert.JSONEq(t, `{"session_id":"s1","activity":"started"}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"session_id":"s1","activity":"started"}`, copilotPayloads(t, out.Events)[0])
 
 	// Pausing for a person is neither a start nor a failure.
 	f.set(copilotTaskURL, copilotTaskBody("waiting_for_user", "2026-12-01T10:02:00Z", []string{copilotSession("s1", "waiting_for_user", "")}))
@@ -547,7 +543,7 @@ func TestCopilotSessionActivityReportsStartAndFailure(t *testing.T) {
 	f.set(copilotTaskURL, copilotTaskBody("failed", "2026-12-01T10:04:00Z", []string{copilotSession("s1", "failed", "2026-12-01T10:04:00Z")}))
 	out = sub.poll(0, 0)
 	require.Len(t, out.Events, 1)
-	assert.JSONEq(t, `{"session_id":"s1","activity":"failed"}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"session_id":"s1","activity":"failed"}`, copilotPayloads(t, out.Events)[0])
 
 	t.Run("a queued session that is cancelled never started", func(t *testing.T) {
 		f.set(copilotTaskURL, copilotTaskBody("queued", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "queued", "")}))
@@ -561,7 +557,7 @@ func TestCopilotSessionActivityReportsStartAndFailure(t *testing.T) {
 		raw, err := json.Marshal(args)
 		require.NoError(t, err)
 		_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotSessionActivity, Arguments: raw})
-		requireEventError(t, err, events.CodeNotFound)
+		requireCopilotEventError(t, err, events.CodeNotFound)
 	})
 }
 
@@ -571,12 +567,12 @@ func TestCopilotTaskPullRequestOpenedReportsEachPullRequestOnce(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", nil, copilotBranch, copilotPull(5, "PR_a")))
-	sub := subscribe(t, reg, EventCopilotTaskPullRequestOpened, taskArgs(copilotTask))
+	sub := subscribe(t, reg, EventCopilotTaskPullRequestOpened, copilotTaskArgs(copilotTask))
 
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:05:00Z", nil, copilotBranch, copilotPull(5, "PR_a"), copilotPull(6, "PR_b"), copilotBranch))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{copilotTask + ":pull:6"}, ids(out.Events))
-	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","pull_request_id":6,"pull_request_node_id":"PR_b"}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"task_id":"`+copilotTask+`","pull_request_id":6,"pull_request_node_id":"PR_b"}`, copilotPayloads(t, out.Events)[0])
 	assert.Equal(t, time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC), out.Events[0].Timestamp, "artifacts have no time of their own, so the task's last update stands in")
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
@@ -592,7 +588,7 @@ func TestCopilotTaskEventsShareOneReadOfATask(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, name := range names {
 		wg.Go(func() {
-			raw, err := json.Marshal(taskArgs(copilotTask))
+			raw, err := json.Marshal(copilotTaskArgs(copilotTask))
 			assert.NoError(t, err)
 			_, err = reg.Poll(context.Background(), events.PollParams{Name: name, Arguments: raw})
 			assert.NoError(t, err)
@@ -605,7 +601,7 @@ func TestCopilotTaskEventsShareOneReadOfATask(t *testing.T) {
 	reg = copilotRegistry(t, client, 0)
 	f.take()
 	for _, name := range names {
-		raw, err := json.Marshal(taskArgs(copilotTask))
+		raw, err := json.Marshal(copilotTaskArgs(copilotTask))
 		require.NoError(t, err)
 		_, err = reg.Poll(context.Background(), events.PollParams{Name: name, Arguments: raw})
 		require.NoError(t, err)
@@ -617,17 +613,17 @@ func TestCopilotTaskReadFailuresAreReportedAndNotRemembered(t *testing.T) {
 	t.Parallel()
 	f, client := newCopilotFake(t)
 	reg := copilotRegistry(t, client, copilotTaskReadTTL)
-	raw, err := json.Marshal(taskArgs(copilotTask))
+	raw, err := json.Marshal(copilotTaskArgs(copilotTask))
 	require.NoError(t, err)
 	poll := func() error {
 		_, err := reg.Poll(context.Background(), events.PollParams{Name: EventCopilotTaskUpdated, Arguments: raw})
 		return err
 	}
 
-	requireEventError(t, poll(), events.CodeNotFound)
+	requireCopilotEventError(t, poll(), events.CodeNotFound)
 
 	f.fail(copilotTaskURL, http.StatusForbidden)
-	requireEventError(t, poll(), events.CodeForbidden)
+	requireCopilotEventError(t, poll(), events.CodeForbidden)
 
 	f.set(copilotTaskURL, copilotTaskBody("idle", "2026-12-01T10:00:00Z", nil))
 	require.NoError(t, poll(), "a failed read is not served again once the API recovers")
@@ -651,8 +647,8 @@ func TestCopilotPollersRejectAPositionThatIsNotTheirs(t *testing.T) {
 
 	f.set(copilotTaskURL, copilotTaskBody("idle", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "idle", "")}, copilotPull(5, "PR_a")))
 	f.set("/agents/repos/fixture/widgets/automations", `{"automations":[]}`)
-	f.set("/agents/repos/fixture/widgets/automations/a1", automationUpdated("a1", "2026-12-01T10:01:00Z"))
-	f.set("/agents/repos/fixture/widgets/automations/a1/revisions", revisionBody("a1", 1))
+	f.set("/agents/repos/fixture/widgets/automations/a1", copilotAutomationUpdated("a1", "2026-12-01T10:01:00Z"))
+	f.set("/agents/repos/fixture/widgets/automations/a1/revisions", copilotRevisionBody("a1", 1))
 	f.set("/repos/fixture/widgets/issues/7", `{"number":7}`)
 	f.set("/repos/fixture/widgets/issues/7/timeline", `[]`)
 	f.set("/repos/fixture/widgets/pulls/9/reviews", `[]`)
@@ -678,7 +674,7 @@ func TestCopilotPollersRejectAPositionThatIsNotTheirs(t *testing.T) {
 		require.NotNil(t, poller, name)
 
 		_, err = poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`"not a position"`), MaxEvents: 1})
-		requireEventError(t, err, int64(jsonrpc.CodeInvalidParams))
+		requireCopilotEventError(t, err, int64(jsonrpc.CodeInvalidParams))
 	}
 }
 
@@ -688,14 +684,14 @@ func TestCopilotTaskUpdatedMaxAgeDropsOldStates(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2020-12-01T10:00:00Z", nil))
-	sub := subscribe(t, reg, EventCopilotTaskUpdated, taskArgs(copilotTask))
+	sub := subscribe(t, reg, EventCopilotTaskUpdated, copilotTaskArgs(copilotTask))
 	f.set(copilotTaskURL, copilotTaskBody("idle", "2020-12-01T10:05:00Z", nil))
 	out := sub.poll(0, time.Hour)
 	assert.Empty(t, out.Events)
 	assert.True(t, out.Truncated, "the dropped state is reported as a gap")
 }
 
-func automationItem(id, createdAt string) string {
+func copilotAutomationFixture(id, createdAt string) string {
 	return fmt.Sprintf(`{"id":%q,"name":"n","enabled":true,"state":"enabled","type":"shared","created_at":%q,"updated_at":%q}`, id, createdAt, createdAt)
 }
 
@@ -705,20 +701,20 @@ func TestCopilotAutomationCreatedReportsNewAutomationsOnly(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 	list := "/agents/repos/fixture/widgets/automations"
 
-	f.set(list, `{"automations":[`+automationItem("a1", "2026-12-01T10:00:00Z")+`],"total_count":1}`)
-	sub := subscribe(t, reg, EventCopilotAutomationCreated, repoArgs())
+	f.set(list, `{"automations":[`+copilotAutomationFixture("a1", "2026-12-01T10:00:00Z")+`],"total_count":1}`)
+	sub := subscribe(t, reg, EventCopilotAutomationCreated, copilotRepoArgs())
 	assert.Empty(t, sub.poll(0, 0).Events)
 
-	f.set(list, `{"automations":[`+automationItem("a3", "2026-12-01T12:00:00Z")+`,`+automationItem("a1", "2026-12-01T10:00:00Z")+`,`+automationItem("a2", "2026-12-01T11:00:00Z")+`],"total_count":3}`)
+	f.set(list, `{"automations":[`+copilotAutomationFixture("a3", "2026-12-01T12:00:00Z")+`,`+copilotAutomationFixture("a1", "2026-12-01T10:00:00Z")+`,`+copilotAutomationFixture("a2", "2026-12-01T11:00:00Z")+`],"total_count":3}`)
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"automation:a2:created", "automation:a3:created"}, ids(out.Events), "oldest first")
 	assert.Equal(t, time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC), out.Events[0].Timestamp)
 	assert.Empty(t, sub.poll(0, 0).Events)
 
 	// An automation that is deleted is not a creation, and does not disturb what follows.
-	f.set(list, `{"automations":[`+automationItem("a3", "2026-12-01T12:00:00Z")+`],"total_count":1}`)
+	f.set(list, `{"automations":[`+copilotAutomationFixture("a3", "2026-12-01T12:00:00Z")+`],"total_count":1}`)
 	assert.Empty(t, sub.poll(0, 0).Events)
-	f.set(list, `{"automations":[`+automationItem("a4", "2026-12-01T13:00:00Z")+`,`+automationItem("a3", "2026-12-01T12:00:00Z")+`],"total_count":2}`)
+	f.set(list, `{"automations":[`+copilotAutomationFixture("a4", "2026-12-01T13:00:00Z")+`,`+copilotAutomationFixture("a3", "2026-12-01T12:00:00Z")+`],"total_count":2}`)
 	assert.Equal(t, []string{"automation:a4:created"}, ids(sub.poll(0, 0).Events))
 }
 
@@ -731,16 +727,16 @@ func TestCopilotAutomationCreatedDrainsAndPagesThroughALargeRepository(t *testin
 	page := func(from, to int) string {
 		var items []string
 		for i := from; i < to; i++ {
-			items = append(items, automationItem(fmt.Sprintf("old-%d", i), time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339)))
+			items = append(items, copilotAutomationFixture(fmt.Sprintf("old-%d", i), time.Date(2026, 1, 1, 0, i, 0, 0, time.UTC).Format(time.RFC3339)))
 		}
 		return `{"automations":[` + strings.Join(items, ",") + `]}`
 	}
 	f.set(list+"#page=1", page(0, 100))
 	f.set(list+"#page=2", page(100, 105))
-	sub := subscribe(t, reg, EventCopilotAutomationCreated, repoArgs())
+	sub := subscribe(t, reg, EventCopilotAutomationCreated, copilotRepoArgs())
 	assert.Empty(t, sub.poll(0, 0).Events)
 
-	f.set(list+"#page=2", `{"automations":[`+automationItem("late", "2026-12-01T10:00:00Z")+`,`+automationItem("later", "2026-12-01T11:00:00Z")+`]}`)
+	f.set(list+"#page=2", `{"automations":[`+copilotAutomationFixture("late", "2026-12-01T10:00:00Z")+`,`+copilotAutomationFixture("later", "2026-12-01T11:00:00Z")+`]}`)
 	out := sub.poll(1, 0)
 	assert.Equal(t, []string{"automation:late:created"}, ids(out.Events))
 	assert.True(t, out.HasMore)
@@ -749,7 +745,7 @@ func TestCopilotAutomationCreatedDrainsAndPagesThroughALargeRepository(t *testin
 	assert.False(t, out.HasMore)
 }
 
-func revisionBody(automationID string, numbers ...int) string {
+func copilotRevisionBody(automationID string, numbers ...int) string {
 	var items []string
 	for _, n := range numbers {
 		kind := "edited"
@@ -761,7 +757,7 @@ func revisionBody(automationID string, numbers ...int) string {
 	return `{"revisions":[` + strings.Join(items, ",") + `]}`
 }
 
-func automationUpdated(id, updatedAt string) string {
+func copilotAutomationUpdated(id, updatedAt string) string {
 	return fmt.Sprintf(`{"id":%q,"name":"n","state":"enabled","created_at":"2026-12-01T09:00:00Z","updated_at":%q}`, id, updatedAt)
 }
 
@@ -772,9 +768,9 @@ func TestCopilotAutomationChangedReportsEachEditAndTheDeletion(t *testing.T) {
 	one := "/agents/repos/fixture/widgets/automations/a1"
 	list := "/agents/repos/fixture/widgets/automations"
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:02:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 2, 1))
-	sub := subscribe(t, reg, EventCopilotAutomationChanged, automationArgs("a1"))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:02:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 2, 1))
+	sub := subscribe(t, reg, EventCopilotAutomationChanged, copilotAutomationArgs("a1"))
 
 	// Quiet polls cost one request and read no revisions.
 	f.take()
@@ -782,11 +778,11 @@ func TestCopilotAutomationChangedReportsEachEditAndTheDeletion(t *testing.T) {
 	assert.Equal(t, []string{one + "?"}, f.take())
 
 	// Two edits between polls are two occurrences, oldest first.
-	f.set(one, automationUpdated("a1", "2026-12-01T10:04:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 4, 3, 2, 1))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:04:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 4, 3, 2, 1))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"automation:a1:revision:3", "automation:a1:revision:4"}, ids(out.Events))
-	assert.JSONEq(t, `{"automation_id":"a1","action":"edited","revision_number":3}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"automation_id":"a1","action":"edited","revision_number":3}`, copilotPayloads(t, out.Events)[0])
 	assert.Empty(t, sub.poll(0, 0).Events)
 
 	f.take()
@@ -794,7 +790,7 @@ func TestCopilotAutomationChangedReportsEachEditAndTheDeletion(t *testing.T) {
 	f.set(list, `{"automations":[],"total_count":0}`)
 	out = sub.poll(0, 0)
 	assert.Equal(t, []string{"automation:a1:deleted"}, ids(out.Events))
-	assert.JSONEq(t, `{"automation_id":"a1","action":"deleted"}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"automation_id":"a1","action":"deleted"}`, copilotPayloads(t, out.Events)[0])
 
 	f.take()
 	assert.Empty(t, sub.poll(0, 0).Events)
@@ -807,12 +803,12 @@ func TestCopilotAutomationChangedDrainsABacklog(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 	one := "/agents/repos/fixture/widgets/automations/a1"
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:01:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 1))
-	sub := subscribe(t, reg, EventCopilotAutomationChanged, automationArgs("a1"))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:01:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 1))
+	sub := subscribe(t, reg, EventCopilotAutomationChanged, copilotAutomationArgs("a1"))
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:05:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 5, 4, 3, 2, 1))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:05:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 5, 4, 3, 2, 1))
 	out := sub.poll(2, 0)
 	assert.Equal(t, []string{"automation:a1:revision:2", "automation:a1:revision:3"}, ids(out.Events))
 	assert.True(t, out.HasMore)
@@ -827,13 +823,13 @@ func TestCopilotAutomationChangedFollowsTheRevisionCursor(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 	one := "/agents/repos/fixture/widgets/automations/a1"
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:01:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 1))
-	sub := subscribe(t, reg, EventCopilotAutomationChanged, automationArgs("a1"))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:01:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 1))
+	sub := subscribe(t, reg, EventCopilotAutomationChanged, copilotAutomationArgs("a1"))
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:05:00Z"))
-	f.setLinked(one+"/revisions", revisionBody("a1", 5, 4), `<`+one+`/revisions?cursor=rev_3>; rel="next"`)
-	f.set(one+"/revisions#cursor=rev_3", revisionBody("a1", 3, 2, 1))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:05:00Z"))
+	f.setLinked(one+"/revisions", copilotRevisionBody("a1", 5, 4), `<`+one+`/revisions?cursor=rev_3>; rel="next"`)
+	f.set(one+"/revisions#cursor=rev_3", copilotRevisionBody("a1", 3, 2, 1))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{
 		"automation:a1:revision:2", "automation:a1:revision:3", "automation:a1:revision:4", "automation:a1:revision:5",
@@ -845,27 +841,27 @@ func TestCopilotAutomationChangedRefusesWhatCannotBeWatched(t *testing.T) {
 	f, client := newCopilotFake(t)
 	reg := copilotRegistry(t, client, 0)
 	one := "/agents/repos/fixture/widgets/automations/a1"
-	raw, err := json.Marshal(automationArgs("a1"))
+	raw, err := json.Marshal(copilotAutomationArgs("a1"))
 	require.NoError(t, err)
 
 	_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotAutomationChanged, Arguments: raw})
-	requireEventError(t, err, events.CodeNotFound) // an automation that never existed is not found
+	requireCopilotEventError(t, err, events.CodeNotFound) // an automation that never existed is not found
 
-	f.set(one, automationUpdated("a1", "2026-12-01T10:01:00Z"))
-	f.set(one+"/revisions", revisionBody("a1", 1))
-	sub := subscribe(t, reg, EventCopilotAutomationChanged, automationArgs("a1"))
+	f.set(one, copilotAutomationUpdated("a1", "2026-12-01T10:01:00Z"))
+	f.set(one+"/revisions", copilotRevisionBody("a1", 1))
+	sub := subscribe(t, reg, EventCopilotAutomationChanged, copilotAutomationArgs("a1"))
 
 	// A repository that can no longer be read is an access problem, not a deletion.
 	f.remove(one)
 	f.fail("/agents/repos/fixture/widgets/automations", http.StatusNotFound)
 	_, err = sub.pollErr(0, 0)
-	requireEventError(t, err, events.CodeNotFound)
+	requireCopilotEventError(t, err, events.CodeNotFound)
 	f.fail("/agents/repos/fixture/widgets/automations", http.StatusForbidden)
 	_, err = sub.pollErr(0, 0)
-	requireEventError(t, err, events.CodeForbidden)
+	requireCopilotEventError(t, err, events.CodeForbidden)
 }
 
-func timelineEntry(event string, number int, login, userType, repo string, pull bool, at string) string {
+func copilotTimelineFixture(event string, number int, login, userType, repo string, pull bool, at string) string {
 	pullField := ""
 	if pull {
 		pullField = `,"pull_request":{"url":"https://example.test/pull"}`
@@ -882,22 +878,22 @@ func TestCopilotIssuePullRequestOpenedReportsOnlyThePullRequestsCopilotOpens(t *
 	timeline := issue + "/timeline"
 
 	f.set(issue, `{"number":7}`)
-	f.set(timeline, `[`+timelineEntry("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z")+`]`)
+	f.set(timeline, `[`+copilotTimelineFixture("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z")+`]`)
 	sub := subscribe(t, reg, EventCopilotIssuePullRequestOpened, issueArgs(7))
 
 	f.set(timeline, `[`+strings.Join([]string{
-		timelineEntry("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z"),
-		timelineEntry("labeled", 0, "", "", "", false, "2026-12-01T10:00:00Z"),
-		timelineEntry("cross-referenced", 21, "octocat", "User", "fixture/widgets", true, "2026-12-01T10:01:00Z"),
-		timelineEntry("cross-referenced", 22, "Copilot", "Bot", "fixture/widgets", false, "2026-12-01T10:02:00Z"),
-		timelineEntry("cross-referenced", 23, "Copilot", "Bot", "fixture/elsewhere", true, "2026-12-01T10:03:00Z"),
-		timelineEntry("cross-referenced", 24, "Copilot", "User", "fixture/widgets", true, "2026-12-01T10:04:00Z"),
-		timelineEntry("cross-referenced", 25, "Copilot", "Bot", "Fixture/Widgets", true, "2026-12-01T10:05:00Z"),
-		timelineEntry("cross-referenced", 25, "Copilot", "Bot", "Fixture/Widgets", true, "2026-12-01T10:06:00Z"),
+		copilotTimelineFixture("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z"),
+		copilotTimelineFixture("labeled", 0, "", "", "", false, "2026-12-01T10:00:00Z"),
+		copilotTimelineFixture("cross-referenced", 21, "octocat", "User", "fixture/widgets", true, "2026-12-01T10:01:00Z"),
+		copilotTimelineFixture("cross-referenced", 22, "Copilot", "Bot", "fixture/widgets", false, "2026-12-01T10:02:00Z"),
+		copilotTimelineFixture("cross-referenced", 23, "Copilot", "Bot", "fixture/elsewhere", true, "2026-12-01T10:03:00Z"),
+		copilotTimelineFixture("cross-referenced", 24, "Copilot", "User", "fixture/widgets", true, "2026-12-01T10:04:00Z"),
+		copilotTimelineFixture("cross-referenced", 25, "Copilot", "Bot", "Fixture/Widgets", true, "2026-12-01T10:05:00Z"),
+		copilotTimelineFixture("cross-referenced", 25, "Copilot", "Bot", "Fixture/Widgets", true, "2026-12-01T10:06:00Z"),
 	}, ",")+`]`)
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"copilot-pr:fixture/widgets#7:25"}, ids(out.Events), "a pull request cross-referenced twice is reported once")
-	assert.JSONEq(t, `{"issue_number":7,"pull_number":25}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"issue_number":7,"pull_number":25}`, copilotPayloads(t, out.Events)[0])
 	assert.Equal(t, time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC), out.Events[0].Timestamp)
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
@@ -914,15 +910,15 @@ func TestCopilotIssuePullRequestOpenedReadsOnlyTheEndOfALongTimeline(t *testing.
 
 	f.set(issue, `{"number":7}`)
 	f.setLinked(timeline, `[]`, link(2, 3))
-	f.setLinked(timeline+"#page=2", `[`+timelineEntry("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z")+`]`, link(3, 3))
-	f.set(timeline+"#page=3", `[`+timelineEntry("cross-referenced", 21, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:30:00Z")+`]`)
+	f.setLinked(timeline+"#page=2", `[`+copilotTimelineFixture("cross-referenced", 20, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:00:00Z")+`]`, link(3, 3))
+	f.set(timeline+"#page=3", `[`+copilotTimelineFixture("cross-referenced", 21, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:30:00Z")+`]`)
 	f.take()
 	sub := subscribe(t, reg, EventCopilotIssuePullRequestOpened, issueArgs(7))
 	assert.NotContains(t, strings.Join(f.take(), " "), "page=1&per_page=100&page=1")
 
 	f.set(timeline+"#page=3", `[`+strings.Join([]string{
-		timelineEntry("cross-referenced", 21, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:30:00Z"),
-		timelineEntry("cross-referenced", 30, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:00:00Z"),
+		copilotTimelineFixture("cross-referenced", 21, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T09:30:00Z"),
+		copilotTimelineFixture("cross-referenced", 30, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:00:00Z"),
 	}, ",")+`]`)
 	f.take()
 	out := sub.poll(0, 0)
@@ -940,12 +936,12 @@ func TestCopilotIssuePullRequestOpenedRefusesPullRequestsAndMissingIssues(t *tes
 	require.NoError(t, err)
 
 	_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotIssuePullRequestOpened, Arguments: raw})
-	requireEventError(t, err, events.CodeNotFound)
+	requireCopilotEventError(t, err, events.CodeNotFound)
 
 	f.set("/repos/fixture/widgets/issues/7", `{"number":7,"pull_request":{"url":"https://example.test/pull"}}`)
 	f.set("/repos/fixture/widgets/issues/7/timeline", `[]`)
 	_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotIssuePullRequestOpened, Arguments: raw})
-	requireEventError(t, err, events.CodeNotFound)
+	requireCopilotEventError(t, err, events.CodeNotFound)
 }
 
 func TestCopilotPollsRevalidateWithETags(t *testing.T) {
@@ -965,11 +961,11 @@ func TestCopilotPollsRevalidateWithETags(t *testing.T) {
 	assert.Equal(t, before+6, f.revalidations(), "the issue and its timeline are both revalidated on every poll")
 
 	// A changed resource is read in full again, and the new body is used.
-	f.setETag(timeline, `[`+timelineEntry("cross-referenced", 9, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:00:00Z")+`]`)
+	f.setETag(timeline, `[`+copilotTimelineFixture("cross-referenced", 9, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:00:00Z")+`]`)
 	assert.Equal(t, []string{"copilot-pr:fixture/widgets#7:9"}, ids(sub.poll(0, 0).Events))
 }
 
-func reviewBody(id int64, login, userType, state, at string) string {
+func copilotReviewBody(id int64, login, userType, state, at string) string {
 	return fmt.Sprintf(`{"id":%d,"state":%q,"submitted_at":%q,"user":{"login":%q,"type":%q}}`, id, state, at, login, userType)
 }
 
@@ -979,19 +975,19 @@ func TestCopilotCodeReviewCompletedReportsOnlyCopilotReviews(t *testing.T) {
 	reg := copilotRegistry(t, client, 0)
 	reviews := "/repos/fixture/widgets/pulls/9/reviews"
 
-	f.set(reviews, `[`+reviewBody(100, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T09:00:00Z")+`]`)
+	f.set(reviews, `[`+copilotReviewBody(100, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T09:00:00Z")+`]`)
 	sub := subscribe(t, reg, EventCopilotCodeReviewCompleted, map[string]any{"owner": "fixture", "repo": "widgets", "pull_number": 9})
 
 	f.set(reviews, `[`+strings.Join([]string{
-		reviewBody(100, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T09:00:00Z"),
-		reviewBody(101, "octocat", "User", "APPROVED", "2026-12-01T10:00:00Z"),
-		reviewBody(102, "copilot-pull-request-reviewer[bot]", "Bot", "PENDING", "2026-12-01T10:01:00Z"),
-		reviewBody(103, "impostor", "User", "COMMENTED", "2026-12-01T10:02:00Z"),
-		reviewBody(104, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T10:03:00Z"),
+		copilotReviewBody(100, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T09:00:00Z"),
+		copilotReviewBody(101, "octocat", "User", "APPROVED", "2026-12-01T10:00:00Z"),
+		copilotReviewBody(102, "copilot-pull-request-reviewer[bot]", "Bot", "PENDING", "2026-12-01T10:01:00Z"),
+		copilotReviewBody(103, "impostor", "User", "COMMENTED", "2026-12-01T10:02:00Z"),
+		copilotReviewBody(104, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T10:03:00Z"),
 	}, ",")+`]`)
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"copilot-review:104"}, ids(out.Events))
-	assert.JSONEq(t, `{"pull_number":9,"review_id":104,"state":"COMMENTED"}`, payloads(t, out.Events)[0])
+	assert.JSONEq(t, `{"pull_number":9,"review_id":104,"state":"COMMENTED"}`, copilotPayloads(t, out.Events)[0])
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
 
@@ -1004,7 +1000,7 @@ func TestCopilotCodeReviewCompletedFollowsPagesAndHonoursMaxEvents(t *testing.T)
 		return fmt.Sprintf(`<%s?page=%d&per_page=100>; rel="next", <%s?page=%d&per_page=100>; rel="last"`, reviews, next, reviews, last)
 	}
 	copilot := func(id int64) string {
-		return reviewBody(id, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", fmt.Sprintf("2026-12-01T10:%02d:00Z", id%60))
+		return copilotReviewBody(id, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", fmt.Sprintf("2026-12-01T10:%02d:00Z", id%60))
 	}
 
 	f.setLinked(reviews, `[`+copilot(1)+`]`, link(2, 2))
@@ -1109,7 +1105,7 @@ func TestCopilotEventsFollowTheirToolsOverMCP(t *testing.T) {
 	t.Run("a poll runs end to end", func(t *testing.T) {
 		f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "in_progress", "")}))
 		session := newEventsServer(t, client, eventsServerOptions{flags: automationFlags, toolsets: []string{"copilot_automations"}})
-		args, err := json.Marshal(taskArgs(copilotTask))
+		args, err := json.Marshal(copilotTaskArgs(copilotTask))
 		require.NoError(t, err)
 		poll := func(session *mcp.ClientSession, cursor *string) *events.PollResultBody {
 			res, err := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
@@ -1148,6 +1144,6 @@ func TestCopilotEventsFollowTheirToolsOverMCP(t *testing.T) {
 	})
 	t.Run("a lockdown connection cannot poll the issue event by name", func(t *testing.T) {
 		session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"issues", "actions"}, lockdown: true})
-		requireEventError(t, issuePoll(session), events.CodeNotFound)
+		requireCopilotEventError(t, issuePoll(session), events.CodeNotFound)
 	})
 }

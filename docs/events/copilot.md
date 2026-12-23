@@ -3,7 +3,7 @@
 These events let a client wait for the Copilot coding agent, Copilot code review
 and agent automations instead of looping on `get_copilot_task_status`,
 `list_automations` and similar reads. They are part of [MCP
-events](feature-flags.md#mcp-events), so they need the `events` feature flag, are
+events](../feature-flags.md#mcp-events), so they need the `events` feature flag, are
 delivered by polling only, and follow the same polling rules: `cursor: null`
 starts from now, cursors are opaque and bound to their subscription, and
 payloads carry identifiers and outcomes only, never titles, prompts, branch

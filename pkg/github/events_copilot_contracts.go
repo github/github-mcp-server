@@ -258,38 +258,6 @@ func newCopilotOccurrence(name, eventID string, at time.Time, data any) events.O
 	return events.Occurrence{EventID: eventID, Name: name, Timestamp: at.UTC(), Data: data}
 }
 
-// copilotEventDefinitions are registered with the events registry alongside the
-// core definitions. Each is gated by a read tool of the data it reports, so the
-// events follow the same toolset, read-only, allowlist, exclusion and scope
-// rules as the tools that read it, and are offered to read-only connections.
-var copilotEventDefinitions = []eventDefinition{
-	{contract: CopilotTaskUpdatedContract, reader: "get_copilot_task_status"},
-	{contract: CopilotTaskCompletedContract, reader: "get_copilot_task_status"},
-	{contract: CopilotTaskPullRequestOpenedContract, reader: "get_copilot_task_status"},
-	{contract: CopilotSessionActivityContract, reader: "get_copilot_task_status"},
-	{contract: CopilotSessionCompletedContract, reader: "get_copilot_task_status"},
-	{contract: CopilotAutomationCreatedContract, reader: "list_automations"},
-	{contract: CopilotAutomationChangedContract, reader: "get_automation"},
-	// No tool reads an issue's timeline or a pull request's reviews as such, so
-	// each event is gated by the read tool of the issue or pull request it
-	// follows (the same reader the issue lifecycle event uses). Both read data
-	// that lockdown mode restricts by author, and the pollers cannot apply that
-	// filter, so lockdown connections do not get them.
-	{contract: CopilotIssuePullRequestOpenedContract, reader: "issue_read", withheldInLockdown: true},
-	{contract: CopilotCodeReviewCompletedContract, reader: "pull_request_read", withheldInLockdown: true},
-}
-
-func init() {
-	eventDefinitions = append(eventDefinitions, copilotEventDefinitions...)
-}
-
-// withMCPHeader marks a schema property for mirroring into an HTTP header, so a
-// front end can route a poll without parsing its body.
-func withMCPHeader(schema *jsonschema.Schema, header string) *jsonschema.Schema {
-	schema.Extra = map[string]any{"x-mcp-header": header}
-	return schema
-}
-
 func repositoryProperties() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
 		"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
