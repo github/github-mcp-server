@@ -180,6 +180,12 @@ read them with `events/poll`; only the `poll` delivery mode is offered.
 |-------|------------------------|-------------------|-----------|------------|
 | `actions.workflow_run.completed` | `owner`, `repo`, `run_id` | `owner`, `repo`, `run_id`, `run_attempt`, `status`, `conclusion` | `actions-run:<run_id>:<run_attempt>` | `actions_get` |
 | `issues.lifecycle.changed` | `owner`, `repo`, `issue_number` | `issue_number`, `action` (`closed`, `reopened`, `labeled`, `unlabeled`, `assigned`, `unassigned`), plus `label` or `assignee_id` where relevant | decimal GitHub issue event ID | `issue_read` |
+| `projects_v2.lifecycle.changed` | `owner`, `project_number` | `project_id`, `action` (`created`, `edited`, `closed`, `reopened`, `removed`, `restored`, `item_added`, `item_updated`, `item_removed`, `field_set`, `field_changed`, `field_cleared`), plus `item_id`, `field_id` and `is_status` where relevant | `projects-v2:<project_id>:<action>:…` | `projects_get` |
+| `projects_v2.item.changed` | `owner`, `project_number` | `project_id`, `item_id`, `action` (`archived`, `restored`, `converted`, `reordered`) | `projects-v2:<project_id>:item_<action>:…` | `projects_get` |
+| `projects_v2.status_update.changed` | `owner`, `project_number` | `project_id`, `status_update_id`, `action` (`created`, `edited`, `deleted`), `status` | `projects-v2:<project_id>:status_update_<action>:…` | `projects_get` |
+
+The Projects v2 events are read through GraphQL and are described in
+[Projects v2 events](events-projects-v2.md).
 
 ```json
 {"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
@@ -193,7 +199,8 @@ subscribing to one fails with `NotFound`. Payloads carry identifiers and
 outcomes only, never titles, bodies, branch names or actors.
 
 An event is offered only when the tool that reads the same data is available to
-the connection: `actions_get` for workflow runs and `issue_read` for issues.
+the connection: `actions_get` for workflow runs, `issue_read` for issues and
+`projects_get` for Projects v2.
 Toolset selection, tool allowlists and exclusions, read-only mode and
 token-scope filtering therefore apply as they do to tools; enabling another
 tool of the toolset does not offer the event. Issue events are also withheld
@@ -228,7 +235,7 @@ serves `pkg/github` through its own HTTP front end still gets the `-32020`
 error from the method handler, but the SDK then answers with HTTP `200`; it
 can call `events.ValidateNameHeader` before routing to return `400`.
 
-Polling the REST API is the OSS source of occurrences. Event definitions,
+Polling the REST API (the GraphQL API for Projects v2) is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events` and the
 contracts in `pkg/github/events_contracts.go`, separate from the REST pollers.
 An integrator can supply different backends for the same contracts through
@@ -254,7 +261,9 @@ activates the hook. It is used only where the token can do that: it needs admin
 rights on the repository and a token that may manage repository webhooks
 (`repo`, `admin:repo_hook` or `write:repo_hook`). Everywhere else, and in
 read-only mode (which must not create webhooks), events are polled exactly as
-without the flag. Organization webhooks are not used.
+without the flag. Organization webhooks are used only for the Projects v2
+events, which have no repository webhooks; see [Projects v2
+events](events-projects-v2.md#webhook-forwarding).
 
 A delivery is only a hint. Occurrences are always read from the REST API by the
 same pollers, so `eventId`s, payloads and cursors are identical with and without
