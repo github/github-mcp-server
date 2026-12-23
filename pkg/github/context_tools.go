@@ -332,7 +332,8 @@ func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 			var q struct {
 				Organization struct {
-					Team struct {
+					// Team is null when the slug does not exist or the team is not visible.
+					Team *struct {
 						Members struct {
 							Nodes []struct {
 								Login githubv4.String
@@ -347,6 +348,10 @@ func GetTeamMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 			}
 			if err := gqlClient.Query(ctx, &q, vars); err != nil {
 				return ghErrors.NewGitHubGraphQLErrorResponse(ctx, "Failed to get team members", err), nil, nil
+			}
+
+			if q.Organization.Team == nil {
+				return utils.NewToolResultError(fmt.Sprintf("team '%s' not found in organization '%s', or not visible with current credentials", args.TeamSlug, args.Org)), nil, nil
 			}
 
 			var members []string

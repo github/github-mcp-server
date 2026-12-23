@@ -453,6 +453,20 @@ func TestContextToolsTypedRegistration(t *testing.T) {
 		require.NoError(t, outputSchemas[tc.name].Validate(mustJSONValue(t, result.StructuredContent)))
 	}
 
+	mockedGQLClient = githubv4.NewClient(githubv4mock.NewMockedHTTPClient(githubv4mock.NewQueryMatcher(
+		"query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}",
+		map[string]any{"org": "testorg", "teamSlug": "missingteam"},
+		githubv4mock.DataResponse(map[string]any{"organization": map[string]any{"team": nil}}),
+	)))
+	result, err = clientSession.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_team_members",
+		Arguments: map[string]any{"org": "testorg", "team_slug": "missingteam"},
+		Meta:      protocolMeta,
+	})
+	require.NoError(t, err)
+	assert.True(t, result.IsError, "an unknown or invisible team must be reported as an error")
+	assert.Nil(t, result.StructuredContent, "an unknown team must not expose a successful typed output")
+
 	failGetMe = true
 	result, err = clientSession.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_me", Meta: protocolMeta})
 	require.NoError(t, err)
@@ -840,6 +854,24 @@ func Test_GetTeamMembers(t *testing.T) {
 		return githubv4.NewClient(httpClient)
 	}
 
+	// GitHub returns a null team, without an error, for an unknown or invisible slug.
+	mockTeamNotFoundResponse := githubv4mock.DataResponse(map[string]any{
+		"organization": map[string]any{
+			"team": nil,
+		},
+	})
+
+	gqlClientTeamNotFound := func() *githubv4.Client {
+		queryStr := "query($org:String!$teamSlug:String!){organization(login: $org){team(slug: $teamSlug){members(first: 100){nodes{login}}}}}"
+		vars := map[string]any{
+			"org":      "testorg",
+			"teamSlug": "missingteam",
+		}
+		matcher := githubv4mock.NewQueryMatcher(queryStr, vars, mockTeamNotFoundResponse)
+		httpClient := githubv4mock.NewMockedHTTPClient(matcher)
+		return githubv4.NewClient(httpClient)
+	}
+
 	tests := []struct {
 		name                 string
 		deps                 ToolDependencies
@@ -867,6 +899,16 @@ func Test_GetTeamMembers(t *testing.T) {
 			},
 			expectToolError:      false,
 			expectedMembersCount: 0,
+		},
+		{
+			name: "team not found",
+			deps: BaseDeps{GQLClient: gqlClientTeamNotFound()},
+			requestArgs: map[string]any{
+				"org":       "testorg",
+				"team_slug": "missingteam",
+			},
+			expectToolError:    true,
+			expectedToolErrMsg: "team 'missingteam' not found in organization 'testorg'",
 		},
 		{
 			name: "getting GraphQL client fails",
