@@ -235,6 +235,10 @@ An integrator can supply different backends for the same contracts through
 `MCPServerConfig.EventBackends`; a backend that cannot poll leaves its poller
 nil, is not listed, and does not change what clients see for the others.
 
+The security toolsets (`code_security`, `secret_protection`, `dependabot`,
+`security_advisories`, `code_quality`) add events for alert and advisory
+lifecycles; see [MCP events: security](events-security.md).
+
 ### Webhook forwarding (stdio, optional)
 
 Polling spends API requests even when nothing happens, and it only notices a

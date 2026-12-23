@@ -240,6 +240,9 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 // that matter to a supported event: an issue's lifecycle actions and a workflow
 // run's completion. Other deliveries are ignored, so they never cause a read.
 func deliverySubject(d webhookforward.Delivery) (string, bool) {
+	if subject, ok := securityDeliverySubject(d); ok {
+		return subject, true
+	}
 	switch d.Event {
 	case "issues":
 		var payload struct {
