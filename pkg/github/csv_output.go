@@ -247,7 +247,7 @@ func csvRowsFromArray(values []any) []map[string]string {
 		switch v := value.(type) {
 		case map[string]any:
 			row = make(map[string]string)
-			appendFlattenedCSVFields(row, v, "")
+			appendFlattenedCSVFields(row, v)
 		default:
 			row = scalarCSVRow(v)
 		}
@@ -275,24 +275,31 @@ func writeCSVMetadata(buf *bytes.Buffer, metadata map[string]string) {
 
 func newFlattenedCSVRow(value map[string]any) map[string]string {
 	row := make(map[string]string)
-	appendFlattenedCSVFields(row, value, "")
+	appendFlattenedCSVFields(row, value)
 	return row
 }
 
-func appendFlattenedCSVFields(row map[string]string, value map[string]any, prefix string) {
+func appendFlattenedCSVFields(row map[string]string, value map[string]any) {
+	appendNestedCSVFields(row, value, "", false)
+}
+
+// appendNestedCSVFields flattens value under prefix. nested reports whether
+// prefix names a parent field: an empty prefix alone cannot tell the root
+// apart from a parent whose key is "", which is a legal JSON key.
+func appendNestedCSVFields(row map[string]string, value map[string]any, prefix string, nested bool) {
 	if value == nil {
 		return
 	}
 
 	for key, raw := range value {
-		column := csvColumnName(prefix, key)
+		column := csvColumnName(prefix, key, nested)
 		switch v := raw.(type) {
 		case map[string]any:
-			appendFlattenedCSVFields(row, v, column)
+			appendNestedCSVFields(row, v, column, true)
 		case []any:
 			row[column] = csvArrayValue(v)
 		default:
-			row[column] = csvColumnValue(column, v)
+			row[column] = csvColumnValue(key, v)
 		}
 	}
 }
@@ -313,8 +320,21 @@ func csvHeaders(rows []map[string]string) []string {
 	return headers
 }
 
-func csvColumnName(prefix, key string) string {
-	if prefix == "" {
+// csvColumnKeyEscaper escapes the path separator inside a single key so that
+// a literal key such as "user.login" cannot collide with the nested path
+// user -> login. Escaping the escape character as well keeps the mapping
+// from key paths to column names injective.
+var csvColumnKeyEscaper = strings.NewReplacer(`\`, `\\`, `.`, `\.`)
+
+// csvColumnName joins a flattened key path with ".". Within each key, "\"
+// becomes "\\" and "." becomes "\.", so distinct source fields always map to
+// distinct columns: {"user":{"login":...}} yields user.login, while a literal
+// {"user.login":...} key yields user\.login. Keys without "." or "\" are
+// unchanged. nested is false only for top-level keys, so an empty parent key
+// still adds a path segment: {"":{"b":1}} yields ".b", not "b".
+func csvColumnName(prefix, key string, nested bool) string {
+	key = csvColumnKeyEscaper.Replace(key)
+	if !nested {
 		return key
 	}
 	return prefix + "." + key
@@ -346,9 +366,10 @@ func singleArrayKey(value map[string]any) (string, bool) {
 	return arrayKey, true
 }
 
-func csvColumnValue(column string, value any) string {
+// csvColumnValue formats a scalar field; key is the unescaped leaf key.
+func csvColumnValue(key string, value any) string {
 	str := scalarCSVValue(value)
-	if isBodyColumn(column) {
+	if isBodyKey(key) {
 		return normalizeCSVWhitespace(str)
 	}
 	return str
@@ -400,8 +421,8 @@ func scalarCSVValue(value any) string {
 	}
 }
 
-func isBodyColumn(column string) bool {
-	return column == "body" || strings.HasSuffix(column, ".body")
+func isBodyKey(key string) bool {
+	return key == "body"
 }
 
 func normalizeCSVWhitespace(value string) string {
