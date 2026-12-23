@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -376,6 +377,12 @@ func newProjectsEventsServer(t *testing.T, gql *githubv4.Client, opts eventsServ
 
 var projectEventNames = []string{EventProjectsV2LifecycleChanged, EventProjectsV2ItemChanged, EventProjectsV2StatusUpdateChanged}
 
+// projectsAndIssueBaseline are the events this test asserts exactly: every
+// Projects event, and the issue event the issues toolset had before other areas
+// added theirs to it. What other areas offer is theirs to assert, so a toolset
+// gaining an event does not change this test.
+var projectsAndIssueBaseline = append([]string{EventIssueLifecycleChange}, projectEventNames...)
+
 func TestProjectsV2EventsFollowTheProjectsReaderTool(t *testing.T) {
 	t.Parallel()
 	gql, _ := newFakeGraphQL(t, func(graphqlRequest) (int, string) { return http.StatusOK, projectProbeResponse })
@@ -401,7 +408,10 @@ func TestProjectsV2EventsFollowTheProjectsReaderTool(t *testing.T) {
 					b.WithExcludeTools(tc.exclude)
 				}
 			}})
-			assert.ElementsMatch(t, tc.want, listedEvents(t, session))
+			listed := slices.DeleteFunc(listedEvents(t, session), func(name string) bool {
+				return !slices.Contains(projectsAndIssueBaseline, name)
+			})
+			assert.ElementsMatch(t, tc.want, listed)
 		})
 	}
 }
