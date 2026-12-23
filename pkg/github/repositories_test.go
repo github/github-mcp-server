@@ -1451,6 +1451,8 @@ func Test_CreateBranch(t *testing.T) {
 	assert.Contains(t, schema.Properties, "repo")
 	assert.Contains(t, schema.Properties, "branch")
 	assert.Contains(t, schema.Properties, "from_branch")
+	assert.Contains(t, schema.Properties, "issue_number")
+	assert.Equal(t, "integer", schema.Properties["issue_number"].Type)
 	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "branch"})
 
 	// Setup mock repository for default branch test

@@ -60,10 +60,11 @@ type DeleteFileInput struct {
 }
 
 type CreateBranchInput struct {
-	Owner      string `json:"owner"`
-	Repo       string `json:"repo"`
-	Branch     string `json:"branch"`
-	FromBranch string `json:"from_branch,omitempty"`
+	Owner       string `json:"owner"`
+	Repo        string `json:"repo"`
+	Branch      string `json:"branch"`
+	FromBranch  string `json:"from_branch,omitempty"`
+	IssueNumber *int   `json:"issue_number,omitempty"`
 }
 
 type PushFileInput struct {
