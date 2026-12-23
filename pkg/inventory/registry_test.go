@@ -1075,6 +1075,7 @@ func TestMCPMethodConstants(t *testing.T) {
 		{MCPMethodResourcesTemplatesList, "resources/templates/list"},
 		{MCPMethodPromptsList, "prompts/list"},
 		{MCPMethodPromptsGet, "prompts/get"},
+		{MCPMethodCompletionComplete, "completion/complete"},
 	}
 
 	for _, tt := range tests {
