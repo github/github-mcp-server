@@ -152,3 +152,35 @@ func TestAFeedKeepsItsPlaceAmongMoreTiesThanItRemembers(t *testing.T) {
 	assert.True(t, state.valid())
 	assert.False(t, accountFeedState{T: 1, S: 2}.valid(), "a cursor cannot list from after its position")
 }
+
+func TestABacklogKeepsTheIntervalGitHubAsksFor(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.setClock(t0)
+	f.list("user/followers")
+	acctInbox(f, "notifications")
+	f.list("repos/acme/widgets/rulesets/rule-suites")
+	polls := map[string]*eventsSubscription{
+		"notifications": subscribe(t, reg, EventNotificationsInboxUpdated, map[string]any{}),
+		"followers":     subscribe(t, reg, EventUsersFollowerChanged, map[string]any{}),
+		"rule suites":   subscribe(t, reg, EventGovernanceRuleSuiteEvaluated, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"}),
+	}
+
+	var threads, people, suites []any
+	for i := 1; i <= 3; i++ {
+		at := t0.Add(time.Duration(i) * 10 * time.Second)
+		threads = append(threads, acctNotification(strconv.Itoa(i), "mention", "Issue", i, at))
+		people = append(people, acctUser(int64(i), "user"+strconv.Itoa(i)))
+		suites = append([]any{acctRuleSuite(int64(i), "fail", at)}, suites...)
+	}
+	acctInbox(f, "notifications", threads...).pollSecs = 60
+	f.list("user/followers", people...).pollSecs = 60
+	f.list("repos/acme/widgets/rulesets/rule-suites", suites...).pollSecs = 60
+
+	for name, sub := range polls {
+		out := sub.poll(2, 0)
+		assert.True(t, out.HasMore, name)
+		assert.Equal(t, time.Minute, out.NextPoll, "%s: more to read does not override X-Poll-Interval", name)
+	}
+}

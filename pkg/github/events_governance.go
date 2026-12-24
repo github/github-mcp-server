@@ -440,7 +440,7 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 		if started.IsZero() {
 			started = time.Now()
 		}
-		return events.PollResult{State: encodeEventState(accountFeedState{T: started.Unix()})}, nil
+		return events.PollResult{State: encodeEventState(accountFeedState{T: started.Unix()}), NextPoll: page.PollInterval}, nil
 	}
 
 	var state accountFeedState
@@ -480,7 +480,7 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 		floor = time.Now().Add(-req.MaxAge)
 	}
 	scope := governanceScope(args.Level, args.Owner, args.Repo, args.Org, "")
-	result := events.PollResult{Truncated: gap || !covered}
+	result := events.PollResult{Truncated: gap || !covered, NextPoll: first.PollInterval}
 	for _, suite := range fresh {
 		switch {
 		case !floor.IsZero() && suite.PushedAt.Before(floor):
