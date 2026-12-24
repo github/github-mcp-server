@@ -40,14 +40,16 @@ claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/
 With an environment variable (Linux/macOS):
 ```bash
 export GITHUB_PAT="$(grep '^GITHUB_PAT=' .env | cut -d '=' -f2-)"
-claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer '"$GITHUB_PAT"'"}}'
+claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer ${GITHUB_PAT}"}}'
 ```
+
+The single quotes keep `${GITHUB_PAT}` literal, so the token is not placed on the command line or in shell history. Per the Claude Code MCP documentation ("Environment variable expansion"), Claude Code expands `${VAR}` from its environment when it connects, so `GITHUB_PAT` must be set in the environment Claude Code starts from. The `YOUR_GITHUB_PAT` form above stores the literal token in the Claude Code configuration file, which is less secure.
 
 With an environment variable (Windows PowerShell):
 ```powershell
 $githubPatLine = Get-Content .env | Select-String "^\s*GITHUB_PAT\s*=" | Select-Object -First 1
 $env:GITHUB_PAT = ($githubPatLine.Line -split "=", 2)[1].Trim().Trim('"').Trim("'")
-claude mcp add-json github "{`"type`":`"http`",`"url`":`"https://api.githubcopilot.com/mcp`",`"headers`":{`"Authorization`":`"Bearer $env:GITHUB_PAT`"}}"
+claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer ${GITHUB_PAT}"}}'
 ```
 
 > **About the `--scope` flag** (optional): Use this to specify where the configuration is stored:
@@ -78,10 +80,14 @@ To authenticate with a Personal Access Token instead (it takes precedence over O
 claude mcp add github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_GITHUB_PAT -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
 ```
 
-With an environment variable:
+With an environment variable (Linux/macOS; start Claude Code from this same environment):
 ```bash
-claude mcp add github -e GITHUB_PERSONAL_ACCESS_TOKEN=$(grep GITHUB_PAT .env | cut -d '=' -f2) -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
+export GITHUB_PAT="$(grep '^GITHUB_PAT=' .env | cut -d '=' -f2-)"
+claude mcp add github -e 'GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PAT}' -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
 ```
+
+As above, `${GITHUB_PAT}` is stored literally and expanded by Claude Code from its environment. The `YOUR_GITHUB_PAT` form above stores the literal token in the configuration file, which is less secure.
+
 2. Restart Claude Code
 3. Run `claude mcp list` to see if the GitHub server is configured
 
@@ -110,9 +116,10 @@ If you're using Claude Code version **2.1.0 or earlier**, use this legacy comman
 claude mcp add --transport http github https://api.githubcopilot.com/mcp -H "Authorization: Bearer YOUR_GITHUB_PAT"
 ```
 
-With an environment variable:
+With an environment variable (start Claude Code from this same environment):
 ```bash
-claude mcp add --transport http github https://api.githubcopilot.com/mcp -H "Authorization: Bearer $(grep GITHUB_PAT .env | cut -d '=' -f2)"
+export GITHUB_PAT="$(grep '^GITHUB_PAT=' .env | cut -d '=' -f2-)"
+claude mcp add --transport http github https://api.githubcopilot.com/mcp -H 'Authorization: Bearer ${GITHUB_PAT}'
 ```
 
 #### Windows (PowerShell)
