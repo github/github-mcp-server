@@ -99,7 +99,7 @@ func runListScopes() error {
 		}
 	}
 
-	readOnly := viper.GetBool("read-only")
+	readOnly := parseBoolFlag("read-only")
 	outputFormat := viper.GetString("list-scopes-output")
 
 	// Create translation helper
