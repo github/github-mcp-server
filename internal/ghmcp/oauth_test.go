@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/internal/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/github"
 	"github.com/github/github-mcp-server/v2/pkg/http/headers"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -444,6 +446,42 @@ func TestCreateOAuthToolMiddleware(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, assert.AnError)
 		assert.False(t, called, "next must not run when authentication fails")
+	})
+}
+
+func TestAuthorizeEventPolls(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an existing token proceeds without authenticating", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeAuthenticator{hasToken: true}
+		require.NoError(t, authorizeEventPolls(fake, discardLogger())(context.Background()))
+		assert.Zero(t, fake.authCalls)
+	})
+
+	t.Run("a completed authorization proceeds", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeAuthenticator{}
+		require.NoError(t, authorizeEventPolls(fake, discardLogger())(context.Background()))
+		assert.Equal(t, 1, fake.authCalls)
+		assert.Nil(t, fake.lastPrompter, "events sessions cannot be sent server-initiated prompts")
+	})
+
+	t.Run("a pending user action is returned as Forbidden", func(t *testing.T) {
+		t.Parallel()
+		const message = "Open https://example.com/auth to authorize, then retry."
+		fake := &fakeAuthenticator{outcome: &oauth.Outcome{UserAction: &oauth.UserAction{Message: message}}}
+		err := authorizeEventPolls(fake, discardLogger())(context.Background())
+		var rpc *jsonrpc.Error
+		require.ErrorAs(t, err, &rpc)
+		assert.Equal(t, int64(events.CodeForbidden), rpc.Code)
+		assert.Equal(t, message, rpc.Message)
+	})
+
+	t.Run("an authentication error is returned", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeAuthenticator{err: assert.AnError}
+		assert.ErrorIs(t, authorizeEventPolls(fake, discardLogger())(context.Background()), assert.AnError)
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -265,6 +266,7 @@ func TestValidateNameHeader(t *testing.T) {
 		{name: "mismatched", values: []string{"toy.other"}},
 		{name: "repeated", values: []string{"toy.ticked", "toy.ticked"}},
 		{name: "undecodable wrapper", values: []string{"=?base64?***?="}},
+		{name: "overlapping delimiters", values: []string{"=?base64?="}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -468,6 +470,122 @@ func TestMaxAgeAndTruncationAreForwardedToTheBackend(t *testing.T) {
 	assert.True(t, res.Truncated, "a gap is reported in the result body, never as an error")
 }
 
+func TestMaxAgeIsAppliedWhenZeroAndNeverWraps(t *testing.T) {
+	var got events.PollRequest
+	probe := events.TypedPoller[toyArgs](func(_ context.Context, _ toyArgs, req events.PollRequest) (events.PollResult, error) {
+		got = req
+		return events.PollResult{State: mustJSON(1)}, nil
+	})
+	conn := connect(t, newRegistry(t, events.Backend{Poller: probe}), events.ProtocolVersion)
+	start, err := conn.poll(t, pollParams("a", nil))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		maxAgeMs *int64
+		check    func(t *testing.T, maxAge time.Duration)
+	}{
+		{name: "omitted sets no floor", check: func(t *testing.T, maxAge time.Duration) { assert.Zero(t, maxAge) }},
+		{name: "zero floors replay at now", maxAgeMs: ptr(int64(0)), check: func(t *testing.T, maxAge time.Duration) {
+			assert.Positive(t, maxAge)
+			assert.Less(t, maxAge, time.Millisecond)
+		}},
+		{name: "too large for a duration is capped", maxAgeMs: ptr(int64(18446744073710)), check: func(t *testing.T, maxAge time.Duration) {
+			assert.Equal(t, time.Duration(math.MaxInt64), maxAge)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := pollParams("a", &start.Cursor)
+			params.MaxAgeMs = tc.maxAgeMs
+			_, err := conn.poll(t, params)
+			require.NoError(t, err)
+			tc.check(t, got.MaxAge)
+		})
+	}
+}
+
+func TestAnUpstreamIntervalHoldsEvenWithABacklog(t *testing.T) {
+	tests := []struct {
+		name   string
+		result events.PollResult
+		want   int64
+	}{
+		{name: "a backlog is drained at once", result: events.PollResult{HasMore: true}, want: 0},
+		{name: "a backlog waits for the interval the source asks for", result: events.PollResult{HasMore: true, NextPoll: 45 * time.Second}, want: 45000},
+		{name: "a quiet source gets the default", result: events.PollResult{}, want: events.DefaultNextPoll.Milliseconds()},
+		{name: "a quiet source keeps its interval", result: events.PollResult{NextPoll: 45 * time.Second}, want: 45000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fixed := events.TypedPoller[toyArgs](func(context.Context, toyArgs, events.PollRequest) (events.PollResult, error) {
+				res := tc.result
+				res.State = mustJSON(1)
+				return res, nil
+			})
+			conn := connect(t, newRegistry(t, events.Backend{Poller: fixed}), events.ProtocolVersion)
+			res, err := conn.poll(t, pollParams("a", nil))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, res.NextPollMs)
+		})
+	}
+}
+
+// TestALegacyInitializeIsNotServedTheExtension covers a client that asks
+// initialize for 2026-07-28: initialize settles on a legacy revision, so the
+// extension is neither advertised nor served, whatever was requested.
+func TestALegacyInitializeIsNotServedTheExtension(t *testing.T) {
+	total := 0
+	pub := events.NewPublisher(newRegistry(t, events.Backend{Poller: slicePoller{&total}}))
+	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}}
+	pub.DeclareCapability(opts.Capabilities)
+	s := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "0.0.1"}, opts)
+	require.NoError(t, pub.Install(s))
+
+	ctx := context.Background()
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ss.Close() })
+	conn, err := clientTransport.Connect(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	call := func(id int64, method string, params any) *jsonrpc.Response {
+		t.Helper()
+		rid, err := jsonrpc.MakeID(float64(id))
+		require.NoError(t, err)
+		require.NoError(t, conn.Write(ctx, &jsonrpc.Request{ID: rid, Method: method, Params: mustJSON(params)}))
+		for {
+			msg, err := conn.Read(ctx)
+			require.NoError(t, err)
+			if resp, ok := msg.(*jsonrpc.Response); ok && resp.ID == rid {
+				return resp
+			}
+		}
+	}
+
+	init := call(1, "initialize", map[string]any{
+		"protocolVersion": events.ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "legacy-client", "version": "1"},
+	})
+	require.NoError(t, init.Error)
+	var result mcp.InitializeResult
+	require.NoError(t, json.Unmarshal(init.Result, &result))
+	require.False(t, events.SupportsProtocol(result.ProtocolVersion), "initialize settles on a legacy revision")
+	assert.NotContains(t, result.Capabilities.Extensions, events.ExtensionID)
+	require.NoError(t, conn.Write(ctx, &jsonrpc.Request{Method: "notifications/initialized", Params: mustJSON(map[string]any{})}))
+
+	list := call(2, events.MethodList, map[string]any{})
+	poll := call(3, events.MethodPoll, map[string]any{"name": "toy.ticked", "arguments": map[string]any{"topic": "a"}})
+	for _, resp := range []*jsonrpc.Response{list, poll} {
+		var rpc *jsonrpc.Error
+		require.ErrorAs(t, resp.Error, &rpc)
+		assert.Equal(t, int64(jsonrpc.CodeMethodNotFound), rpc.Code)
+	}
+}
+
 func TestACursorKeepsItsPositionWhenTheBackendHoldsNoState(t *testing.T) {
 	var states []json.RawMessage
 	stateless := events.TypedPoller[toyArgs](func(_ context.Context, _ toyArgs, req events.PollRequest) (events.PollResult, error) {
@@ -531,6 +649,8 @@ func TestBackendsAreInterchangeable(t *testing.T) {
 type headerRecorder struct {
 	mu     sync.Mutex
 	policy func(name string) (value string, send bool)
+	// params are further headers sent with every poll.
+	params map[string]string
 	body   []byte
 }
 
@@ -551,6 +671,9 @@ func (h *headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		if json.Unmarshal(raw, &msg) == nil && msg.Method == events.MethodPoll {
 			if value, send := h.policy(msg.Params.Name); send {
 				req.Header.Set("Mcp-Name", value)
+			}
+			for name, value := range h.params {
+				req.Header.Set(name, value)
 			}
 		}
 	}
@@ -581,9 +704,10 @@ func (h *headerRecorder) lastError(t *testing.T) *jsonrpc.Error {
 	return envelope.Error
 }
 
-func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
-	total := 0
-	reg := newRegistry(t, events.Backend{Poller: slicePoller{&total}})
+// connectOverHTTP serves the registry over Streamable HTTP and connects a
+// client whose poll headers the returned recorder sets.
+func connectOverHTTP(t *testing.T, reg *events.Registry) (*connection, *headerRecorder) {
+	t.Helper()
 	pub := events.NewPublisher(reg)
 	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}}
 	pub.DeclareCapability(opts.Capabilities)
@@ -604,7 +728,12 @@ func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
 	}, &mcp.ClientSessionOptions{ProtocolVersion: events.ProtocolVersion})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
-	conn := &connection{session: cs}
+	return &connection{session: cs}, recorder
+}
+
+func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
+	total := 0
+	conn, recorder := connectOverHTTP(t, newRegistry(t, events.Backend{Poller: slicePoller{&total}}))
 
 	recorder.policy = func(name string) (string, bool) { return name, true }
 	res, err := conn.poll(t, pollParams("a", nil))
@@ -630,3 +759,88 @@ func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestValidateParamHeaders(t *testing.T) {
+	t.Parallel()
+	mirrored := func(schemaType, header string) *jsonschema.Schema {
+		return &jsonschema.Schema{Type: schemaType, Extra: map[string]any{"x-mcp-header": header}}
+	}
+	schema := &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+		"owner":  mirrored("string", "owner"),
+		"repo":   mirrored("string", "repo"),
+		"run_id": mirrored("integer", "Run"),
+		"draft":  mirrored("boolean", "Draft"),
+		"scope":  {Type: "object", Properties: map[string]*jsonschema.Schema{"team": mirrored("string", "Team")}},
+		"note":   {Type: "string"},
+	}}
+	args := `{"owner":"octo","repo":"hello","run_id":42,"draft":false,"scope":{"team":"core"},"note":"n"}`
+	all := [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-repo", "hello"}, {"Mcp-Param-Run", "42"}, {"Mcp-Param-Draft", "false"}, {"Mcp-Param-Team", "core"}}
+
+	tests := []struct {
+		name    string
+		args    string
+		headers [][2]string
+		wantErr bool
+	}{
+		{name: "nothing mirrored", args: args},
+		{name: "everything mirrored", args: args, headers: all},
+		{name: "a header name in any case", args: args, headers: [][2]string{{"MCP-PARAM-OWNER", "octo"}}},
+		{name: "a Base64 value", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?" + base64.StdEncoding.EncodeToString([]byte("octo")) + "?="}}},
+		{name: "another owner", args: args, headers: [][2]string{{"Mcp-Param-owner", "other"}}, wantErr: true},
+		{name: "a value in another case", args: args, headers: [][2]string{{"Mcp-Param-owner", "Octo"}}, wantErr: true},
+		{name: "another integer", args: args, headers: [][2]string{{"Mcp-Param-Run", "43"}}, wantErr: true},
+		{name: "another boolean", args: args, headers: [][2]string{{"Mcp-Param-Draft", "true"}}, wantErr: true},
+		{name: "another nested value", args: args, headers: [][2]string{{"Mcp-Param-Team", "other"}}, wantErr: true},
+		{name: "a repeated header", args: args, headers: [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-owner", "octo"}}, wantErr: true},
+		{name: "an absent argument", args: `{"owner":"octo"}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
+		{name: "a null argument", args: `{"owner":"octo","repo":null}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
+		{name: "invalid Base64", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?!!!?="}}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			header := http.Header{}
+			for _, h := range tc.headers {
+				header.Add(h[0], h[1])
+			}
+			err := events.ValidateParamHeaders(header, schema, json.RawMessage(tc.args))
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Equal(t, int64(events.CodeHeaderMismatch), rpcError(t, err).Code)
+		})
+	}
+}
+
+var routedContract = events.MustContract(events.Definition{
+	Name:        "toy.routed",
+	Description: "A counter ticked, polled with its topic mirrored into a header.",
+	InputSchema: &jsonschema.Schema{
+		Type:       "object",
+		Properties: map[string]*jsonschema.Schema{"topic": {Type: "string", Extra: map[string]any{"x-mcp-header": "Topic"}}},
+		Required:   []string{"topic"},
+	},
+	PayloadSchema: toyContract.Definition.PayloadSchema,
+}, func(a toyArgs) (toyArgs, error) { return a, nil })
+
+func TestHTTPChecksMirroredArgumentHeaders(t *testing.T) {
+	total := 0
+	reg := events.NewRegistry()
+	require.NoError(t, reg.Register(routedContract, events.Backend{Poller: slicePoller{&total}}))
+	conn, recorder := connectOverHTTP(t, reg)
+	recorder.policy = func(name string) (string, bool) { return name, true }
+	poll := &events.PollRequestParams{Name: "toy.routed", Arguments: mustJSON(map[string]string{"topic": "a"})}
+
+	_, err := conn.poll(t, poll)
+	require.NoError(t, err, "a client that does not mirror arguments is served")
+
+	recorder.params = map[string]string{"Mcp-Param-Topic": "a"}
+	_, err = conn.poll(t, poll)
+	require.NoError(t, err)
+
+	recorder.params = map[string]string{"Mcp-Param-Topic": "b"}
+	_, err = conn.poll(t, poll)
+	require.Error(t, err)
+	assert.Equal(t, int64(events.CodeHeaderMismatch), recorder.lastError(t).Code)
+}

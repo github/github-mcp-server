@@ -116,10 +116,10 @@ func parseMCPMethodInfo(body []byte) (*ghcontext.MCPMethodInfo, error) {
 		ClientCapabilities: mcpReq.Params.Meta.ClientCapabilities,
 	}
 	switch mcpReq.Method {
-	case "tools/call":
+	case "tools/call", "events/poll":
 		methodInfo.ItemName = mcpReq.Params.Name
 		methodInfo.RawArguments = mcpReq.Params.Arguments
-	case "prompts/get", "events/poll":
+	case "prompts/get":
 		methodInfo.ItemName = mcpReq.Params.Name
 	case "resources/read":
 		methodInfo.ItemName = mcpReq.Params.URI

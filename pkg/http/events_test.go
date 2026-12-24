@@ -166,6 +166,23 @@ func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 		})
 	}
 
+	t.Run("mirrored arguments are served", func(t *testing.T) {
+		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), map[string]string{
+			headers.MCPNameHeader: github.EventWorkflowRunCompleted, "Mcp-Param-owner": "fixture", "Mcp-Param-repo": "widgets",
+		})
+		require.Equal(t, http.StatusOK, status)
+		assert.Nil(t, res.Error)
+	})
+
+	t.Run("a mirrored argument that differs from the body is a header mismatch", func(t *testing.T) {
+		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), map[string]string{
+			headers.MCPNameHeader: github.EventWorkflowRunCompleted, "Mcp-Param-owner": "fixture", "Mcp-Param-repo": "elsewhere",
+		})
+		assert.Equal(t, http.StatusBadRequest, status)
+		require.NotNil(t, res.Error)
+		assert.Equal(t, int64(events.CodeHeaderMismatch), res.Error.Code)
+	})
+
 	t.Run("other methods are unaffected", func(t *testing.T) {
 		status, res := rpc(t, router, events.ProtocolVersion, events.MethodList, nil, nil)
 		require.Equal(t, http.StatusOK, status)

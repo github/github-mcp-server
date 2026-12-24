@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,9 +33,11 @@ type fakeGitHub struct {
 	mu         sync.Mutex
 	nextID     int64
 	hooks      map[int64]*fakeHook
-	requests   []string // "METHOD path"
-	forceError map[string]int
+	requests   []string       // "METHOD path"
+	forceError map[string]int // by method, or by "METHOD owner/repo"
 	refuseWS   bool
+	redirectWS string // where the forwarder redirects a connection, if anywhere
+	omitWSURL  bool   // hooks come back without a forwarder address
 	wsRequests []wsRequest
 	patched    []map[string]any
 	created    [][]string // the events each hook was created with
@@ -96,7 +99,11 @@ func (f *fakeGitHub) createHook(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.record(r)
 	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
-	if status := f.forceError["POST"]; status != 0 {
+	status := f.forceError["POST"]
+	if forced := f.forceError["POST "+repo]; forced != 0 {
+		status = forced
+	}
+	if status != 0 {
 		http.Error(w, `{"message":"refused"}`, status)
 		return
 	}
@@ -118,6 +125,11 @@ func (f *fakeGitHub) createHook(w http.ResponseWriter, r *http.Request) {
 	f.nextID++
 	h := &fakeHook{repo: repo, createdAt: time.Now()}
 	f.hooks[f.nextID] = h
+	if f.omitWSURL {
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(f.t, json.NewEncoder(w).Encode(map[string]any{"id": f.nextID, "name": "cli", "active": false}))
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 	assert.NoError(f.t, json.NewEncoder(w).Encode(f.hookJSON(f.nextID, h)))
 }
@@ -171,10 +183,14 @@ func (f *fakeGitHub) deleteHook(w http.ResponseWriter, r *http.Request) {
 func (f *fakeGitHub) serveWS(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.wsRequests = append(f.wsRequests, wsRequest{r.Header.Get("Authorization"), r.Header.Get("Origin")})
-	refuse := f.refuseWS
+	refuse, redirect := f.refuseWS, f.redirectWS
 	f.mu.Unlock()
 	if refuse {
 		http.Error(w, "refused", http.StatusBadRequest)
+		return
+	}
+	if redirect != "" {
+		http.Redirect(w, r, redirect, http.StatusFound)
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)
@@ -447,6 +463,10 @@ func TestForwarderAddressMustShareTheAPIDomain(t *testing.T) {
 		{api: "https://api.github.com/", ws: "wss://evil.example/forward", wantErr: true},
 		{api: "https://api.github.com/", ws: "wss://notgithub.com/forward", wantErr: true},
 		{api: "http://127.0.0.1:8080/api/v3/", ws: "wss://127.0.0.1:9090/forward"},
+		{api: "https://github.example.com/api/v3/", ws: "wss://forwarder.github.example.com/forward"},
+		{api: "https://github.example.com/api/v3/", ws: "wss://intranet.example.com/forward", wantErr: true},
+		{api: "https://example.co.uk/api/v3/", ws: "wss://attacker.co.uk/forward", wantErr: true},
+		{api: "https://api.example.com/", ws: "wss://evil.example.com/forward", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.api+" "+tt.ws, func(t *testing.T) {
@@ -498,4 +518,137 @@ func TestRepositoryCountAndMissingTokenAreRespected(t *testing.T) {
 	noToken.Watch("octo", "three")
 	time.Sleep(30 * time.Millisecond)
 	assert.Equal(t, 0, gh.count("POST /repos/octo/three/hooks"), "no token, no hook")
+}
+
+func (f *Forwarder) linkCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.links)
+}
+
+func TestTheTokenIsNotSentThroughARedirect(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	var mu sync.Mutex
+	var reached []string
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reached = append(reached, r.Header.Get("Authorization"))
+		mu.Unlock()
+		http.Error(w, "no", http.StatusBadRequest)
+	}))
+	t.Cleanup(elsewhere.Close)
+	gh.redirectWS = elsewhere.URL + "/elsewhere"
+	fw := newTestForwarder(t, client, &recorder{}, nil)
+
+	fw.Watch("octo", "widgets")
+	require.Eventually(t, func() bool { return gh.count("DELETE /repos/octo/widgets/hooks") >= 1 }, 5*time.Second, 2*time.Millisecond)
+	require.NoError(t, fw.Close(context.Background()))
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, reached, "only the checked address may receive the token, so redirects are not followed")
+}
+
+func TestAHookWithoutAForwarderAddressIsDeleted(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	gh.omitWSURL = true
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retryMax = time.Hour })
+
+	fw.Watch("octo", "widgets")
+	require.Eventually(t, func() bool { return gh.count("DELETE /repos/octo/widgets/hooks") == 1 }, 5*time.Second, 2*time.Millisecond)
+	assert.Equal(t, 0, gh.hookCount(), "a hook that is never connected would hold the repository's only forwarding hook")
+	assert.Equal(t, 1, gh.count("POST /repos/octo/widgets/hooks"), "and is not created again soon")
+}
+
+func TestWatchDoesNotWaitForAnotherRepositorysToken(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	var refreshing atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) {
+		f.cfg.Token = func() string {
+			if refreshing.Load() {
+				once.Do(func() { close(entered) })
+				<-release
+			}
+			return testToken
+		}
+	})
+	defer close(release)
+
+	fw.Watch("octo", "one")
+	gh.conn(t)
+	waitUp(t, fw, "one")
+
+	refreshing.Store(true)
+	go fw.Watch("octo", "two")
+	<-entered
+	watched := make(chan Status, 1)
+	go func() { watched <- fw.Watch("octo", "one") }()
+	select {
+	case st := <-watched:
+		assert.True(t, st.Up)
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "watching a forwarded repository waited for another repository's token")
+	}
+}
+
+func TestARefusedRepositoryHoldsNoSlotAndRetriesWithinTheCap(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	gh.forceError["POST octo/denied"] = http.StatusForbidden
+	fw := newTestForwarder(t, client, &recorder{}, nil)
+	fw.cfg.MaxRepos = 1
+
+	fw.Watch("octo", "denied")
+	require.Eventually(t, func() bool { return gh.count("POST /repos/octo/denied/hooks") == 1 && fw.linkCount() == 0 },
+		5*time.Second, 2*time.Millisecond, "a refused repository holds no link or worker")
+	fw.Watch("octo", "widgets")
+	gh.conn(t)
+	waitUp(t, fw, "widgets")
+
+	gh.mu.Lock()
+	delete(gh.forceError, "POST octo/denied")
+	gh.mu.Unlock()
+	time.Sleep(3 * fw.retryMax)
+	assert.Equal(t, Status{}, fw.Watch("octo", "denied"), "once its refusal has expired it waits for a free slot like any other")
+	assert.Equal(t, 1, gh.count("POST /repos/octo/denied/hooks"))
+	assert.Equal(t, 1, gh.hookCount(), "so the cap on hooks holds")
+}
+
+func TestRefusedRepositoriesAreRememberedWithinABound(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	gh.forceError["POST"] = http.StatusNotFound
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retryMax, f.maxRefused = time.Hour, 2 })
+
+	for _, repo := range []string{"a", "b", "c"} {
+		fw.Watch("octo", repo)
+		require.Eventually(t, func() bool { return gh.count("POST /repos/octo/"+repo+"/hooks") == 1 && fw.linkCount() == 0 },
+			5*time.Second, 2*time.Millisecond)
+	}
+	fw.mu.Lock()
+	assert.Len(t, fw.refused, 2)
+	assert.NotContains(t, fw.refused, "octo/a", "the repository due to be retried soonest is forgotten first")
+	fw.mu.Unlock()
+
+	fw.Watch("octo", "b")
+	fw.Watch("octo", "c")
+	fw.Watch("octo", "a")
+	require.Eventually(t, func() bool { return gh.count("POST /repos/octo/a/hooks") == 2 }, 5*time.Second, 2*time.Millisecond)
+	assert.Equal(t, 1, gh.count("POST /repos/octo/b/hooks"), "a remembered refusal is not retried early")
+	assert.Equal(t, 1, gh.count("POST /repos/octo/c/hooks"))
+}
+
+func TestBackoffResetsAfterAConnectionThatHeld(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	// Every connection here holds long enough to count, so none of the drops
+	// adds to the wait; were they failures, the twelfth reconnect would wait
+	// 10ms<<11, far beyond the time each step allows.
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retryMax, f.stable = time.Hour, time.Nanosecond })
+
+	fw.Watch("octo", "widgets")
+	for i := range 12 {
+		conn := gh.conn(t)
+		assert.Equal(t, uint64(i+1), waitUp(t, fw, "widgets").Epoch)
+		require.NoError(t, conn.CloseNow())
+		require.Eventually(t, func() bool { return !fw.Watch("octo", "widgets").Up }, 5*time.Second, time.Millisecond)
+	}
 }
