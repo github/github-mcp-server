@@ -1494,6 +1494,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `owner`: Repository owner (username or organization) (string, required)
   - `path`: Path to the file to delete (string, required)
   - `repo`: Repository name (string, required)
+  - `sha`: The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value. If that returns no SHA, as for files over 100 MB, call get_file_contents on the parent directory instead. (string, optional)
 
 - **delete_repository** - Delete repository
   - **OAuth Challenge Scopes**: `delete_repo`, `repo`

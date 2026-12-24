@@ -1393,6 +1393,11 @@ func DeleteFile(t translations.TranslationHelperFunc) inventory.ServerTool {
 						Type:        "string",
 						Description: "Branch to delete the file from",
 					},
+					"sha": {
+						Type:        "string",
+						MinLength:   new(1),
+						Description: "The blob SHA of the file being deleted. If provided, the deletion is refused when the file has changed since that SHA was read. Retrieve it with get_file_contents using the same owner, repo, and path, with ref set to this tool's branch value. If that returns no SHA, as for files over 100 MB, call get_file_contents on the parent directory instead.",
+					},
 				},
 				Required: []string{"owner", "repo", "path", "message", "branch"},
 			},
@@ -1453,6 +1458,37 @@ func DeleteFile(t translations.TranslationHelperFunc) inventory.ServerTool {
 					return nil, nil, fmt.Errorf("failed to read response body: %w", err)
 				}
 				return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, "failed to get commit", resp, body), nil, nil
+			}
+
+			// A nil-SHA tree entry removes whatever is at the path, including a whole
+			// directory, so check the path in the same tree the deletion is built on. The
+			// Git Trees API is used because the Contents API does not support files over
+			// 100 MB.
+			entry, respTree, err := getTreeEntry(ctx, client, owner, repo, baseCommit.GetTree().GetSHA(), path)
+			if err != nil {
+				return ghErrors.NewGitHubAPIErrorResponse(ctx,
+					"failed to verify file",
+					respTree,
+					err,
+				), nil, nil
+			}
+			switch {
+			case entry == nil:
+				return utils.NewToolResultError(fmt.Sprintf("Path %s does not exist on branch %s.", path, branch)), nil, nil
+			case entry.GetType() == "tree":
+				return utils.NewToolResultError(fmt.Sprintf(
+					"Path %s is a directory, not a file. This tool only works with files.",
+					path)), nil, nil
+			case entry.GetType() == "commit":
+				return utils.NewToolResultError(fmt.Sprintf(
+					"Path %s is a submodule, not a file. This tool only works with files.",
+					path)), nil, nil
+			case input.SHA != "" && entry.GetSHA() != input.SHA:
+				return utils.NewToolResultError(fmt.Sprintf(
+					"SHA mismatch: provided SHA %s is stale. Current file SHA is %s. "+
+						"The file changed since you read it. Call get_file_contents with owner=%q, repo=%q, path=%q, and ref=%q, "+
+						"and confirm the file should still be deleted before retrying with the SHA that call reports.",
+					input.SHA, entry.GetSHA(), owner, repo, path, branch)), nil, nil
 			}
 
 			// Create a tree entry for the file deletion by setting SHA to nil
