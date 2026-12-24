@@ -63,7 +63,7 @@ func redactURL(raw string) string {
 	if end := strings.IndexAny(rawAuthority, "/?#"); end >= 0 {
 		rawAuthority = rawAuthority[:end]
 	}
-	decoded := dotLookalikes.Replace(decodeForDetection(raw))
+	decoded := dotLookalikes.Replace(decodeForDetection(strings.ReplaceAll(raw, `\u0026`, "&")))
 	decodedRest := decoded[schemeEnd:]
 	if end := strings.IndexAny(decodedRest, "/?#"); end >= 0 {
 		decodedRest = decodedRest[:end]
