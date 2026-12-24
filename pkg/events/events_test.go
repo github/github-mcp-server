@@ -505,6 +505,32 @@ func TestMaxAgeIsAppliedWhenZeroAndNeverWraps(t *testing.T) {
 	}
 }
 
+func TestAnUpstreamIntervalHoldsEvenWithABacklog(t *testing.T) {
+	tests := []struct {
+		name   string
+		result events.PollResult
+		want   int64
+	}{
+		{name: "a backlog is drained at once", result: events.PollResult{HasMore: true}, want: 0},
+		{name: "a backlog waits for the interval the source asks for", result: events.PollResult{HasMore: true, NextPoll: 45 * time.Second}, want: 45000},
+		{name: "a quiet source gets the default", result: events.PollResult{}, want: events.DefaultNextPoll.Milliseconds()},
+		{name: "a quiet source keeps its interval", result: events.PollResult{NextPoll: 45 * time.Second}, want: 45000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fixed := events.TypedPoller[toyArgs](func(context.Context, toyArgs, events.PollRequest) (events.PollResult, error) {
+				res := tc.result
+				res.State = mustJSON(1)
+				return res, nil
+			})
+			conn := connect(t, newRegistry(t, events.Backend{Poller: fixed}), events.ProtocolVersion)
+			res, err := conn.poll(t, pollParams("a", nil))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, res.NextPollMs)
+		})
+	}
+}
+
 // TestALegacyInitializeIsNotServedTheExtension covers a client that asks
 // initialize for 2026-07-28: initialize settles on a legacy revision, so the
 // extension is neither advertised nor served, whatever was requested.

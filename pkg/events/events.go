@@ -214,8 +214,9 @@ type PollResult struct {
 	Truncated bool
 	// HasMore reports that more events are available now.
 	HasMore bool
-	// NextPoll recommends how long to wait before the next poll. Ignored when
-	// HasMore is set; zero means DefaultNextPoll.
+	// NextPoll recommends how long to wait before the next poll. Zero means
+	// at once when HasMore is set and DefaultNextPoll otherwise; a positive
+	// value, such as an upstream's requested interval, applies either way.
 	NextPoll time.Duration
 }
 

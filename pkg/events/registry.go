@@ -153,11 +153,14 @@ func (r *Registry) Poll(ctx context.Context, p PollParams) (*PollOutcome, error)
 		return nil, err
 	}
 
+	// A backlog is drained at once unless the source asked for a pause, such
+	// as a rate limit's retry interval, which holds even with more to read.
 	next := res.NextPoll
-	if res.HasMore {
-		next = 0
-	} else if next <= 0 {
+	if next <= 0 {
 		next = DefaultNextPoll
+		if res.HasMore {
+			next = 0
+		}
 	}
 	events := res.Events
 	if events == nil {
