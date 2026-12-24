@@ -111,6 +111,7 @@ type Config struct {
 	// each connection, and an empty value disables forwarding.
 	Token func() string
 	// Events are the webhook events a repository hook subscribes to.
+	// Repositories are not forwarded when it is empty.
 	Events []string
 	// OrgEvents are the webhook events an organization hook subscribes to.
 	// Organizations are not forwarded when it is empty.
@@ -172,13 +173,13 @@ func New(ctx context.Context, cfg Config, handle Handler) *Forwarder {
 	}
 }
 
-// Watch asks for the repository to be forwarded and reports the link's
-// status. With an empty repo it asks for the organization to be forwarded
-// instead, which needs Config.OrgEvents. It never blocks on the network: the
+// Watch asks for the repository to be forwarded, which needs Config.Events,
+// and reports the link's status. With an empty repo it asks for the
+// organization to be forwarded instead, which needs Config.OrgEvents. It never blocks on the network: the
 // first call starts connecting in the background and reports a link that is
 // not up. Calling it again keeps the repository from going idle.
 func (f *Forwarder) Watch(owner, repo string) Status {
-	if repo == "" && len(f.cfg.OrgEvents) == 0 {
+	if (repo == "" && len(f.cfg.OrgEvents) == 0) || (repo != "" && len(f.cfg.Events) == 0) {
 		return Status{}
 	}
 	key := strings.ToLower(owner + "/" + repo)

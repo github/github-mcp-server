@@ -266,7 +266,9 @@ rights on the repository and a token that may manage repository webhooks
 read-only mode (which must not create webhooks), events are polled exactly as
 without the flag. Organizations are forwarded the same way only for events that
 only organization webhooks deliver, where an area's page says so; that needs
-organization owner rights and a token with `admin:org_hook`.
+organization owner rights and a token with `admin:org_hook`. A token with
+`admin:org_hook` and none of the repository hook scopes forwards organizations
+only.
 
 A delivery is only a hint. Occurrences are always read from the API by the same
 pollers, so `eventId`s, payloads and cursors are identical with and without

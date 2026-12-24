@@ -59,6 +59,30 @@ func TestEventForwardingNeedsItsOwnOptInAndAWritableTarget(t *testing.T) {
 	}
 }
 
+func TestForwardableWebhookEventsFollowTheTokensScopes(t *testing.T) {
+	t.Parallel()
+	repoEvents, orgEvents := []string{"issues"}, []string{"projects_v2_item"}
+	tests := []struct {
+		name      string
+		scopes    []string
+		repo, org []string
+	}{
+		{name: "unknown scopes allow both", scopes: nil, repo: repoEvents, org: orgEvents},
+		{name: "repository hooks only", scopes: []string{"repo"}, repo: repoEvents},
+		{name: "organization hooks only", scopes: []string{"read:project", "admin:org_hook"}, org: orgEvents},
+		{name: "both kinds of hook", scopes: []string{"admin:repo_hook", "admin:org_hook"}, repo: repoEvents, org: orgEvents},
+		{name: "neither", scopes: []string{"read:org", "public_repo"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			repo, org := forwardableWebhookEvents(tt.scopes, repoEvents, orgEvents)
+			assert.Equal(t, tt.repo, repo)
+			assert.Equal(t, tt.org, org)
+		})
+	}
+}
+
 func TestStdioServerReleasesForwardingOnRequest(t *testing.T) {
 	t.Parallel()
 	cfg := github.MCPServerConfig{
