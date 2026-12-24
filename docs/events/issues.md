@@ -28,7 +28,8 @@ bodies, label descriptions or actors.
 
 Issue events are withheld in lockdown mode, where `issue_read` restricts what
 it returns, so a locked down connection never receives issue data a normal read
-would withhold.
+would withhold. Without `issue_read` the event is not offered, and a subscription
+to the whole repository (no `issue_number`) also needs `list_issues`.
 
 ## Compatibility
 
@@ -67,8 +68,8 @@ repository, as the caller was checked for access to this one.
 | `commented` | comments updated since the position, created after it | `issue-comment:<comment_id>` | both |
 | `comment_edited` | the same list, created before the position | `issue-comment-edited:<comment_id>:<unix time of the edit>` | both |
 | `edited` with `changes: ["title"]` | issue event `renamed` | event ID | both |
-| `edited` with `changes: ["body"]` | a digest of the issue body, kept in the cursor | `issue-edited:<issue_id>:<unix time of the issue's update>` | one issue |
-| `status_changed` | the issue's native `status` compared with the last one seen | `issue-status:<issue_id>:<status_id>:<unix time of the issue's update>` | one issue |
+| `edited` with `changes: ["body"]` | a digest of the issue body, kept in the cursor | `issue-edited:<issue_id>:<revision>` | one issue |
+| `status_changed` | the issue's native `status` compared with the last one seen | `issue-status:<issue_id>:<status_id>:<revision>` | one issue |
 | `field_value_changed` | `GET /issues/{n}/issue-field-values` compared with the last values seen (`operation` is `update` or `delete`) | `issue-field:<issue_id>:<field_id>:<digest>:<revision>` | one issue |
 | `sub_issues_reprioritized` | `GET /issues/{n}/sub_issues` order compared with the last one seen | `sub-issues-reprioritized:<issue_id>:<digest>:<revision>` | one issue |
 | `transferred_out` | the request for the issue is sent on to another repository while this repository still answers under its own name (GitHub redirects it); reported once, after which the subscription is `NotFound` | `issue-transferred-out:<issue_id>` | one issue |
@@ -103,7 +104,13 @@ page is empty, with a tag that stands for there being nothing newer. A poll
 reads a bounded number of pages (5 of events, 5 of comments, 3 of issues); a
 longer backlog drains over successive polls, and when a repository-wide backlog
 is longer than the budget the older part is skipped and the poll says
-`truncated`. A position whose page is further from the end of an issue's
+`truncated`. A subscription begins at the newest event of an issue, found by
+going to the last page any response names; if that is out of reach of one poll
+(it needs more pages than the budget), it begins at the newest event reached,
+says `truncated`, and older events from before it may then be reported. A
+repository's comments updated in one second can outnumber what a poll reads: when
+every comment read is already consumed, the rest of that second is skipped and the
+poll says `truncated`. A position whose page is further from the end of an issue's
 history than a poll may walk back (the history is shorter than it was) is not a
 gap: the poll delivers nothing, keeps the position and the page it reached, and
 says it has more, so the next poll is due at once and goes on from there. Only

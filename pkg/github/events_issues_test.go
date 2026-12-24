@@ -411,3 +411,24 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, string(restJSON), string(swappedJSON))
 }
+
+func TestWatchingAWholeRepositoryOfIssuesNeedsTheListingTool(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg, err := NewEventsRegistry(
+		RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil }),
+		EventAccess{ToolConfigured: func(name string) bool { return name != "list_issues" }},
+	)
+	require.NoError(t, err)
+
+	repository := &eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueRepoArgs()}
+	_, err = repository.pollErr(0, 0)
+	code, _ := rpcCode(t, err)
+	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
+	assert.Empty(t, api.take(), "a refused subscription reads nothing")
+
+	single := &eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueArgs(7)}
+	_, err = single.pollErr(0, 0)
+	require.NoError(t, err, "one issue needs only the reader")
+}

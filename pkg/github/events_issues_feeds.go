@@ -76,38 +76,40 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 	}
 
 	if start {
-		pg, err := list(1, "")
+		// Only the newest event matters, and it is on the last page: go to the
+		// last page that any response names, and past a full page whatever its
+		// links say, as a cached page can name a last page that has since moved.
+		page := 1
+		pg, err := list(page, "")
 		if err != nil {
 			return issueFeed{}, err
 		}
-		page := 1
-		if pg.LastPage > 1 {
-			page = pg.LastPage
-			if pg, err = list(page, ""); err != nil {
-				return issueFeed{}, err
-			}
-		}
 		var newest int64
-		newestOf := func(pg issueRESTPage[issueEventWire]) {
-			if len(pg.Items) > 0 {
-				newest = pg.Items[len(pg.Items)-1].ID
+		truncated := false
+		for {
+			if n := len(pg.Items); n > 0 {
+				newest = pg.Items[n-1].ID
 			}
-		}
-		newestOf(pg)
-		// The newest event is on the last page, which is the first one that is
-		// not full: a full page is followed by the page after it, whatever its
-		// links say. The page after the last full one is empty, and its entity
-		// tag stands for there being nothing newer, so a quiet issue is not
-		// read afresh.
-		for followingPage(page, pg, issueEventsPerPage) != 0 {
-			page = followingPage(page, pg, issueEventsPerPage)
+			next := max(followingPage(page, pg, issueEventsPerPage), pg.LastPage)
+			if next <= page {
+				break
+			}
+			if budget == 0 {
+				// The end of the history is out of reach of one poll: start
+				// from the newest event reached, and say that older ones, from
+				// before the subscription, may still be reported.
+				truncated = true
+				break
+			}
+			page = next
 			if pg, err = list(page, ""); err != nil {
 				return issueFeed{}, err
 			}
-			newestOf(pg)
 		}
+		// The page after a full last page is empty, and its entity tag stands
+		// for there being nothing newer, so a quiet issue is not read afresh.
 		st.ID, st.Page, st.ETag = newest, page, idle(page, pg)
-		return issueFeed{}, nil
+		return issueFeed{truncated: truncated}, nil
 	}
 
 	state := *st
@@ -331,8 +333,10 @@ func (r *issueRun) openedFeed(st *issueLifecycleState) (issueFeed, error) {
 			return issueFeed{}, err
 		}
 		st.Opened = &openedPosition{ETag: pg.ETag}
-		if len(pg.Items) > 0 {
-			st.Opened.Number = pg.Items[0].Number
+		// The list is ordered by creation, not by number, so the newest page
+		// can lead with a number below others on it.
+		for _, issue := range pg.Items {
+			st.Opened.Number = max(st.Opened.Number, issue.Number)
 		}
 		return issueFeed{}, nil
 	}
@@ -433,6 +437,7 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 
 	var comments []commentWire
 	feed := issueFeed{}
+	exhausted := false
 	var first issueRESTPage[commentWire]
 	for page := 1; ; {
 		query.Set("page", strconv.Itoa(page))
@@ -460,6 +465,7 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 			// Comments of one issue are not ordered by update, so what was
 			// not read cannot be assumed to be older than what was.
 			feed.more, feed.truncated = !issueScope, issueScope
+			exhausted = true
 			break
 		}
 		page = next
@@ -485,7 +491,8 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 		if pos.seen(c) {
 			continue
 		}
-		created := c.CreatedAt.After(mark) || (c.CreatedAt.Equal(mark) && !slices.Contains(pos.IDs, c.ID))
+		consumed := slices.Contains(pos.IDs, c.ID) || (mark.Equal(pos.At) && c.ID <= pos.Floor)
+		created := c.CreatedAt.After(mark) || (c.CreatedAt.Equal(mark) && !consumed)
 		item := issueFeedItem{at: c.UpdatedAt, advance: func(s *issueLifecycleState) {
 			s.Comments = advanceComments(s.Comments, c)
 		}}
@@ -518,6 +525,13 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 			feed.more = true
 			break
 		}
+	}
+	// A repository's comments updated in one second can outnumber the pages a
+	// poll reads. When all that were read are consumed, reading on from this
+	// position would repeat them for ever, so the rest of the second is skipped.
+	if exhausted && !issueScope && len(feed.items) == 0 {
+		feed.more, feed.truncated = false, true
+		at, ids, floor = at.Add(time.Second), nil, 0
 	}
 	// An entity tag stands for the first page only, so it is kept only while
 	// that page has room: a full page that has not changed says nothing of the

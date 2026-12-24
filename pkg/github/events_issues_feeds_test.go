@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -40,6 +41,8 @@ type scriptedIssueAPI struct {
 	requests []string
 	// pollEvery, when set, is sent as X-Poll-Interval on every response.
 	pollEvery time.Duration
+	// noLinks leaves out the Link header, which names no page after a full one.
+	noLinks bool
 }
 
 func newScriptedIssueAPI(t *testing.T) (*scriptedIssueAPI, *gogithub.Client) {
@@ -132,7 +135,7 @@ func (a *scriptedIssueAPI) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page = max(page, 1)
 		last := max((value.Len()+perPage-1)/perPage, 1)
-		if page < last {
+		if page < last && !a.noLinks {
 			link := func(rel string, n int) string {
 				return fmt.Sprintf("<http://%s%s?page=%d&per_page=%d>; rel=%q", r.Host, r.URL.Path, n, perPage, rel)
 			}
@@ -819,6 +822,13 @@ func TestManyCommentsInOneSecondAreEachReportedOnce(t *testing.T) {
 	}
 	assert.Equal(t, want, got, "more comments than are remembered, all in one second, each once and in order")
 	assert.Empty(t, sub.poll(0, 0).Events)
+
+	// An edit of one that was let go of is still an edit, not a new comment.
+	comments[0] = issueObj{"id": 1, "created_at": at, "updated_at": issueStamp(eventsTestEpoch.Add(2 * time.Minute)), "issue_url": "https://api.example.test/repos/fixture/widgets/issues/7"}
+	api.set("issues/7/comments", comments)
+	out := sub.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, "comment_edited", issueOccurrenceData(t, out.Events[0]).Action)
 }
 
 func TestCommentsForgottenOfASecondStayConsumed(t *testing.T) {
@@ -1137,4 +1147,139 @@ func TestAFullPageOfCommentsIsFollowedByTheNextWhateverItsLinksSay(t *testing.T)
 
 	api.set("issues/7/comments", append(comments, comment(101)))
 	assert.Equal(t, []string{"issue-comment:101"}, ids(sub.poll(100, 0).Events))
+}
+
+func TestTheOpenedBaselineIsTheHighestNumberOnItsPage(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.set("issues/events", []issueObj{})
+	api.set("issues/comments", []issueObj{})
+	// Listed by creation, #103 was transferred in after #100 was created.
+	api.set("issues", []issueObj{issueDoc(100), issueDoc(103)})
+	sub := subscribe(t, restRegistry(t, client), EventIssueLifecycleChange, issueRepoArgs())
+
+	api.set("issues", []issueObj{issueDoc(100, withIssueDocField("title", "renamed")), issueDoc(103)})
+	assert.Empty(t, sub.poll(0, 0).Events, "an issue that was there is not opened by a change to the page")
+}
+
+func TestMoreCommentsInOneSecondThanAPollReadsAreSkippedAsAGap(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.set("issues/events", []issueObj{})
+	api.set("issues", []issueObj{})
+	api.set("issues/comments", []issueObj{})
+	api.scriptIssue(7)
+	sub := subscribe(t, restRegistry(t, client), EventIssueLifecycleChange, issueRepoArgs())
+
+	at := eventsTestEpoch.Add(time.Minute)
+	var comments []issueObj
+	for id := 1; id <= maxCommentPagesPerPoll*issueEventsPerPage+1; id++ {
+		comments = append(comments, issueObj{"id": id, "created_at": issueStamp(at), "updated_at": issueStamp(at), "issue_url": "https://api.example.test/repos/fixture/widgets/issues/7"})
+	}
+	api.set("issues/comments", comments)
+
+	reported, gap := 0, false
+	for range 10 {
+		out := sub.poll(issueEventsPerPage, 0)
+		reported += len(out.Events)
+		gap = gap || out.Truncated
+		if !out.HasMore {
+			break
+		}
+	}
+	assert.Equal(t, maxCommentPagesPerPoll*issueEventsPerPage, reported, "what the polls could read is reported once")
+	assert.True(t, gap, "the comment they could not reach is a gap")
+
+	api.set("issues/comments", []issueObj{})
+	api.take()
+	assert.Empty(t, sub.poll(0, 0).Events)
+	assert.Contains(t, strings.Join(api.take(), " "), url.QueryEscape(issueStamp(at.Add(time.Second))), "the position is past the second that was skipped")
+}
+
+func TestBodyEditsAndStatusChangesInOneSecondStayDistinct(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+	start := *sub.cursor
+
+	// The update time of the issue does not move between these edits.
+	api.set("issues/7", issueDoc(7, withIssueDocField("body", "second body")))
+	first := sub.poll(0, 0)
+	api.set("issues/7", issueDoc(7, withIssueDocField("body", "third body")))
+	second := sub.poll(0, 0)
+	require.Len(t, first.Events, 1)
+	require.Len(t, second.Events, 1)
+	assert.NotEqual(t, ids(first.Events), ids(second.Events))
+
+	replay := &eventsSubscription{t: t, reg: reg, name: sub.name, args: sub.args, cursor: &start}
+	assert.Equal(t, ids(first.Events), ids(replay.poll(0, 0).Events), "a position polled again names its change as before")
+}
+
+func TestStartingFromACachedPageReachesTheEndWithinTheBudget(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPIThrough(t, func(rt http.RoundTripper) http.RoundTripper {
+		return &transport.ETagTransport{Transport: rt}
+	})
+	api.scriptIssue(7)
+	history := func(n int) []issueObj {
+		var docs []issueObj
+		for id := int64(1); id <= int64(n); id++ {
+			docs = append(docs, issueEventDoc(id, "closed"))
+		}
+		return docs
+	}
+	poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":7}`))
+	require.NoError(t, err)
+	api.set("issues/7/events", history(150))
+	_, err = poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 10})
+	require.NoError(t, err)
+
+	// The cache answers for the unchanged first page with the last page it
+	// named then, but the page it named has since filled up and moved on.
+	api.set("issues/7/events", history(1000))
+	api.take()
+	res, err := poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 10})
+	require.NoError(t, err)
+	assert.False(t, res.Truncated)
+	reads := 0
+	for _, request := range api.take() {
+		if strings.HasPrefix(request, "/repos/fixture/widgets/issues/7/events?") {
+			reads++
+		}
+	}
+	assert.LessOrEqual(t, reads, maxIssueEventPagesPerPoll, "the last page any response names is gone to at once")
+
+	api.set("issues/7/events", history(1001))
+	res, err = poller.Poll(t.Context(), sub, events.PollRequest{State: res.State, MaxEvents: 10})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1001"}, ids(res.Events), "the subscription began at the newest event")
+}
+
+func TestAHistoryTooLongForOnePollStartsFromTheNewestEventReached(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.noLinks = true
+	api.scriptIssue(7)
+	var history []issueObj
+	for id := int64(1); id <= 10*issueEventsPerPage; id++ {
+		history = append(history, issueEventDoc(id, "closed"))
+	}
+	api.set("issues/7/events", history)
+	poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":7}`))
+	require.NoError(t, err)
+
+	res, err := poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 10})
+	require.NoError(t, err)
+	assert.True(t, res.Truncated, "the end of the history was out of reach")
+	reads := 0
+	for _, request := range api.take() {
+		if strings.HasPrefix(request, "/repos/fixture/widgets/issues/7/events?") {
+			reads++
+		}
+	}
+	assert.Equal(t, maxIssueEventPagesPerPoll, reads)
 }

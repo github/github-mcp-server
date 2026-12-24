@@ -107,6 +107,10 @@ type IssueLifecycleChangedArgs struct {
 	IssueNumber int    `json:"issue_number,omitempty"`
 }
 
+// listsRepository reports a subscription to every issue of the repository,
+// which reads what list_issues lists.
+func (a IssueLifecycleChangedArgs) listsRepository() bool { return a.IssueNumber == 0 }
+
 // IssueLifecycleChangedData is the payload of issues.lifecycle.changed. The
 // fields after Action are set only for the actions they describe. Titles,
 // bodies and actors are omitted for the same reason as in

@@ -18,7 +18,7 @@ import (
 func init() {
 	registerEventArea(eventArea{
 		definitions: []eventDefinition{
-			{contract: IssueLifecycleChangedContract, reader: "issue_read", withheldInLockdown: true},
+			{contract: IssueLifecycleChangedContract, reader: "issue_read", lister: "list_issues", withheldInLockdown: true},
 		},
 		rest: func(client eventsClientFunc) EventBackends {
 			return EventBackends{EventIssueLifecycleChange: {Poller: newRESTIssueLifecyclePoller(client)}}

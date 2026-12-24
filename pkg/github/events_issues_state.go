@@ -78,7 +78,7 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 	}
 
 	at := r.orNow(issue.UpdatedAt)
-	stamp := strconv.FormatInt(at.Unix(), 10)
+	rev := snap.Rev
 	feed := issueFeed{}
 	// Each change moves the snapshot as it is delivered, and the entity tag
 	// stands for the whole issue, so it is let go until every change has been:
@@ -90,11 +90,12 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 		feed.items = append(feed.items, issueFeedItem{at: at, occ: &occurrence, advance: func(s *issueLifecycleState) {
 			advance(s.Issue)
 			s.Issue.ETag = ""
+			s.Issue.Rev = rev + 1
 		}})
 	}
 
 	if body := issueDigest(issue.Body); snap.Body != "" && snap.Body != body {
-		add("issue-edited:"+strconv.FormatInt(issue.ID, 10)+":"+stamp,
+		add("issue-edited:"+strconv.FormatInt(issue.ID, 10)+":"+strconv.Itoa(rev),
 			IssueLifecycleChangedData{Action: IssueActionEdited, Changes: []string{"body"}},
 			func(s *issueSnapshot) { s.Body = body })
 	}
@@ -110,7 +111,7 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 		if snap.Status != nil {
 			data.PreviousStatus, data.PreviousStatusID = snap.Status.Name, snap.Status.ID
 		}
-		add("issue-status:"+strconv.FormatInt(issue.ID, 10)+":"+statusID+":"+stamp, data,
+		add("issue-status:"+strconv.FormatInt(issue.ID, 10)+":"+statusID+":"+strconv.Itoa(rev), data,
 			func(s *issueSnapshot) { s.Status = status })
 	}
 
