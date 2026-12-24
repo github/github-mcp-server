@@ -84,6 +84,9 @@ With an environment variable:
 ```bash
 claude mcp add github -e 'GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PAT}' -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
 ```
+
+As above, `${GITHUB_PAT}` is expanded by Claude Code from its environment and this form has not been tested by the maintainers; if it does not work, use the `YOUR_GITHUB_PAT` form above (which stores the literal token in the configuration).
+
 2. Restart Claude Code
 3. Run `claude mcp list` to see if the GitHub server is configured
 
@@ -122,7 +125,8 @@ claude mcp add --transport http github https://api.githubcopilot.com/mcp -H 'Aut
 If you see `missing required argument 'name'`, put the server name immediately after `claude mcp add`:
 
 ```powershell
-claude mcp add github --transport http https://api.githubcopilot.com/mcp/ -H 'Authorization: Bearer ${GITHUB_PAT}'
+$pat = "YOUR_GITHUB_PAT"
+claude mcp add github --transport http https://api.githubcopilot.com/mcp/ -H "Authorization: Bearer $pat"
 ```
 
 ---
