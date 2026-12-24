@@ -75,6 +75,9 @@ a suggestion records the choice, and the launch context is supplied later.
 
 ## Automated review of a proposal
 
+Check that the server offers `request_copilot_review` before suggesting an automated
+review. GitHub Enterprise Server omits this tool. If it is absent, ask for a human review.
+
 `request_copilot_review` adds an automated pass to an open proposal. It is a first pass
 before a human one, not a substitute: it is good at the mechanical and the local, and
 blind to whether the change was the right idea. Never present its verdict as a review
@@ -109,8 +112,8 @@ review comments, or repeatedly on the same proposal.
   the proposal it produced and look at that.
 - **Nothing appears afterwards** — the work is asynchronous. It arrives as a proposal in
   its own time; say so rather than reporting failure.
-- **An automated review returns nothing** — that is not an approval. Report it as a pass
-  that found nothing, and say that a human review is still outstanding.
+- **An automated review returns nothing** — that is not an approval. Report it as a request,
+  not a completed review, and say that a human review is still outstanding.
 
 ## Report coverage
 

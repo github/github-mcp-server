@@ -14,6 +14,7 @@ We currently support the following ways in which the GitHub MCP Server can be co
 | Lockdown Mode | `X-MCP-Lockdown` header | `--lockdown-mode` flag or `GITHUB_LOCKDOWN_MODE` env var |
 | Insiders Mode | `X-MCP-Insiders` header or `/insiders` URL | `--insiders` flag or `GITHUB_INSIDERS` env var |
 | Feature Flags | `X-MCP-Features` header or `?features=` URL query parameter | `--features` flag |
+| Tool Call Logging | Disabled by default; configured by the server owner | `--log-tool-calls` or `GITHUB_LOG_TOOL_CALLS` |
 | Scope Filtering | Always enabled | Always enabled |
 | Server Name/Title | Not available | `GITHUB_MCP_SERVER_NAME` / `GITHUB_MCP_SERVER_TITLE` env vars or `github-mcp-server-config.json` |
 
@@ -30,6 +31,11 @@ Note: **read-only** mode acts as a strict security filter that takes precedence 
 Note: **excluded tools** takes precedence over toolsets and individual tools — listed tools are always excluded, even if their toolset is enabled or they are explicitly added via `--tools` / `X-MCP-Tools`.
 
 Note: server-side **lockdown mode** (`--lockdown-mode` / `GITHUB_LOCKDOWN_MODE`) is an upper bound in HTTP mode — once an operator enables it, the `X-MCP-Lockdown` header can no longer disable it for a given request. A request may still use the header to enable lockdown mode for itself when the operator has not already enabled it server-wide, but it can never relax lockdown mode below what the operator configured. Lockdown mode remains a best-effort content filter, not a security boundary.
+
+Tool-call completion logging is an owner-controlled opt-in and is off by default.
+It records only the tool name, duration, and outcome—not arguments, results,
+tokens, or error messages. Hosted/custom integrations that already record MCP
+request or lifecycle events should leave it off to avoid duplicate telemetry.
 
 ---
 

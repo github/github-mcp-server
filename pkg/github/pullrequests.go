@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -206,9 +207,16 @@ func getPullRequest(ctx context.Context, client *github.Client, deps ToolDepende
 		}
 	}
 
-	minimalPR := convertToMinimalPullRequest(pr)
-
-	return MarshalledTextResult(minimalPR), &PullRequestReadOutput{PullRequest: &minimalPR}, nil
+	details := PullRequestDetailsOutput{MinimalPullRequest: convertToMinimalPullRequest(pr)}
+	if pr.AutoMerge != nil {
+		details.AutoMerge = &PullRequestAutoMergeOutput{
+			MergeMethod: pr.AutoMerge.GetMergeMethod(),
+		}
+		if pr.AutoMerge.EnabledBy != nil {
+			details.AutoMerge.EnabledBy = pr.AutoMerge.EnabledBy.GetLogin()
+		}
+	}
+	return MarshalledTextResult(details), &PullRequestReadOutput{PullRequest: &details.MinimalPullRequest, AutoMerge: details.AutoMerge}, nil
 }
 
 // enforcePullRequestLockdown returns a restricted tool result when lockdown mode is
@@ -433,7 +441,33 @@ func getPullRequestFiles(ctx context.Context, client *github.Client, deps ToolDe
 
 	minimalFiles := convertToMinimalPRFiles(files)
 
+	if deps.IsFeatureEnabled(ctx, FeatureFlagGetFilesRawPatch) {
+		result := pullRequestFilesRawPatchResult(minimalFiles)
+		inventory.PreserveToolHandlerContent(ctx)
+		return result, &PullRequestReadOutput{Files: &minimalFiles}, nil
+	}
+
 	return MarshalledTextResult(minimalFiles), &PullRequestReadOutput{Files: &minimalFiles}, nil
+}
+
+func pullRequestFilesRawPatchResult(files []MinimalPRFile) *mcp.CallToolResult {
+	metadata := make([]MinimalPRFile, len(files))
+	copy(metadata, files)
+	for i := range metadata {
+		metadata[i].Patch = ""
+	}
+
+	result := MarshalledTextResult(metadata)
+	for _, file := range files {
+		if file.Patch == "" {
+			continue
+		}
+		result.Content = append(result.Content, &mcp.TextContent{
+			Text: fmt.Sprintf("File: %s\n%s", strconv.Quote(file.Filename), file.Patch),
+		})
+	}
+
+	return result
 }
 
 // GetPullRequestCommits returns the commits on a pull request. Under lockdown

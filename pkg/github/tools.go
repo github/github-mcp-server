@@ -151,7 +151,7 @@ var (
 	// ToolsetMetadataCopilotAutomations is a non-default toolset for the opt-in Copilot Automations tools.
 	ToolsetMetadataCopilotAutomations = inventory.ToolsetMetadata{
 		ID:          "copilot_automations",
-		Description: "Manage Copilot Automations, their revisions, and the tools and triggers they can use",
+		Description: "Manage Copilot Automations, their groups and revisions, and the tools and triggers they can use",
 		Icon:        "workflow",
 	}
 
@@ -222,6 +222,11 @@ func newToolConfig(opts []ToolOption) toolConfig {
 // AllTools returns all tools with their embedded toolset metadata.
 // Tool functions return ServerTool directly with toolset info.
 func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []inventory.ServerTool {
+	copilotReview := RequestCopilotReview(t)
+	if newToolConfig(opts).hostType == utils.HostTypeGHES {
+		// Keep the name valid in explicit tool lists, even when the host lacks Copilot review.
+		copilotReview.Enabled = func(context.Context) (bool, error) { return false, nil }
+	}
 	return withCSVOutput([]inventory.ServerTool{
 		// Context tools
 		GetMe(t),
@@ -264,6 +269,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		ListIssueTypes(t),
 		ListIssueFields(t),
 		IssueWrite(t),
+		UpdateIssueStatus(t),
 		AddIssueComment(t),
 		UpdateIssueComment(t),
 		SubIssueWrite(t),
@@ -293,13 +299,15 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		UpdatePullRequestBranch(t),
 		CreatePullRequest(t),
 		UpdatePullRequest(t),
+		PullRequestArtifactRead(t),
+		PullRequestArtifactWrite(t),
 		PullRequestReviewWrite(t, opts...),
 		AddCommentToPendingReview(t),
 		AddReplyToPullRequestComment(t),
 
 		// Copilot tools
 		AssignCopilotToIssue(t),
-		RequestCopilotReview(t),
+		copilotReview,
 		ListAutomations(t),
 		GetAutomation(t),
 		ListAutomationRevisions(t),
@@ -311,24 +319,34 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		UpdateAutomation(t),
 		DeleteAutomation(t),
 		RunAutomation(t),
+		ListAutomationGroups(t),
+		GetAutomationGroup(t),
+		CreateAutomationGroup(t),
+		AddAutomationToGroup(t),
+		RemoveAutomationFromGroup(t),
+		GetCopilotTaskStatus(t),
 
 		// Copilot issue intents (non-default, opt-in)
 		AssignCopilotToIssueWithIntent(t),
 
 		// Code quality tools
 		GetCodeQualityFinding(t),
+		ListCodeQualityFindings(t),
 
 		// Code security tools
 		GetCodeScanningAlert(t),
 		ListCodeScanningAlerts(t),
+		UpdateCodeScanningAlert(t),
 
 		// Secret protection tools
 		GetSecretScanningAlert(t),
 		ListSecretScanningAlerts(t),
+		UpdateSecretScanningAlert(t),
 
 		// Dependabot tools
 		GetDependabotAlert(t),
 		ListDependabotAlerts(t),
+		UpdateDependabotAlert(t),
 
 		// Notification tools
 		ListNotifications(t),
@@ -404,6 +422,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GranularUpdatePullRequestBody(t),
 		GranularUpdatePullRequestState(t),
 		GranularUpdatePullRequestDraftState(t),
+		EnablePullRequestAutoMerge(t),
 		GranularRequestPullRequestReviewers(t),
 		GranularCreatePullRequestReview(t),
 		GranularSubmitPendingPullRequestReview(t),

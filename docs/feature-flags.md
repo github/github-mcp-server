@@ -35,6 +35,79 @@ Only flags listed in
 [`AllowedFeatureFlags`](../pkg/github/feature_flags.go) can be enabled by
 end users. Insiders-only flags are not user-toggleable.
 
+## Experimental file downloads
+
+The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
+extension. It is off by default and is not enabled by Insiders Mode. Clients
+must use MCP 2026-07-28 or later and declare the download capability on each
+tool call. For public github.com repositories, `get_file_contents` can return
+a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
+repositories, GitHub Enterprise, and clients without the capability retain the
+existing behavior. Uploads and authenticated private downloads are not supported.
+Library integrations may provide a separate credential-free transport for the
+anonymous raw-content request; it must not reuse the authenticated GitHub
+transport. The download rejects redirects.
+
+Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
+or the remote server's features header or query parameter.
+
+## Issue-to-fix review
+
+The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
+request agreement on the final issue and Copilot launch details before creation
+and assignment. It is off by default, including in Insiders Mode. Opt in with
+`--features=issue_to_fix_review`, `GITHUB_FEATURES=issue_to_fix_review`, or
+the remote header or URL query parameter described above.
+
+## Copilot assignment approval
+
+The `copilot_assignment_approval` flag makes the `AssignCodingAgent` prompt
+require user approval before assigning issues. It is off by default and is not
+enabled automatically in Insiders Mode. Opt in explicitly with
+`--features=copilot_assignment_approval` or
+`GITHUB_FEATURES=copilot_assignment_approval` locally, or with
+`X-MCP-Features: copilot_assignment_approval` (or the `features` URL query
+parameter) on remote servers.
+
+## Raw pull request file patches
+
+The `get_files_raw_patch` flag changes the output of `pull_request_read`'s
+`get_files` method to avoid JSON-escaping large patches in text content. It is
+off by default and is not enabled automatically in Insiders Mode. Enable it
+locally with `--features=get_files_raw_patch` or
+`GITHUB_FEATURES=get_files_raw_patch`, or remotely with
+`X-MCP-Features: get_files_raw_patch` or `?features=get_files_raw_patch`.
+
+With the flag enabled, text content block 0 is a JSON array of file metadata
+with each `patch` omitted. Each subsequent block is `File: "<filename>"\n<patch>`
+for a file with a patch. Filenames are quoted and escaped so control characters
+cannot add lines to the header. In modern protocol responses,
+`structuredContent` remains a JSON array of the complete file objects, including
+their patches. With the flag disabled, the existing response is unchanged.
+
+## `search_code` timeout retry
+
+The `search_code_retry_408` flag enables one retry of a code search after an
+HTTP 408 response, with a 100 ms delay. It is off by default and is not enabled
+automatically in Insiders Mode. Opt in explicitly with
+`--features=search_code_retry_408` or `GITHUB_FEATURES=search_code_retry_408`
+locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
+query parameter) on remote servers. Other status codes are not retried.
+
+## `get_file_contents` without embedded resources
+
+The `disable_embedded_resources` flag makes `get_file_contents` return file
+contents as plain MCP content for clients that do not support embedded
+resources. It is off by default and is not enabled automatically in Insiders
+Mode. Opt in with `--features=disable_embedded_resources` or
+`GITHUB_FEATURES=disable_embedded_resources` locally, or with
+`X-MCP-Features: disable_embedded_resources` (or the `features` URL query
+parameter) on remote servers.
+
+- Text files are returned as `TextContent`, with the MIME type and URI in `_meta`.
+- Image files are returned as `ImageContent`.
+- Other binary files remain embedded resources, since they are not images.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
@@ -146,6 +219,81 @@ Get, create, and update return an `artifact` object. List returns a `list` objec
 containing `artifacts`, `page`, and `perPage`; delete returns a `deleted` object
 containing `issue_number`, `artifact_number`, and a confirmation message.
 
+### Pull request artifacts
+
+Enable `--features=pull_request_artifacts` (or
+`GITHUB_FEATURES=pull_request_artifacts`) to expose
+`pull_request_artifact_read` (`method: list | get`) and
+`pull_request_artifact_write` (`method: publish | update | delete`) in the
+`pull_requests` toolset. This flag is **off by default**, including in Insiders
+mode. Read-only mode exposes only the read tool. Both tools reject calls in
+lockdown mode.
+
+All operations require `owner`, `repo`, and `pull_number`. The tools resolve
+the repository's numeric ID and use the configured authenticated GitHub
+client and API base URL. They declare `repo` in OAuth challenge metadata;
+the API separately enforces pull request read access for list/get and artifact
+write access for publish/update/delete, including repository writeability and
+storage availability. No endpoint-specific preview header is added.
+
+Get, update, and delete use the positive PR-scoped `artifact_number` returned
+as `number`, not the global ID or sanitized name. Publish uses exactly one of
+`name` (the exact original name) or `name_key` (the lossless key returned by
+reads and writes). Returned names are sanitized for display; pass `name_key`
+verbatim to publish an artifact discovered through a read. Keys use unpadded
+URL-safe Base64 encoding and are not authorization tokens.
+
+Publish creates or replaces the authenticated caller's artifact with that
+name, sending the name as the final path segment. It requires a nonempty
+`body` and optionally accepts `type` and a full `commit_oid`. Type defaults to
+`generic` on creation and update; use `embedded_html` on every publish of an
+HTML artifact, whose type cannot be changed. Publish accepts both creation (201)
+and replacement (200) responses. Update requires a nonempty `body`, a full
+`commit_oid`, or both; omitting `commit_oid` keeps the previous version's
+association, and associations cannot be cleared. Each update adds a version.
+Bodies are sent unchanged and the API validates their content, names, commit
+OIDs, and other constraints.
+Delete accepts neither body nor commit association.
+Before deletion, the client must obtain explicit user confirmation of the exact
+repository, PR number, and artifact number through form elicitation. Confirmation
+requires MCP protocol `2026-07-28` or later and configured request-state protection.
+The protected state binds approval to the target repository ID, PR, and artifact
+number and expires after ten minutes. Missing, invalid, expired, declined, or
+canceled confirmation prevents deletion, as does a changed repository identity.
+Clients without the required protocol or form-elicitation support cannot delete;
+list, get, publish, and update remain available. This relies on the client to
+present the confirmation to the user rather than answer on the model's behalf.
+Writes are not automatically retried; API errors, including conflicts,
+validation failures, throttling, and storage failures, are returned explicitly.
+
+List includes artifact bodies and accepts `commit_oid`: omit it or use
+`current` for the PR's current head, use `all` for the newest retained version
+of each artifact regardless of commit, or supply a full commit OID. Commit
+selection falls back to the newest version without a commit association when
+there is no match; artifacts with neither are omitted. For a stable commit
+selection across pages, use an explicit OID instead of a moving PR head. List
+returns one requested page (`page` defaults to 1, `perPage` defaults to 30 and
+is limited to 100).
+Request `next_page` when present; its value comes from the API's REST Link
+header, not the number of returned artifacts.
+
+Get returns one page of the artifact's retained versions, newest first, using
+the same `page` and `perPage` defaults and limits; it does not accept
+`commit_oid`. Request `next_page` when present; it is derived from the API's
+`has_next_page` flag.
+
+Publish and update return an `artifact` object. Get returns a `get` object
+containing `artifact`, `versions`, `page`, `perPage`, and optional
+`next_page`. List returns a `list` object containing `artifacts`, `page`,
+`perPage`, and optional `next_page`. Delete returns a `deleted` object
+containing `pull_number`, `artifact_number`, and a confirmation message.
+Artifact IDs are global integers and are never mutation identifiers. Results
+preserve nullable commit, `updated_by_actor`, and timestamp metadata; list
+metadata and `updated_by_actor` describe the returned artifact version, and
+each version includes its own `actor`. Names and actor logins receive
+plain-text sanitization, and bodies use the existing content sanitizer,
+preserving HTML source while filtering invisible characters.
+
 Tools, resources, and prompts use `inventory.NewFeatureRule` when feature flags
 change whether they are available. Each rule declares the flags it references
 and evaluates them with a fail-closed `FeatureResolver`, so normal Go boolean
@@ -227,6 +375,7 @@ as output formatting) won't appear here.
   - `parent_owner`: Repository owner of the parent issue. Must be provided with parent_repo. Omit both to use owner and repo. Only used when parent_issue_number is provided. (string, optional)
   - `parent_repo`: Repository name of the parent issue. Must be provided with parent_owner. Omit both to use owner and repo. Only used when parent_issue_number is provided. (string, optional)
   - `repo`: Repository name (string, required)
+  - `status`: Initial planning status (create only). Only open statuses are supported. Draft and Backlog are backlog; Todo is planned; In progress and In review are started. Omit to use the default status, Backlog. (string, optional)
   - `title`: Issue title (string, required)
 
 - **hide_issue_comment** - Hide Issue Comment
@@ -373,6 +522,16 @@ as output formatting) won't appear here.
   - `pullNumber`: The pull request number (number, required)
   - `repo`: Repository name (string, required)
 
+- **enable_pull_request_auto_merge** - Enable Pull Request Auto-Merge
+  - **OAuth Challenge Scopes**: `repo`
+  - `commit_message`: Extra detail for merge commit (string, optional)
+  - `commit_title`: Title for merge commit (string, optional)
+  - `expected_head_sha`: The expected SHA of the pull request's HEAD ref (string, optional)
+  - `merge_method`: Merge method. Defaults to merge when omitted. (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `pull_number`: Pull request number (number, required)
+  - `repo`: Repository name (string, required)
+
 - **hide_pull_request_review** - Hide Pull Request Review
   - **OAuth Challenge Scopes**: `repo`
   - `classifier`: The reason for hiding the comment (string, required)
@@ -460,19 +619,6 @@ as output formatting) won't appear here.
   - `repo`: Repository name (string, required)
   - `title`: The new title for the pull request (string, required)
 
-### `file_blame`
-
-- **get_file_blame** - Get file blame information
-  - **OAuth Challenge Scopes**: `repo`
-  - `after`: Cursor for pagination. Use the cursor from the previous response. (string, optional)
-  - `end_line`: Optional 1-based ending line of the window of interest. Must be >= start_line when both are provided. (number, optional)
-  - `owner`: Repository owner (username or organization) (string, required)
-  - `path`: Path to the file in the repository, relative to the repository root (string, required)
-  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
-  - `ref`: Git reference (branch, tag, or commit SHA). Defaults to the repository's default branch (HEAD). (string, optional)
-  - `repo`: Repository name (string, required)
-  - `start_line`: Optional 1-based starting line of the window of interest. Only ranges overlapping [start_line, end_line] are returned, clamped to the window. (number, optional)
-
 ### `issue_dependencies`
 
 - **issue_dependency_read** - Read issue dependencies
@@ -529,7 +675,40 @@ as output formatting) won't appear here.
   - `repo`: Repository name (string, required)
   - `type`:  (string, optional)
 
+### `pull_request_artifacts`
+
+- **pull_request_artifact_read** - Read pull request artifacts
+  - **OAuth Challenge Scopes**: `repo`
+  - `artifact_number`: Positive PR-scoped artifact number; required for get (integer, optional)
+  - `commit_oid`: List commit selection: omitted or current for the PR head, all for the newest version regardless of commit, or an explicit commit OID (string, optional)
+  - `method`:  (string, required)
+  - `owner`: Repository owner (string, required)
+  - `page`: Page number, starting at 1 (default 1); pages artifacts for list and retained versions for get (integer, optional)
+  - `perPage`: Results per page, from 1 to 100 (default 30); pages artifacts for list and retained versions for get (integer, optional)
+  - `pull_number`: Positive pull request number (integer, required)
+  - `repo`: Repository name (string, required)
+
+- **pull_request_artifact_write** - Write pull request artifacts
+  - **OAuth Challenge Scopes**: `repo`
+  - `artifact_number`: Positive PR-scoped artifact number; required for update and delete (integer, optional)
+  - `body`: Nonempty artifact content; required for publish, optional for update (string, optional)
+  - `commit_oid`: Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted (string, optional)
+  - `method`:  (string, required)
+  - `name`: Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results (string, optional)
+  - `name_key`: Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `pull_number`: Positive pull request number (integer, required)
+  - `repo`: Repository name (string, required)
+  - `type`: Artifact type for publish: generic or embedded_html; omission defaults to generic (string, optional)
+
 ### `agent_automations`
+
+- **add_automation_to_group** - Add Automation to group
+  - **OAuth Challenge Scopes**: `repo`
+  - `automation_id`: The automation identifier. (string, required)
+  - `group_id`: Exact existing Automation group identifier. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
 
 - **create_automation** - Create a repository automation
   - **OAuth Challenge Scopes**: `repo`
@@ -546,6 +725,13 @@ as output formatting) won't appear here.
   - `triggers`: Trigger configuration for the automation. (object, optional)
   - `type`: The automation type. (string, optional)
 
+- **create_automation_group** - Create Automation group
+  - **OAuth Challenge Scopes**: `repo`
+  - `description`: Optional group description. (string, optional)
+  - `name`: Explicitly approved group name. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **delete_automation** - Delete a repository automation
   - **OAuth Challenge Scopes**: `repo`
   - `automation_id`: The automation identifier. (string, required)
@@ -558,6 +744,12 @@ as output formatting) won't appear here.
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
+- **get_automation_group** - Get Automation group
+  - **OAuth Challenge Scopes**: `repo`
+  - `group_id`: Exact Automation group identifier. (string, required)
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
 - **get_automation_revision** - Get an automation revision
   - **OAuth Challenge Scopes**: `repo`
   - `automation_id`: The automation identifier. (string, required)
@@ -566,6 +758,14 @@ as output formatting) won't appear here.
   - `revision_id`: The revision identifier. (string, required)
 
 - **get_automations_configuration_for_repository** - Get repository automation configuration
+  - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
+- **get_copilot_task_status** - Get Copilot task status
+  - `task_id`: Exact hyphenated task UUID from an existing task URL or task response id, not an automation_id. (string, required)
+
+- **list_automation_groups** - List Automation groups
   - **OAuth Challenge Scopes**: `repo`
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
@@ -593,6 +793,13 @@ as output formatting) won't appear here.
 
 - **list_available_automation_triggers** - List available automation triggers
   - **OAuth Challenge Scopes**: `repo`
+  - `owner`: Repository owner (string, required)
+  - `repo`: Repository name (string, required)
+
+- **remove_automation_from_group** - Remove Automation from group
+  - **OAuth Challenge Scopes**: `repo`
+  - `automation_id`: The automation identifier. (string, required)
+  - `group_id`: Exact existing Automation group identifier. (string, required)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
 
