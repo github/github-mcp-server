@@ -76,9 +76,10 @@ every case.
 `--enable-command-logging` redacts credentials in URLs in the logged copy of
 each message only; the transmitted response is unchanged and other text is
 logged exactly as written. A URL is treated as sensitive, using a bounded
-percent-decoding for detection, when it has userinfo, a `githubusercontent.com`
-host (including a trailing dot) with a query or fragment, or a query containing
-`token`, `sig`, `secret` or `password`; its userinfo, or its whole query or
+percent-decoding for detection, when it has userinfo (any scheme, including an encoded
+delimiter in the password), a `githubusercontent.com` host (including a trailing
+dot) with a query or fragment, or a query with a parameter named like `token`,
+`sig`, `signature`, `secret` or `password`; adjacent URLs are judged separately; its userinfo, or its whole query or
 fragment up to the next raw whitespace or quote, is replaced with `[REDACTED]`.
 `token=` style values outside URLs are redacted too. Each write is matched on
 its own, so a secret split across two writes is not recognized (the SDK writes
