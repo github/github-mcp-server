@@ -41,6 +41,11 @@ type issueSnapshot struct {
 	Fields     map[string]string `json:"f,omitempty"`
 	FieldsRead bool              `json:"fr,omitempty"`
 	FieldsETag string            `json:"fe,omitempty"`
+	// Rev moves on whenever a change found by comparison, which has no time of
+	// its own, is reported. It is part of the identity of such a change, so that
+	// the same position polled again names it as before, and the same change
+	// made again later is another one.
+	Rev int `json:"v,omitempty"`
 	// FieldsOff is set when the issue field values cannot be read here.
 	FieldsOff bool `json:"fo,omitempty"`
 }
@@ -75,11 +80,16 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 	at := r.orNow(issue.UpdatedAt)
 	stamp := strconv.FormatInt(at.Unix(), 10)
 	feed := issueFeed{}
+	// Each change moves the snapshot as it is delivered, and the entity tag
+	// stands for the whole issue, so it is let go until every change has been:
+	// otherwise a poll that delivered some could find the issue as the tag
+	// remembers it, and be told nothing changed after a change back.
 	add := func(eventID string, data IssueLifecycleChangedData, advance func(*issueSnapshot)) {
 		data.Owner, data.Repo, data.IssueNumber, data.IssueID = r.owner, r.repo, r.args.IssueNumber, issue.ID
 		occurrence := NewIssueLifecycleChangedOccurrenceWithID(eventID, data, at)
 		feed.items = append(feed.items, issueFeedItem{at: at, occ: &occurrence, advance: func(s *issueLifecycleState) {
 			advance(s.Issue)
+			s.Issue.ETag = ""
 		}})
 	}
 
@@ -156,10 +166,11 @@ func (r *issueRun) subIssuesFeed(st *issueLifecycleState, issue *issueWire) (iss
 		data := IssueLifecycleChangedData{
 			Owner: r.owner, Repo: r.repo, IssueNumber: r.args.IssueNumber, IssueID: r.issueID, Action: IssueActionSubIssuesReprioritize,
 		}
-		eventID := "sub-issues-reprioritized:" + strconv.FormatInt(r.issueID, 10) + ":" + order + ":" + strconv.FormatInt(at.Unix(), 10)
+		eventID := "sub-issues-reprioritized:" + strconv.FormatInt(r.issueID, 10) + ":" + order + ":" + strconv.Itoa(previous.Rev)
 		occurrence := NewIssueLifecycleChangedOccurrenceWithID(eventID, data, at)
 		feed.items = []issueFeedItem{{at: at, occ: &occurrence, advance: func(s *issueLifecycleState) {
 			s.Issue.SubOrder, s.Issue.SubSet = order, set
+			s.Issue.Rev = previous.Rev + 1
 		}}}
 	}
 	return feed, nil
@@ -214,16 +225,18 @@ func (r *issueRun) issueFieldsFeed(st *issueLifecycleState) (issueFeed, error) {
 			current[strconv.FormatInt(pg.Items[i].FieldID, 10)] = pg.Items[i].digest()
 		}
 	}
-	previous := snap.Fields
-	feed := issueFeed{done: func(s *issueLifecycleState) {
+	previous, rev := snap.Fields, snap.Rev
+	// Values beyond what a cursor can hold cannot be compared, so a read of
+	// them may have missed a change.
+	feed := issueFeed{truncated: len(pg.Items) > maxTrackedIssueFields || pg.NextPage != 0, done: func(s *issueLifecycleState) {
 		s.Issue.Fields, s.Issue.FieldsRead, s.Issue.FieldsETag = current, true, pg.ETag
 	}}
 	if !snap.FieldsRead {
+		feed.truncated = false
 		return feed, nil
 	}
 
 	at := r.now()
-	stamp := strconv.FormatInt(at.Unix(), 10)
 	changes := map[string]string{}
 	for field, value := range current {
 		if previous[field] != value {
@@ -246,11 +259,12 @@ func (r *issueRun) issueFieldsFeed(st *issueLifecycleState) (issueFeed, error) {
 			Owner: r.owner, Repo: r.repo, IssueNumber: r.args.IssueNumber, IssueID: r.issueID,
 			Action: IssueActionFieldValueChanged, FieldID: fieldID, Operation: changes[field],
 		}
-		eventID := "issue-field:" + strconv.FormatInt(r.issueID, 10) + ":" + field + ":" + current[field] + ":" + stamp
+		eventID := "issue-field:" + strconv.FormatInt(r.issueID, 10) + ":" + field + ":" + current[field] + ":" + strconv.Itoa(rev)
 		occurrence := NewIssueLifecycleChangedOccurrenceWithID(eventID, data, at)
 		feed.items = append(feed.items, issueFeedItem{at: at, occ: &occurrence, advance: func(s *issueLifecycleState) {
 			// Record only this field, so one that was not delivered is still
-			// found different next time.
+			// found different next time, and let go of the entity tag, which
+			// stands for all of them.
 			s.Issue.Fields = maps.Clone(s.Issue.Fields)
 			if s.Issue.Fields == nil {
 				s.Issue.Fields = map[string]string{}
@@ -260,6 +274,8 @@ func (r *issueRun) issueFieldsFeed(st *issueLifecycleState) (issueFeed, error) {
 			} else {
 				s.Issue.Fields[field] = current[field]
 			}
+			s.Issue.FieldsETag = ""
+			s.Issue.Rev = rev + 1
 		}})
 	}
 	return feed, nil

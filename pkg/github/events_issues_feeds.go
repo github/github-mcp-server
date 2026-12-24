@@ -66,7 +66,8 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 		return pg, nil
 	}
 	// idle is the entity tag to keep when nothing is left to read after this
-	// page: only a page that has room cannot be followed by another one.
+	// page: only a page that has room cannot be followed by another one, and
+	// the empty page after a full one is read for that reason.
 	idle := func(page int, pg issueRESTPage[issueEventWire]) string {
 		if pg.NextPage == 0 && len(pg.Items) < issueEventsPerPage {
 			return etags[page]
@@ -87,8 +88,23 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 			}
 		}
 		var newest int64
-		if len(pg.Items) > 0 {
-			newest = pg.Items[len(pg.Items)-1].ID
+		newestOf := func(pg issueRESTPage[issueEventWire]) {
+			if len(pg.Items) > 0 {
+				newest = pg.Items[len(pg.Items)-1].ID
+			}
+		}
+		newestOf(pg)
+		// The newest event is on the last page, which is the first one that is
+		// not full: a full page is followed by the page after it, whatever its
+		// links say. The page after the last full one is empty, and its entity
+		// tag stands for there being nothing newer, so a quiet issue is not
+		// read afresh.
+		for followingPage(page, pg, issueEventsPerPage) != 0 {
+			page = followingPage(page, pg, issueEventsPerPage)
+			if pg, err = list(page, ""); err != nil {
+				return issueFeed{}, err
+			}
+			newestOf(pg)
 		}
 		st.ID, st.Page, st.ETag = newest, page, idle(page, pg)
 		return issueFeed{}, nil
@@ -105,18 +121,26 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 	}
 	feed := issueFeed{}
 	// Step back until the page begins at or before the last consumed event, so
-	// nothing between the hint and the cursor is skipped. If the hint cannot be
-	// reconciled within budget, resume from where the walk stopped and say that
-	// events may have been missed.
+	// nothing between the hint and the cursor is skipped. A walk that the
+	// budget ends is not over: the position keeps the last event consumed and
+	// moves to the page reached, and the poll says more, so that the next one
+	// goes on from there at once.
 	for page > 1 && (len(pg.Items) == 0 || pg.Items[0].ID > state.ID) {
 		if budget == 0 {
-			feed.truncated = true
-			break
+			reached := page
+			return issueFeed{more: true, done: func(s *issueLifecycleState) {
+				s.ID, s.Page, s.ETag = state.ID, reached, ""
+			}}, nil
 		}
 		page--
 		if pg, err = list(page, ""); err != nil {
 			return issueFeed{}, err
 		}
+	}
+	// Page 1 begins the history, so if it starts after the last consumed event,
+	// continuity is unproven.
+	if page == 1 && state.ID > 0 && len(pg.Items) > 0 && pg.Items[0].ID > state.ID {
+		feed.truncated = true
 	}
 
 	lastID, lastPage := state.ID, page
@@ -140,14 +164,15 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 			feed.items = append(feed.items, item)
 			lastID = ev.ID
 		}
-		if pg.NextPage == 0 {
+		next := followingPage(page, pg, issueEventsPerPage)
+		if next == 0 {
 			break
 		}
 		if budget == 0 {
 			feed.more = true
 			break
 		}
-		page = pg.NextPage
+		page = next
 		if pg, err = list(page, ""); err != nil {
 			return issueFeed{}, err
 		}
@@ -158,6 +183,21 @@ func (r *issueRun) issueEventsFeed(st *issueLifecycleState, start bool) (issueFe
 	}
 	feed.done = func(s *issueLifecycleState) { s.ID, s.Page, s.ETag = lastID, lastPage, tag }
 	return feed, nil
+}
+
+// followingPage is the page that may come after one that was read: the one
+// GitHub names or, after a full page, the next number. A page that has not
+// changed can be answered from a cache with the links it had when it was last
+// read, from before the page after it existed, so a full page is never taken
+// to be the last on the word of its links.
+func followingPage[T any](page int, pg issueRESTPage[T], perPage int) int {
+	if pg.NextPage != 0 {
+		return pg.NextPage
+	}
+	if len(pg.Items) >= perPage {
+		return page + 1
+	}
+	return 0
 }
 
 // repositoryEventsFeed reads the events of a whole repository, which the API
@@ -237,10 +277,13 @@ func scanNewestIssueItems[T any](list func(page int, etag string) (issueRESTPage
 			}
 		}
 		reached := false
+		// The rest of the page is read after reaching after, as it has been
+		// paid for and a list need not be in the order of its keys: an issue
+		// transferred in keeps its creation date under a number that is new.
 		for _, entry := range pg.Items {
 			if key(entry) <= after {
 				reached = true
-				break
+				continue
 			}
 			newer = append(newer, entry)
 		}
@@ -300,6 +343,10 @@ func (r *issueRun) openedFeed(st *issueLifecycleState) (issueFeed, error) {
 	}
 	feed := issueFeed{truncated: truncated}
 	last := pos.Number
+	// The list is ordered by creation, and an issue transferred in keeps its
+	// creation date under a new number, so numbers are not in order. The
+	// position is a number, so everything below it must be consumed first.
+	slices.SortStableFunc(newer, func(a, b issueWire) int { return cmp.Compare(a.Number, b.Number) })
 	for i := range newer {
 		issue := &newer[i]
 		item := issueFeedItem{at: r.orNow(issue.CreatedAt), advance: func(s *issueLifecycleState) {
@@ -325,15 +372,20 @@ func (r *issueRun) openedFeed(st *issueLifecycleState) (issueFeed, error) {
 // as the API cannot be asked for strictly later ones. ETag is the entity tag of
 // the first page of the query for that time.
 //
+// Comments of one second are consumed in order of ID, so the ones remembered
+// are the latest and the ones forgotten, at most Floor, are older: a second
+// with more comments than can be remembered is still told apart.
+//
 // New is the time after which a comment counts as created rather than edited.
 // It only moves once everything up to At has been consumed: comments are
 // listed by update, so a batch cut short can stop before a comment that was
 // created earlier than updates it has already passed.
 type commentPosition struct {
-	At   time.Time `json:"t"`
-	New  time.Time `json:"n,omitzero"`
-	IDs  []int64   `json:"i,omitempty"`
-	ETag string    `json:"e,omitempty"`
+	At    time.Time `json:"t"`
+	New   time.Time `json:"n,omitzero"`
+	IDs   []int64   `json:"i,omitempty"`
+	Floor int64     `json:"f,omitempty"`
+	ETag  string    `json:"e,omitempty"`
 }
 
 type commentWire struct {
@@ -344,7 +396,18 @@ type commentWire struct {
 }
 
 func (p *commentPosition) seen(c *commentWire) bool {
-	return c.UpdatedAt.Before(p.At) || (c.UpdatedAt.Equal(p.At) && slices.Contains(p.IDs, c.ID))
+	return c.UpdatedAt.Before(p.At) || (c.UpdatedAt.Equal(p.At) && (c.ID <= p.Floor || slices.Contains(p.IDs, c.ID)))
+}
+
+// keep remembers the latest n of the comments consumed in the current second,
+// and raises Floor over the ones it lets go.
+func (p *commentPosition) keep(n int) {
+	if len(p.IDs) <= n {
+		return
+	}
+	cut := len(p.IDs) - n
+	p.Floor = max(p.Floor, slices.Max(p.IDs[:cut]))
+	p.IDs = slices.Clone(p.IDs[cut:])
 }
 
 // commentsFeed reports comments created and edited, in one issue or across the
@@ -389,7 +452,8 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 			}
 		}
 		comments = append(comments, pg.Items...)
-		if pg.NextPage == 0 {
+		next := followingPage(page, pg, issueEventsPerPage)
+		if next == 0 || (pg.NextPage == 0 && page >= maxCommentPagesPerPoll) {
 			break
 		}
 		if page >= maxCommentPagesPerPoll {
@@ -398,7 +462,7 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 			feed.more, feed.truncated = !issueScope, issueScope
 			break
 		}
-		page = pg.NextPage
+		page = next
 	}
 
 	slices.SortFunc(comments, func(a, b commentWire) int {
@@ -407,11 +471,15 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	at, ids := pos.At, slices.Clone(pos.IDs)
+	at, ids, floor := pos.At, slices.Clone(pos.IDs), pos.Floor
 	mark := pos.New
 	if mark.IsZero() {
 		mark = pos.At
 	}
+	// Across a repository each comment costs a read to tell its issue from a
+	// pull request, so only as many are looked at as a batch can report; the
+	// rest are left for the next poll.
+	reported := 0
 	for i := range comments {
 		c := &comments[i]
 		if pos.seen(c) {
@@ -437,38 +505,47 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 			}
 			occurrence := NewIssueLifecycleChangedOccurrenceWithID(eventID, data, item.at)
 			item.occ = &occurrence
+			reported++
 		}
 		feed.items = append(feed.items, item)
 		if c.UpdatedAt.After(at) {
-			at, ids = c.UpdatedAt, nil
+			at, ids, floor = c.UpdatedAt, nil, 0
 		}
 		if c.UpdatedAt.Equal(at) {
 			ids = append(ids, c.ID)
 		}
+		if !issueScope && reported >= r.req.MaxEvents && i+1 < len(comments) {
+			feed.more = true
+			break
+		}
 	}
+	// An entity tag stands for the first page only, so it is kept only while
+	// that page has room: a full page that has not changed says nothing of the
+	// page after it.
 	tag := ""
-	if len(feed.items) == 0 && !feed.more {
+	if len(feed.items) == 0 && !feed.more && len(first.Items) < issueEventsPerPage {
 		tag = first.ETag
 	}
-	ids = ids[max(0, len(ids)-maxCommentIDsKept):]
 	newMark, more := at, feed.more
 	feed.done = func(s *issueLifecycleState) {
 		if more {
 			newMark = mark
 		}
-		s.Comments = &commentPosition{At: at, New: newMark, IDs: ids, ETag: tag}
+		next := &commentPosition{At: at, New: newMark, IDs: ids, Floor: floor, ETag: tag}
+		next.keep(maxCommentIDsKept)
+		s.Comments = next
 	}
 	return feed, nil
 }
 
 // advanceComments moves a comment position past one comment.
 func advanceComments(pos *commentPosition, c *commentWire) *commentPosition {
-	next := &commentPosition{At: pos.At, New: pos.New, IDs: slices.Clone(pos.IDs)}
+	next := &commentPosition{At: pos.At, New: pos.New, IDs: slices.Clone(pos.IDs), Floor: pos.Floor}
 	if c.UpdatedAt.After(next.At) {
-		next.At, next.IDs = c.UpdatedAt, nil
+		next.At, next.IDs, next.Floor = c.UpdatedAt, nil, 0
 	}
 	next.IDs = append(next.IDs, c.ID)
-	next.IDs = next.IDs[max(0, len(next.IDs)-maxCommentIDsKept):]
+	next.keep(maxCommentIDsKept)
 	return next
 }
 

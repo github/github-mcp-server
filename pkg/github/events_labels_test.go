@@ -2,9 +2,12 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,7 +46,7 @@ func TestLabelsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 	})
 	out := sub.poll(0, 0)
 	before, after := labelItem{ID: 1, Name: "bug", Color: "d73a4a", Description: "Broken"}, labelItem{ID: 1, Name: "defect", Color: "b60205", Description: "Broken"}
-	assert.Equal(t, []string{"label-created:4", LabelEditedEventID(1, before.digest(), after.digest(), api.clock), "label-deleted:3"}, ids(out.Events))
+	assert.Equal(t, []string{"label-created:4", LabelEditedEventID(1, before.digest(), after.digest(), 0), "label-deleted:3"}, ids(out.Events))
 	assert.False(t, out.HasMore)
 	assert.False(t, out.Truncated)
 
@@ -149,7 +152,7 @@ func TestALostLabelSnapshotIsReportedAsAGap(t *testing.T) {
 		return func(context.Context) (*gogithub.Client, error) { return client, nil }
 	}
 	newPoller := func() events.Poller {
-		return events.TypedPoller[LabelLifecycleChangedArgs]((&restLabelPoller{client: clientFunc(), snapshots: &labelSnapshotStore{byKey: map[string]*labelSnapshot{}}}).poll)
+		return events.TypedPoller[LabelLifecycleChangedArgs]((&restLabelPoller{client: clientFunc(), snapshots: newLabelSnapshotStore()}).poll)
 	}
 	sub, err := LabelLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets"}`))
 	require.NoError(t, err)
@@ -205,11 +208,150 @@ func TestALabelChangedAndChangedBackReportsEachTime(t *testing.T) {
 
 	seen := map[string]bool{}
 	for _, color := range []string{"ffffff", "d73a4a", "ffffff"} {
-		api.advance(time.Minute)
 		api.set("labels", []issueObj{labelDoc(1, "bug", color, "")})
 		out := sub.poll(0, 0)
 		require.Len(t, out.Events, 1)
 		assert.False(t, seen[out.Events[0].EventID], "event IDs are not reused: %s", out.Events[0].EventID)
 		seen[out.Events[0].EventID] = true
 	}
+}
+
+func TestPollingALabelPositionAgainNamesEditsAsBefore(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.set("labels", []issueObj{labelDoc(1, "replayed", "d73a4a", ""), labelDoc(2, "replayed-too", "ededed", "")})
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
+	start := *sub.cursor
+
+	api.set("labels", []issueObj{labelDoc(1, "replayed", "ffffff", ""), labelDoc(2, "replayed-too", "000000", "")})
+	first := sub.poll(1, 0)
+	require.Len(t, first.Events, 1)
+
+	// A response that never arrived is recovered by polling the same position
+	// again, later, and the occurrence must be recognizable as the same one.
+	api.advance(time.Hour)
+	replay := &eventsSubscription{t: t, reg: reg, name: sub.name, args: sub.args, cursor: &start}
+	again := replay.poll(1, 0)
+	assert.Equal(t, ids(first.Events), ids(again.Events))
+	assert.Equal(t, first.Cursor, again.Cursor)
+
+	rest := sub.poll(0, 0)
+	require.Len(t, rest.Events, 1)
+	assert.NotEqual(t, ids(first.Events), ids(rest.Events))
+}
+
+func TestEveryPageOfALargeLabelSetStaysConditional(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	var labels []issueObj
+	for i := 1; i <= 8*labelsPerPage; i++ {
+		labels = append(labels, labelDoc(i, fmt.Sprintf("large-%04d", i), "ededed", ""))
+	}
+	api.set("labels", labels)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
+	cursor := *sub.cursor
+	api.take()
+
+	out := sub.poll(0, 0)
+	assert.Empty(t, out.Events)
+	assert.Equal(t, cursor, out.Cursor)
+	requests := api.take()
+	require.Len(t, requests, 9, "eight full pages and the empty one after them")
+	for _, request := range requests {
+		assert.True(t, strings.HasSuffix(request, " 304"), request)
+	}
+}
+
+func TestARereadLabelPageKeepsItsOwnEntityTag(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	firstPage := func(name string) []issueObj {
+		page := []issueObj{labelDoc(1, name, "ededed", "")}
+		for i := 2; i <= labelsPerPage; i++ {
+			page = append(page, labelDoc(i, fmt.Sprintf("reread-%03d", i), "ededed", ""))
+		}
+		return page
+	}
+	var mu sync.Mutex
+	current := map[string][]issueObj{
+		"1": firstPage("reread-001"),
+		"2": {labelDoc(101, "reread-101", "ededed", "")},
+	}
+	changeAfterNotModified := false
+	fullReads := 0
+	api.set("labels", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		page := r.URL.Query().Get("page")
+		body, err := json.Marshal(current[page])
+		require.NoError(t, err)
+		etag := fmt.Sprintf(`W/"%x"`, sha256.Sum256(body))
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			if page == "1" && changeAfterNotModified {
+				// The page changes between the answer and the read that follows.
+				current["1"] = firstPage("reread-renamed")
+				changeAfterNotModified = false
+			}
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		fullReads++
+		_, _ = w.Write(body)
+	}))
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventLabelLifecycleChange, issueRepoArgs())
+
+	mu.Lock()
+	current["2"] = []issueObj{labelDoc(101, "reread-101-edited", "ededed", "")}
+	changeAfterNotModified = true
+	mu.Unlock()
+	out := sub.poll(0, 0)
+	assert.ElementsMatch(t, []string{"label-edited:1", "label-edited:101"}, labelActions(t, out.Events))
+
+	mu.Lock()
+	fullReads = 0
+	mu.Unlock()
+	assert.Empty(t, sub.poll(0, 0).Events)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, fullReads, "the pages are as the position left them, so every one is not modified")
+}
+
+func labelActions(t *testing.T, occurrences []events.Occurrence) []string {
+	t.Helper()
+	var out []string
+	for _, o := range occurrences {
+		data := labelData(t, o)
+		out = append(out, fmt.Sprintf("label-%s:%d", data.Action, data.LabelID))
+	}
+	return out
+}
+
+func TestTheLabelSnapshotUsedLeastRecentlyIsTheOneEvicted(t *testing.T) {
+	t.Parallel()
+	snapshotOf := func(prefix string) *labelSnapshot {
+		items := make([]labelItem, maxStoredLabels*2/5)
+		for i := range items {
+			items[i] = labelItem{ID: int64(i + 1), Name: fmt.Sprintf("%s-%d", prefix, i)}
+		}
+		return newLabelSnapshot(items)
+	}
+	store := newLabelSnapshotStore()
+	polled, idle, newest := snapshotOf("polled"), snapshotOf("idle"), snapshotOf("newest")
+	store.put("o/r", polled, nil)
+	store.put("o/idle", idle, nil)
+
+	// The first snapshot is still being polled, so churn elsewhere must not
+	// evict it in favour of one nobody asked for.
+	got, _ := store.get("o/r", polled.digest)
+	require.NotNil(t, got)
+	store.put("o/newest", newest, nil)
+
+	got, _ = store.get("o/r", polled.digest)
+	assert.NotNil(t, got, "a snapshot in use stays")
+	got, _ = store.get("o/idle", idle.digest)
+	assert.Nil(t, got, "the snapshot unused for longest goes")
 }

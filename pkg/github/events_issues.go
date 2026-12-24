@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,7 +148,7 @@ func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, erro
 	if err != nil {
 		return events.PollResult{}, issueAPIError("reading issue", "issue", resp, err)
 	}
-	r.see(obj.ServerTime, 0)
+	r.see(obj.ServerTime, obj.PollEvery)
 	var issue *issueWire
 	if obj.NotModified {
 		r.issueID = state.Issue.ID
@@ -160,9 +161,17 @@ func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, erro
 		if issue.isPullRequest() {
 			return events.PollResult{}, events.NotFound("subscription", "issue not found")
 		}
+	}
+	if state.Issue != nil {
 		// A transferred issue is gone from its number: the API sends the
 		// request on to the issue in its new repository.
-		if state.Issue != nil && (issue.ID != state.Issue.ID || issue.Number != r.args.IssueNumber) {
+		moved := issue != nil && (issue.ID != state.Issue.ID || issue.Number != r.args.IssueNumber)
+		if !moved {
+			if moved, err = r.sentToAnotherRepository(resp); err != nil {
+				return events.PollResult{}, err
+			}
+		}
+		if moved {
 			return r.transferredOut(state), nil
 		}
 	}
@@ -183,6 +192,33 @@ func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, erro
 		feeds = append(feeds, feed)
 	}
 	return r.finish(&st, feeds), nil
+}
+
+// sentToAnotherRepository tells whether the read of the issue was answered from
+// another place than its number in the repository, because it was transferred,
+// as opposed to the repository having been renamed or moved, which redirects
+// the same way. A transferred issue is not told from the one it replaced by
+// its ID or number alone, so it is the repository, still answering under its
+// own name, that shows the issue left it.
+func (r *issueRun) sentToAnotherRepository(resp *gogithub.Response) (bool, error) {
+	if !redirectedFrom(resp, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber))) {
+		return false, nil
+	}
+	repoPath := issueRESTPath(r.args.Owner, r.args.Repo)
+	_, repoResp, err := getIssueRESTObject[issueIDWire](r.ctx, r.client, repoPath, "")
+	if err != nil {
+		return false, issueAPIError("reading repository", "repository", repoResp, err)
+	}
+	return !redirectedFrom(repoResp, repoPath), nil
+}
+
+// redirectedFrom reports whether a response was served from a path other than
+// the one that was requested, relative to the API's root.
+func redirectedFrom(resp *gogithub.Response, path string) bool {
+	if resp == nil || resp.Response == nil || resp.Request == nil || resp.Request.URL == nil {
+		return false
+	}
+	return !strings.HasSuffix(strings.ToLower(resp.Request.URL.EscapedPath()), "/"+strings.ToLower(path))
 }
 
 // transferredOut reports that the watched issue moved to another repository.
@@ -266,6 +302,10 @@ func (r *issueRun) finish(st *issueLifecycleState, feeds []issueFeed) events.Pol
 		}
 		result.HasMore = result.HasMore || feed.more
 	}
+	// A feed's entries are in the order of its position, which is not always
+	// the order of their times: comments are listed by update, and reported at
+	// the time they were created.
+	slices.SortStableFunc(result.Events, func(a, b events.Occurrence) int { return a.Timestamp.Compare(b.Timestamp) })
 	result.State = encodeIssueState(st)
 	result.NextPoll = r.pollEvery
 	return result
@@ -300,7 +340,7 @@ func encodeIssueState(st *issueLifecycleState) json.RawMessage {
 		return raw
 	}
 	if st.Comments != nil && len(st.Comments.IDs) > 4 {
-		st.Comments.IDs = st.Comments.IDs[len(st.Comments.IDs)-4:]
+		st.Comments.keep(4)
 	}
 	if raw = encodeEventState(st); len(raw) <= maxIssueStateBytes {
 		return raw

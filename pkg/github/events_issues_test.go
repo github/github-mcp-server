@@ -249,7 +249,7 @@ func TestIssueLifecycleRecoversWhenEarlierEventsDisappear(t *testing.T) {
 	assert.False(t, out.Truncated)
 }
 
-func TestIssueLifecycleReportsAnUnreconcilablePositionAsAGap(t *testing.T) {
+func TestIssueLifecycleContinuesAWalkBackThatTheBudgetEndedAtOnce(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	api.setIssue(9, false, issueEvent(1, "closed"))
@@ -258,10 +258,21 @@ func TestIssueLifecycleReportsAnUnreconcilablePositionAsAGap(t *testing.T) {
 	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":9}`))
 	require.NoError(t, err)
 
+	// The position names a page far beyond the history. Nothing is known to be
+	// lost, so the walk is not reported as a gap but goes on at the next poll,
+	// which is due at once, until the position is reconciled.
 	res, err := poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":1,"p":40}`), MaxEvents: 10})
 	require.NoError(t, err)
-	assert.True(t, res.Truncated)
+	assert.True(t, res.HasMore)
+	assert.False(t, res.Truncated)
 	assert.Empty(t, res.Events)
+	for polls := 0; res.HasMore; polls++ {
+		require.Less(t, polls, 20, "the walk back ends")
+		res, err = poller.Poll(context.Background(), sub, events.PollRequest{State: res.State, MaxEvents: 10})
+		require.NoError(t, err)
+		assert.False(t, res.Truncated)
+		assert.Empty(t, res.Events)
+	}
 
 	_, err = poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":-3,"p":1}`), MaxEvents: 10})
 	code, _ := rpcCode(t, err)

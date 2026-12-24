@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
+	"github.com/github/github-mcp-server/v2/pkg/http/transport"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,14 +38,27 @@ type scriptedIssueAPI struct {
 	docs     map[string]any
 	clock    time.Time
 	requests []string
+	// pollEvery, when set, is sent as X-Poll-Interval on every response.
+	pollEvery time.Duration
 }
 
 func newScriptedIssueAPI(t *testing.T) (*scriptedIssueAPI, *gogithub.Client) {
 	t.Helper()
+	return newScriptedIssueAPIThrough(t, nil)
+}
+
+// newScriptedIssueAPIThrough is newScriptedIssueAPI for a client whose requests
+// go through wrap, such as the response cache of the local server.
+func newScriptedIssueAPIThrough(t *testing.T, wrap func(http.RoundTripper) http.RoundTripper) (*scriptedIssueAPI, *gogithub.Client) {
+	t.Helper()
 	a := &scriptedIssueAPI{t: t, docs: map[string]any{}, clock: eventsTestEpoch}
 	srv := httptest.NewServer(http.HandlerFunc(a.serve))
 	t.Cleanup(srv.Close)
-	client, err := gogithub.NewClient(gogithub.WithHTTPClient(srv.Client()), gogithub.WithEnterpriseURLs(srv.URL, srv.URL))
+	httpClient := srv.Client()
+	if wrap != nil {
+		httpClient.Transport = wrap(httpClient.Transport)
+	}
+	client, err := gogithub.NewClient(gogithub.WithHTTPClient(httpClient), gogithub.WithEnterpriseURLs(srv.URL, srv.URL))
 	require.NoError(t, err)
 	return a, client
 }
@@ -58,6 +73,13 @@ func (a *scriptedIssueAPI) set(path string, doc any) {
 		return
 	}
 	a.docs["/repos/fixture/widgets/"+path] = doc
+}
+
+// setPath is set for a path that is not under the repository's own.
+func (a *scriptedIssueAPI) setPath(path string, doc any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.docs[path] = doc
 }
 
 // advance moves the clock the API reports, and returns the new time.
@@ -84,6 +106,9 @@ func (a *scriptedIssueAPI) serve(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 	logged := path + "?" + r.URL.RawQuery
 	w.Header().Set("Date", a.clock.Format(http.TimeFormat))
+	if a.pollEvery > 0 {
+		w.Header().Set("X-Poll-Interval", strconv.Itoa(int(a.pollEvery.Seconds())))
+	}
 
 	doc, ok := a.docs[path]
 	if !ok {
@@ -371,6 +396,23 @@ func TestAQuietIssueCostsNoRateLimit(t *testing.T) {
 	}
 }
 
+func TestAQuietPollKeepsTheIntervalGitHubAsksFor(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	api.pollEvery = 90 * time.Second
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+	sub.poll(0, 0)
+	api.take()
+
+	out := sub.poll(0, 0)
+	for _, request := range api.take() {
+		require.True(t, strings.HasSuffix(request, " 304"), "the poll is answered by 304s: %s", request)
+	}
+	assert.Equal(t, 90*time.Second, out.NextPoll, "a 304 carries the interval as well")
+}
+
 func TestChangesWithNoEventAreFoundByComparison(t *testing.T) {
 	t.Parallel()
 	api, client := newScriptedIssueAPI(t)
@@ -450,6 +492,52 @@ func TestAnEarlierPositionStillResumes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.State, &state))
 	assert.EqualValues(t, 4, state["i"], "the position keeps the fields it had")
 	assert.EqualValues(t, 1, state["p"])
+}
+
+func TestAHistoryThatBeginsAfterThePositionIsReportedAsAGap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		state         string
+		history       []issueObj
+		want          []string
+		wantTruncated bool
+	}{
+		{
+			name:          "the first event is after the last one consumed",
+			state:         `{"i":3,"p":1}`,
+			history:       []issueObj{issueEventDoc(8, "closed"), issueEventDoc(9, "reopened")},
+			want:          []string{"8", "9"},
+			wantTruncated: true,
+		},
+		{
+			name:    "a new subscription has no earlier history to lose",
+			state:   `{"i":0,"p":1}`,
+			history: []issueObj{issueEventDoc(8, "closed"), issueEventDoc(9, "reopened")},
+			want:    []string{"8", "9"},
+		},
+		{
+			name:    "the last event consumed is still the first",
+			state:   `{"i":3,"p":1}`,
+			history: []issueObj{issueEventDoc(3, "closed"), issueEventDoc(4, "reopened")},
+			want:    []string{"4"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, client := newScriptedIssueAPI(t)
+			api.scriptIssue(7)
+			api.set("issues/7/events", tc.history)
+			poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+			sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":7}`))
+			require.NoError(t, err)
+
+			res, err := poller.Poll(t.Context(), sub, events.PollRequest{State: json.RawMessage(tc.state), MaxEvents: 10})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, ids(res.Events))
+			assert.Equal(t, tc.wantTruncated, res.Truncated)
+		})
+	}
 }
 
 func TestEventsFromSeveralSourcesDrainInOrderAcrossPolls(t *testing.T) {
@@ -634,4 +722,419 @@ func TestACommentCreatedBeforeTheBatchEndsStaysCreated(t *testing.T) {
 	out = sub.poll(1, 0)
 	assert.Equal(t, []string{"issue-comment:3"}, ids(out.Events), "reported as created, not edited")
 	assert.False(t, out.HasMore)
+}
+
+func redirectTo(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/api/v3"+path, http.StatusMovedPermanently)
+	}
+}
+
+func TestATransferredIssueKeepingItsNumberAndIDIsStillNoticed(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	// Neither the ID nor the number tells the issue in the other repository
+	// from this one, but the request for it was sent on, and the repository
+	// still answers under its own name.
+	api.set("issues/7", redirectTo("/repos/fixture/elsewhere/issues/7"))
+	api.setPath("/repos/fixture/elsewhere/issues/7", issueDoc(7, withIssueDocField("body", "moved")))
+	api.setPath("/repos/fixture/widgets", issueObj{"id": 1, "name": "widgets"})
+	api.advance(time.Minute)
+	out := sub.poll(0, 0)
+	require.Equal(t, []string{"issue-transferred-out:1007"}, ids(out.Events))
+	assert.Equal(t, "transferred_out", issueOccurrenceData(t, out.Events[0]).Action)
+}
+
+func TestARenamedRepositoryIsNotATransfer(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	// A rename sends every request of the repository on, the issue's included.
+	api.set("issues/7", redirectTo("/repositories/9/issues/7"))
+	api.setPath("/repositories/9/issues/7", issueDoc(7, withIssueDocField("body", "after the rename")))
+	api.setPath("/repos/fixture/widgets", redirectTo("/repositories/9"))
+	api.setPath("/repositories/9", issueObj{"id": 9, "name": "gadgets"})
+	api.advance(time.Minute)
+	out := sub.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, "edited", issueOccurrenceData(t, out.Events[0]).Action, "the issue is still watched")
+	sub.poll(0, 0)
+}
+
+func TestIssuesOpenedOutOfNumberOrderAreEachReportedOnce(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.set("issues/events", []issueObj{})
+	api.set("issues", []issueObj{issueDoc(100)})
+	api.set("issues/comments", []issueObj{})
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueRepoArgs())
+
+	// Listed by creation, an issue transferred in sits among older ones under
+	// the newest number.
+	api.set("issues", []issueObj{issueDoc(102), issueDoc(101), issueDoc(103)})
+	var got []string
+	for range 5 {
+		out := sub.poll(1, 0)
+		got = append(got, ids(out.Events)...)
+		if !out.HasMore {
+			break
+		}
+	}
+	assert.Equal(t, []string{"issue-opened:1101", "issue-opened:1102", "issue-opened:1103"}, got)
+	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
+func TestManyCommentsInOneSecondAreEachReportedOnce(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	at := issueStamp(eventsTestEpoch.Add(time.Minute))
+	total := maxCommentIDsKept + 4
+	var comments []issueObj
+	var want []string
+	for id := 1; id <= total; id++ {
+		comments = append(comments, issueObj{"id": id, "created_at": at, "updated_at": at, "issue_url": "https://api.example.test/repos/fixture/widgets/issues/7"})
+		want = append(want, fmt.Sprintf("issue-comment:%d", id))
+	}
+	api.set("issues/7/comments", comments)
+
+	var got []string
+	for range total + 2 {
+		out := sub.poll(1, 0)
+		got = append(got, ids(out.Events)...)
+		if !out.HasMore {
+			break
+		}
+	}
+	assert.Equal(t, want, got, "more comments than are remembered, all in one second, each once and in order")
+	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
+func TestCommentsForgottenOfASecondStayConsumed(t *testing.T) {
+	t.Parallel()
+	pos := &commentPosition{At: eventsTestEpoch}
+	for id := int64(1); id <= maxCommentIDsKept; id++ {
+		pos.IDs = append(pos.IDs, id)
+	}
+	pos.keep(4)
+
+	assert.Equal(t, []int64{13, 14, 15, 16}, pos.IDs)
+	for id := int64(1); id <= 16; id++ {
+		assert.True(t, pos.seen(&commentWire{ID: id, UpdatedAt: eventsTestEpoch}), "comment %d", id)
+	}
+	assert.False(t, pos.seen(&commentWire{ID: 17, UpdatedAt: eventsTestEpoch}))
+	assert.False(t, pos.seen(&commentWire{ID: 1, UpdatedAt: eventsTestEpoch.Add(time.Second)}), "the next second starts again")
+}
+
+func TestEventsOfABatchAreReportedOldestFirst(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	at := func(seconds int) string { return issueStamp(eventsTestEpoch.Add(time.Duration(seconds) * time.Second)) }
+	url := "https://api.example.test/repos/fixture/widgets/issues/7"
+	// Listed by update, the comment created last comes first.
+	api.set("issues/7/comments", []issueObj{
+		{"id": 1, "created_at": at(9), "updated_at": at(10), "issue_url": url},
+		{"id": 2, "created_at": at(2), "updated_at": at(11), "issue_url": url},
+	})
+	out := sub.poll(0, 0)
+	assert.Equal(t, []string{"issue-comment:2", "issue-comment:1"}, ids(out.Events))
+	assert.True(t, out.Events[0].Timestamp.Before(out.Events[1].Timestamp))
+}
+
+func TestAChangeBackAfterAPartialDeliveryOfTheIssueIsNotHiddenByItsEntityTag(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	status := func(id int, name string) func(issueObj) {
+		return withIssueDocField("status", issueObj{"id": id, "name": name, "category": "backlog"})
+	}
+	api.scriptIssue(7, status(2, "Backlog"))
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	api.advance(time.Minute)
+	api.set("issues/7", issueDoc(7, status(8, "In review"), withIssueDocField("body", "second body"), withIssueDocField("updated_at", issueStamp(eventsTestEpoch.Add(30*time.Second)))))
+	out := sub.poll(1, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, "edited", issueOccurrenceData(t, out.Events[0]).Action)
+	assert.True(t, out.HasMore, "the status change is left for the next poll")
+
+	// The issue is as it was when the entity tag was taken, though the position
+	// has moved on from that.
+	api.set("issues/7", issueDoc(7, status(2, "Backlog")))
+	rest := sub.poll(0, 0)
+	require.Len(t, rest.Events, 1, "the body changed back")
+	assert.Equal(t, "edited", issueOccurrenceData(t, rest.Events[0]).Action)
+}
+
+func TestAChangeBackAfterAPartialDeliveryOfFieldsIsNotHiddenByTheirEntityTag(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	field := func(id int, value string) issueObj {
+		return issueObj{"issue_field_id": id, "data_type": "text", "value": value}
+	}
+	api.scriptIssue(7)
+	api.set("issues/7/issue-field-values", []issueObj{field(1, "a"), field(2, "b")})
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+	assert.Empty(t, sub.poll(0, 0).Events)
+
+	api.advance(time.Minute)
+	api.set("issues/7/issue-field-values", []issueObj{field(1, "x"), field(2, "y")})
+	out := sub.poll(1, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, int64(1), issueOccurrenceData(t, out.Events[0]).FieldID)
+
+	api.set("issues/7/issue-field-values", []issueObj{field(1, "a"), field(2, "b")})
+	rest := sub.poll(0, 0)
+	require.Len(t, rest.Events, 1, "the first field changed back")
+	data := issueOccurrenceData(t, rest.Events[0])
+	assert.Equal(t, int64(1), data.FieldID)
+	assert.Equal(t, "update", data.Operation)
+}
+
+func TestFieldValuesBeyondWhatCanBeTrackedAreReportedAsAGap(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	values := func(first string) []issueObj {
+		out := []issueObj{{"issue_field_id": 1, "data_type": "text", "value": first}}
+		for id := 2; id <= maxTrackedIssueFields+1; id++ {
+			out = append(out, issueObj{"issue_field_id": id, "data_type": "text", "value": "v"})
+		}
+		return out
+	}
+	api.scriptIssue(7)
+	api.set("issues/7/issue-field-values", values("a"))
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	api.advance(time.Minute)
+	api.set("issues/7/issue-field-values", values("b"))
+	out := sub.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.True(t, out.Truncated, "a value that is not tracked may have changed too")
+}
+
+func TestAFullPageOfIssueEventsStaysConditional(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	var history []issueObj
+	for id := 1; id <= issueEventsPerPage; id++ {
+		history = append(history, issueEventDoc(int64(id), "closed"))
+	}
+	api.set("issues/7/events", history)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+	assert.Empty(t, sub.poll(0, 0).Events)
+	api.take()
+
+	assert.Empty(t, sub.poll(0, 0).Events)
+	requests := api.take()
+	require.NotEmpty(t, requests)
+	for _, request := range requests {
+		assert.True(t, strings.HasSuffix(request, " 304"), "a quiet issue with a full page of events costs nothing: %s", request)
+	}
+
+	api.set("issues/7/events", append(history, issueEventDoc(101, "reopened")))
+	assert.Equal(t, []string{"101"}, ids(sub.poll(0, 0).Events), "an event after the full page is found")
+}
+
+func TestRepositoryCommentsResolveOnlyTheIssuesOfTheBatch(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.set("issues/events", []issueObj{})
+	api.set("issues", []issueObj{})
+	api.set("issues/comments", []issueObj{})
+	for number := 1; number <= 10; number++ {
+		api.set(fmt.Sprintf("issues/%d", number), issueDoc(number))
+	}
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueRepoArgs())
+
+	var comments []issueObj
+	var want []string
+	for number := 1; number <= 10; number++ {
+		at := issueStamp(eventsTestEpoch.Add(time.Duration(number) * time.Second))
+		comments = append(comments, issueObj{"id": 100 + number, "created_at": at, "updated_at": at, "issue_url": fmt.Sprintf("https://api.example.test/repos/fixture/widgets/issues/%d", number)})
+		want = append(want, fmt.Sprintf("issue-comment:%d", 100+number))
+	}
+	api.advance(time.Minute)
+	api.set("issues/comments", comments)
+	api.take()
+
+	out := sub.poll(1, 0)
+	require.Len(t, out.Events, 1)
+	assert.True(t, out.HasMore)
+	issueReads := regexp.MustCompile(`^/repos/fixture/widgets/issues/\d+\?`)
+	count := 0
+	for _, request := range api.take() {
+		if issueReads.MatchString(request) {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "one comment is reported, so one issue is read")
+
+	got := ids(out.Events)
+	for range 15 {
+		if !out.HasMore {
+			break
+		}
+		out = sub.poll(1, 0)
+		got = append(got, ids(out.Events)...)
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestPollingAnIssuePositionAgainNamesChangesAsBefore(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7, withIssueDocField("sub_issues_summary", issueObj{"total": 2}))
+	api.set("issues/7/issue-field-values", []issueObj{})
+	api.set("issues/7/sub_issues", []issueObj{{"id": 31}, {"id": 32}})
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+	start := *sub.cursor
+
+	api.set("issues/7/issue-field-values", []issueObj{{"issue_field_id": 3, "data_type": "text", "value": "a"}})
+	api.set("issues/7/sub_issues", []issueObj{{"id": 32}, {"id": 31}})
+	first := sub.poll(0, 0)
+	require.Len(t, first.Events, 2)
+
+	// A response that never arrived is recovered by polling the same position
+	// again, later, and its occurrences must be recognizable as the same ones.
+	api.advance(time.Hour)
+	replay := &eventsSubscription{t: t, reg: reg, name: sub.name, args: sub.args, cursor: &start}
+	again := replay.poll(0, 0)
+	assert.ElementsMatch(t, ids(first.Events), ids(again.Events))
+
+	// The same changes made again are new occurrences.
+	api.set("issues/7/issue-field-values", []issueObj{})
+	api.set("issues/7/sub_issues", []issueObj{{"id": 31}, {"id": 32}})
+	assert.Len(t, sub.poll(0, 0).Events, 2)
+	api.set("issues/7/issue-field-values", []issueObj{{"issue_field_id": 3, "data_type": "text", "value": "a"}})
+	api.set("issues/7/sub_issues", []issueObj{{"id": 32}, {"id": 31}})
+	third := sub.poll(0, 0)
+	require.Len(t, third.Events, 2)
+	assert.Empty(t, intersect(ids(first.Events), ids(third.Events)))
+}
+
+func intersect(a, b []string) []string {
+	var out []string
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				out = append(out, x)
+			}
+		}
+	}
+	return out
+}
+
+func TestAHistoryThatShrankIsWalkedBackAcrossPolls(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	var history []issueObj
+	var want []string
+	for id := int64(1); id <= 150; id++ {
+		kind := "closed"
+		if id%2 == 0 {
+			kind = "reopened"
+		}
+		history = append(history, issueEventDoc(id, kind))
+		if id > 3 {
+			want = append(want, strconv.FormatInt(id, 10))
+		}
+	}
+	api.set("issues/7/events", history)
+	poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":7}`))
+	require.NoError(t, err)
+
+	// The position names a page that the history no longer reaches, by more
+	// pages than a poll may walk back.
+	res, err := poller.Poll(t.Context(), sub, events.PollRequest{State: json.RawMessage(`{"i":3,"p":9}`), MaxEvents: 1000})
+	require.NoError(t, err)
+	assert.Empty(t, res.Events)
+	assert.True(t, res.HasMore, "the walk is unfinished, so the next poll is due at once")
+	assert.False(t, res.Truncated, "nothing is known to be lost yet")
+	var state map[string]any
+	require.NoError(t, json.Unmarshal(res.State, &state))
+	assert.EqualValues(t, 3, state["i"], "the last event consumed is kept")
+	assert.EqualValues(t, 5, state["p"], "the page reached is kept")
+
+	var got []string
+	for polls := 0; res.HasMore; polls++ {
+		require.Less(t, polls, 20, "the walk back ends")
+		res, err = poller.Poll(t.Context(), sub, events.PollRequest{State: res.State, MaxEvents: 1000})
+		require.NoError(t, err)
+		assert.False(t, res.Truncated)
+		got = append(got, ids(res.Events)...)
+	}
+	assert.Equal(t, want, got, "every event after the position is reported once")
+}
+
+func TestAFullPageIsFollowedByTheNextWhateverItsLinksSay(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPIThrough(t, func(rt http.RoundTripper) http.RoundTripper {
+		return &transport.ETagTransport{Transport: rt}
+	})
+	api.scriptIssue(7)
+	var history []issueObj
+	for id := int64(1); id <= issueEventsPerPage; id++ {
+		history = append(history, issueEventDoc(id, "closed"))
+	}
+	api.set("issues/7/events", history)
+	poller := newRESTIssueLifecyclePoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":7}`))
+	require.NoError(t, err)
+	_, err = poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 10})
+	require.NoError(t, err)
+
+	// The page is unchanged, so the cache answers for it with the links it
+	// had before the page after it existed.
+	api.set("issues/7/events", append(history, issueEventDoc(101, "reopened")))
+	res, err := poller.Poll(t.Context(), sub, events.PollRequest{State: json.RawMessage(`{"i":100,"p":1}`), MaxEvents: 10})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"101"}, ids(res.Events))
+}
+
+func TestAFullPageOfCommentsIsFollowedByTheNextWhateverItsLinksSay(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPIThrough(t, func(rt http.RoundTripper) http.RoundTripper {
+		return &transport.ETagTransport{Transport: rt}
+	})
+	api.scriptIssue(7)
+	reg := restRegistry(t, client)
+	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(7))
+
+	comment := func(id int) issueObj {
+		at := issueStamp(eventsTestEpoch.Add(time.Duration(60+id) * time.Second))
+		return issueObj{"id": id, "created_at": at, "updated_at": at, "issue_url": "https://api.example.test/repos/fixture/widgets/issues/7"}
+	}
+	var comments []issueObj
+	for id := 1; id <= issueEventsPerPage; id++ {
+		comments = append(comments, comment(id))
+	}
+	api.set("issues/7/comments", comments)
+	assert.Len(t, sub.poll(100, 0).Events, issueEventsPerPage)
+	assert.Empty(t, sub.poll(100, 0).Events, "nothing is new")
+
+	api.set("issues/7/comments", append(comments, comment(101)))
+	assert.Equal(t, []string{"issue-comment:101"}, ids(sub.poll(100, 0).Events))
 }

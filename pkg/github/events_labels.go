@@ -2,6 +2,7 @@ package github
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -72,10 +73,12 @@ func LabelDeletedEventID(labelID int64) string {
 }
 
 // LabelEditedEventID identifies an edit of a label by the content it replaced
-// and the content that replaced it, given as the digests of each, and by when
-// it was seen, so that a label changed and changed back reports each time.
-func LabelEditedEventID(labelID int64, before, after string, at time.Time) string {
-	return fmt.Sprintf("label-edited:%d:%s:%s:%d", labelID, before, after, at.Unix())
+// and the content that replaced it, given as the digests of each, and by the
+// revision of the position it was found from. The revision moves on whenever a
+// poll reports an edit, so a label changed and changed back reports each time,
+// while polling again from the same position names an edit as it did before.
+func LabelEditedEventID(labelID int64, before, after string, revision int) string {
+	return fmt.Sprintf("label-edited:%d:%s:%s:%d", labelID, before, after, revision)
 }
 
 // NewLabelLifecycleChangedOccurrence builds the occurrence for one change to a
@@ -132,9 +135,6 @@ const (
 	// maxLabelPages bounds the pages read in one poll: a repository's labels
 	// are tracked up to this many hundred.
 	maxLabelPages = 20
-	// maxLabelETagPages bounds the pages whose entity tags a cursor carries.
-	// Beyond it a poll reads every page, since the cursor cannot hold them.
-	maxLabelETagPages = 8
 	// maxStoredLabels bounds the labels held across all snapshots.
 	maxStoredLabels = 50_000
 )
@@ -146,9 +146,10 @@ const (
 type labelState struct {
 	// Digest names the snapshot of the labels as last reported.
 	Digest string `json:"d"`
-	// ETags are the entity tags of the pages of labels as last read, when the
-	// snapshot holds exactly what they returned.
-	ETags []string `json:"t,omitempty"`
+	// Revision moves on whenever a poll reports an edit, and is part of the
+	// identity of an edit, so that it is the same when a position is polled
+	// again and different when the same change is made again later.
+	Revision int `json:"r,omitempty"`
 }
 
 type labelWire struct {
@@ -187,39 +188,67 @@ func newLabelSnapshot(items []labelItem) *labelSnapshot {
 }
 
 // labelSnapshotStore keeps snapshots for the pollers that compare against them,
-// evicting the oldest once the labels held pass a bound. A snapshot that is
+// evicting the one used least recently once the labels held pass a bound, so a
+// snapshot that is polled is kept while unused ones go. A snapshot that is
 // gone, because the process restarted or the poll came after many others, is
 // reported as a gap rather than guessed at.
+//
+// Each snapshot also holds the entity tags of the pages it was read from, when
+// it holds exactly what they returned. They are kept here rather than in the
+// cursor, which could carry only a few, so that every page of a quiet
+// repository is read for free.
 type labelSnapshotStore struct {
 	mu    sync.Mutex
-	order []string
-	byKey map[string]*labelSnapshot
+	order *list.List // of *storedLabels, least recently used first
+	byKey map[string]*list.Element
 	held  int
 }
 
-var sharedLabelSnapshots = &labelSnapshotStore{byKey: map[string]*labelSnapshot{}}
-
-func (s *labelSnapshotStore) get(repo, digest string) *labelSnapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.byKey[repo+"#"+digest]
+type storedLabels struct {
+	key   string
+	snap  *labelSnapshot
+	etags []string
 }
 
-func (s *labelSnapshotStore) put(repo string, snap *labelSnapshot) {
+func newLabelSnapshotStore() *labelSnapshotStore {
+	return &labelSnapshotStore{order: list.New(), byKey: map[string]*list.Element{}}
+}
+
+var sharedLabelSnapshots = newLabelSnapshotStore()
+
+// get returns the snapshot a digest names and the entity tags of its pages,
+// and counts it as used.
+func (s *labelSnapshotStore) get(repo, digest string) (*labelSnapshot, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	elem, ok := s.byKey[repo+"#"+digest]
+	if !ok {
+		return nil, nil
+	}
+	s.order.MoveToBack(elem)
+	stored := elem.Value.(*storedLabels)
+	return stored.snap, stored.etags
+}
+
+// put stores a snapshot with the entity tags of its pages, or only refreshes
+// the tags of one already held, and counts it as used.
+func (s *labelSnapshotStore) put(repo string, snap *labelSnapshot, etags []string) {
 	key := repo + "#" + snap.digest
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byKey[key]; ok {
+	if elem, ok := s.byKey[key]; ok {
+		elem.Value.(*storedLabels).etags = etags
+		s.order.MoveToBack(elem)
 		return
 	}
-	s.byKey[key] = snap
-	s.order = append(s.order, key)
+	s.byKey[key] = s.order.PushBack(&storedLabels{key: key, snap: snap, etags: etags})
 	s.held += len(snap.items) + 1
-	for s.held > maxStoredLabels && len(s.order) > 1 {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		s.held -= len(s.byKey[oldest].items) + 1
-		delete(s.byKey, oldest)
+	for s.held > maxStoredLabels && s.order.Len() > 1 {
+		oldest := s.order.Front()
+		stored := oldest.Value.(*storedLabels)
+		s.order.Remove(oldest)
+		s.held -= len(stored.snap.items) + 1
+		delete(s.byKey, stored.key)
 	}
 }
 
@@ -245,17 +274,14 @@ func (p *restLabelPoller) poll(ctx context.Context, args LabelLifecycleChangedAr
 
 	var state labelState
 	var before *labelSnapshot
+	var etags []string
 	if req.State != nil {
 		if err := json.Unmarshal(req.State, &state); err != nil || state.Digest == "" {
 			return events.PollResult{}, events.InvalidParams("cursor does not match this subscription")
 		}
-		before = p.snapshots.get(repo, state.Digest)
+		before, etags = p.snapshots.get(repo, state.Digest)
 	}
 
-	var etags []string
-	if before != nil {
-		etags = state.ETags
-	}
 	read, err := readLabels(ctx, client, args, etags)
 	if err != nil {
 		return events.PollResult{}, err
@@ -265,40 +291,46 @@ func (p *restLabelPoller) poll(ctx context.Context, args LabelLifecycleChangedAr
 	}
 
 	after := newLabelSnapshot(read.items)
-	p.snapshots.put(repo, after)
 	result := events.PollResult{NextPoll: read.pollEvery}
-	finish := func(snap *labelSnapshot, tags []string) error {
-		raw, err := json.Marshal(labelState{Digest: snap.digest, ETags: tags})
+	finish := func(snap *labelSnapshot, revision int) error {
+		raw, err := json.Marshal(labelState{Digest: snap.digest, Revision: revision})
 		result.State = raw
 		return err
 	}
 
 	switch {
 	case req.State == nil:
-		return result, finish(after, read.etags)
+		p.snapshots.put(repo, after, read.etags)
+		return result, finish(after, 0)
 	case before == nil:
+		p.snapshots.put(repo, after, read.etags)
 		result.Truncated = true
-		return result, finish(after, read.etags)
+		return result, finish(after, state.Revision)
 	}
 
 	at := issueServerNow(read.serverTime)
-	changes := diffLabels(before, after, at)
+	changes := diffLabels(before, after, state.Revision)
 	if len(changes) == 0 {
-		return result, finish(after, read.etags)
+		p.snapshots.put(repo, after, read.etags)
+		return result, finish(after, state.Revision)
 	}
 
 	reached, reachedETags := after, read.etags
 	if len(changes) > req.MaxEvents {
 		changes = changes[:req.MaxEvents]
 		reached, reachedETags = applyLabelChanges(before, changes), nil
-		p.snapshots.put(repo, reached)
 		result.HasMore = true
 	}
+	p.snapshots.put(repo, reached, reachedETags)
+	revision := state.Revision
 	for _, change := range changes {
 		change.data.Owner, change.data.Repo = strings.ToLower(args.Owner), strings.ToLower(args.Repo)
 		result.Events = append(result.Events, NewLabelLifecycleChangedOccurrence(change.eventID, change.data, at))
+		if change.data.Action == LabelActionEdited {
+			revision = state.Revision + 1
+		}
 	}
-	return result, finish(reached, reachedETags)
+	return result, finish(reached, revision)
 }
 
 // labelChange is one difference between two snapshots.
@@ -311,8 +343,9 @@ type labelChange struct {
 }
 
 // diffLabels lists what changed between two snapshots: creations, then edits,
-// then deletions, each by label ID.
-func diffLabels(before, after *labelSnapshot, at time.Time) []labelChange {
+// then deletions, each by label ID. revision is that of the position the
+// changes are found from, and is part of the identity of an edit.
+func diffLabels(before, after *labelSnapshot, revision int) []labelChange {
 	old := make(map[int64]*labelItem, len(before.items))
 	for i := range before.items {
 		old[before.items[i].ID] = &before.items[i]
@@ -343,7 +376,7 @@ func diffLabels(before, after *labelSnapshot, at time.Time) []labelChange {
 				data.Changes = append(data.Changes, "description")
 			}
 			edited = append(edited, labelChange{
-				eventID: LabelEditedEventID(next.ID, prev.digest(), next.digest(), at),
+				eventID: LabelEditedEventID(next.ID, prev.digest(), next.digest(), revision),
 				data:    data, before: prev, after: next,
 			})
 		}
@@ -387,7 +420,7 @@ func applyLabelChanges(before *labelSnapshot, changes []labelChange) *labelSnaps
 // labelRead is the outcome of reading every page of a repository's labels.
 type labelRead struct {
 	items []labelItem
-	// etags are the entity tags of the pages, when a cursor can carry them.
+	// etags are the entity tags of the pages, set only when every page has one.
 	etags      []string
 	unchanged  bool
 	serverTime time.Time
@@ -446,7 +479,8 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 		return read, nil
 	}
 	// Pages that did not change are read again, in full, so that the labels are
-	// complete.
+	// complete. The entity tag kept for a page is that of the read whose items
+	// are kept, as the page may have changed since the first.
 	for _, page := range stale {
 		pg, resp, err := listIssueRESTPage[labelWire](ctx, client, path, url.Values{
 			"per_page": {strconv.Itoa(labelsPerPage)},
@@ -456,6 +490,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 			return read, eventsAPIError("reading labels", "labels", resp, err)
 		}
 		pages[page] = pg.Items
+		fresh[page] = pg.ETag
 	}
 
 	read.etags = make([]string, 0, last)
@@ -465,7 +500,7 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 		}
 		read.etags = append(read.etags, fresh[page])
 	}
-	if last > maxLabelETagPages || slices.Contains(read.etags, "") {
+	if slices.Contains(read.etags, "") {
 		read.etags = nil
 	}
 	return read, nil

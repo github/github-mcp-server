@@ -56,6 +56,10 @@ func listIssueRESTPage[T any](ctx context.Context, client *gogithub.Client, path
 	if resp == nil || resp.Response == nil {
 		return page, resp, err
 	}
+	// GitHub's clock and requested interval come with a 304 as well, so a
+	// quiet poll keeps them.
+	page.PollEvery = issuePollEvery(resp)
+	page.ServerTime = issueServerTimeOf(resp)
 	if resp.StatusCode == http.StatusNotModified {
 		page.NotModified, page.ETag, page.Items = true, etag, nil
 		return page, resp, nil
@@ -65,11 +69,15 @@ func listIssueRESTPage[T any](ctx context.Context, client *gogithub.Client, path
 	}
 	page.ETag = issueETagToken(resp.Header.Get("ETag"))
 	page.NextPage, page.LastPage = resp.NextPage, resp.LastPage
-	if seconds, convErr := strconv.Atoi(resp.Header.Get("X-Poll-Interval")); convErr == nil && seconds > 0 {
-		page.PollEvery = time.Duration(seconds) * time.Second
-	}
-	page.ServerTime = issueServerTimeOf(resp)
 	return page, resp, nil
+}
+
+// issuePollEvery is the interval GitHub asks to be polled at, if it says.
+func issuePollEvery(resp *gogithub.Response) time.Duration {
+	if seconds, err := strconv.Atoi(resp.Header.Get("X-Poll-Interval")); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return 0
 }
 
 // issueRESTObject is one object read with a conditional request.
@@ -77,11 +85,12 @@ type issueRESTObject[T any] struct {
 	Value       T
 	NotModified bool
 	ETag        string
+	PollEvery   time.Duration
 	ServerTime  time.Time
 }
 
 // getIssueRESTObject reads one object with the same conditional handling as
-// listRESTPage.
+// listIssueRESTPage.
 func getIssueRESTObject[T any](ctx context.Context, client *gogithub.Client, path, etag string) (issueRESTObject[T], *gogithub.Response, error) {
 	var obj issueRESTObject[T]
 	req, err := client.NewRequest(ctx, http.MethodGet, path, nil)
@@ -96,7 +105,7 @@ func getIssueRESTObject[T any](ctx context.Context, client *gogithub.Client, pat
 		return obj, resp, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	obj.ServerTime = issueServerTimeOf(resp)
+	obj.PollEvery, obj.ServerTime = issuePollEvery(resp), issueServerTimeOf(resp)
 	switch {
 	case resp.StatusCode == http.StatusNotModified:
 		obj.NotModified, obj.ETag = true, etag
