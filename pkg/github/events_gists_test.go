@@ -76,6 +76,7 @@ func TestGistActivity(t *testing.T) {
 			first := sub.poll(1, 0)
 			require.Equal(t, []string{tc.first}, ids(first.Events))
 			assert.True(t, first.HasMore)
+			assert.Equal(t, 63*time.Second, first.NextPoll, "a backlog still honours X-Poll-Interval")
 			assert.NotContains(t, occurrencesJSON(t, first), "untrusted")
 			second := sub.poll(1, 0)
 			assert.Equal(t, []string{tc.second}, ids(second.Events))
