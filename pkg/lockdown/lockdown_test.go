@@ -306,6 +306,9 @@ func TestRepoAccessCacheRejectsEmptyViewerLogin(t *testing.T) {
 func TestRepoAccessCacheSkipsPermissionCheckForPrivateRepo(t *testing.T) {
 	ctx := t.Context()
 
+	table := cache2go.Cache(t.Name())
+	t.Cleanup(table.Flush)
+
 	gqlClient, gqlTransport := newMockGQLClient("reader", true)
 
 	var restCalls int
@@ -332,4 +335,66 @@ func TestRepoAccessCacheSkipsPermissionCheckForPrivateRepo(t *testing.T) {
 
 	require.Equal(t, 0, restCalls, "private repos must not call the collaborator permission endpoint")
 	require.Equal(t, 1, gqlTransport.CallCount(), "private repo metadata should remain cached across authors")
+}
+
+func TestRepoAccessCacheRefreshesPrivateRepoUnderContinuousReads(t *testing.T) {
+	ctx := t.Context()
+
+	table := cache2go.Cache(t.Name())
+	t.Cleanup(table.Flush)
+
+	var mu sync.Mutex
+	isPrivate := true
+	var gqlCalls int
+	gqlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		priv := isPrivate
+		gqlCalls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"viewer":     map[string]any{"login": "reader"},
+				"repository": map[string]any{"isPrivate": priv},
+			},
+		})
+	}))
+	t.Cleanup(gqlServer.Close)
+	gqlClient := githubv4.NewEnterpriseClient(gqlServer.URL, nil)
+
+	var restCalls int
+	restServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		restCalls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(gogithub.RepositoryPermissionLevel{Permission: new("read")})
+	}))
+	t.Cleanup(restServer.Close)
+	restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(restServer.URL+"/", restServer.URL+"/"))
+	require.NoError(t, err)
+
+	cache := NewRepoAccessCache(gqlClient, restClient, WithCacheName(t.Name()), WithTTL(40*time.Millisecond))
+
+	safe, err := cache.IsSafeContent(ctx, "untrusted-author", testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+
+	mu.Lock()
+	isPrivate = false
+	mu.Unlock()
+
+	// Continuously read faster than the idle TTL; visibility must still refresh once expiresAt passes.
+	require.Eventually(t, func() bool {
+		safe, err := cache.IsSafeContent(ctx, "untrusted-author", testOwner, testRepo)
+		require.NoError(t, err)
+		return !safe
+	}, time.Second, 10*time.Millisecond, "private repo visibility must refresh even under continuous cache hits")
+
+	mu.Lock()
+	gotGQLCalls := gqlCalls
+	gotRESTCalls := restCalls
+	mu.Unlock()
+	require.GreaterOrEqual(t, gotGQLCalls, 2)
+	require.GreaterOrEqual(t, gotRESTCalls, 1)
 }
