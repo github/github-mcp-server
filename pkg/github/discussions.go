@@ -354,6 +354,12 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 						Category       struct {
 							Name githubv4.String
 						} `graphql:"category"`
+						Locked githubv4.Boolean
+						Labels struct {
+							Nodes []struct {
+								Name githubv4.String
+							}
+						} `graphql:"labels(first: 100)"`
 					} `graphql:"discussion(number: $discussionNumber)"`
 				} `graphql:"repository(owner: $owner, name: $repo)"`
 			}
@@ -366,6 +372,10 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 			d := q.Repository.Discussion
+			labels := make([]string, 0, len(d.Labels.Nodes))
+			for _, label := range d.Labels.Nodes {
+				labels = append(labels, sanitize.PlainText(string(label.Name)))
+			}
 
 			// Build response as map to include fields not present in go-github's Discussion struct.
 			// The go-github library's Discussion type lacks isAnswered and answerChosenAt fields,
@@ -378,10 +388,14 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 				"url":        string(d.URL),
 				"closed":     bool(d.Closed),
 				"isAnswered": bool(d.IsAnswered),
+				"locked":     bool(d.Locked),
 				"createdAt":  d.CreatedAt.Time,
 				"category": map[string]any{
 					"name": string(d.Category.Name),
 				},
+			}
+			if len(labels) > 0 {
+				response["labels"] = labels
 			}
 
 			// Add optional timestamp fields if present
@@ -401,8 +415,11 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 			output := &DiscussionOutput{
 				Number: int(d.Number), Title: sanitize.PlainText(string(d.Title)),
 				Body: sanitize.Content(string(d.Body)), HTMLURL: string(d.URL),
-				Closed: bool(d.Closed), IsAnswered: bool(d.IsAnswered), CreatedAt: d.CreatedAt.Time,
+				Closed: bool(d.Closed), IsAnswered: bool(d.IsAnswered), Locked: bool(d.Locked), CreatedAt: d.CreatedAt.Time,
 				Category: DiscussionCategoryOutput{Name: string(d.Category.Name)},
+			}
+			if len(labels) > 0 {
+				output.Labels = labels
 			}
 			if d.AnswerChosenAt != nil {
 				output.AnswerChosenAt = &d.AnswerChosenAt.Time

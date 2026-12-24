@@ -955,6 +955,21 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 - **get_gist** - Get Gist Content
   - `gist_id`: The ID of the gist (string, required)
 
+- **list_gist_comments** - List gist comments
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_commits** - List gist revisions
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_forks** - List gist forks
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
 - **list_gists** - List Gists
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
@@ -1730,6 +1745,10 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 <details>
 
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="pkg/octicons/icons/star-dark.png"><source media="(prefers-color-scheme: light)" srcset="pkg/octicons/icons/star-light.png"><img src="pkg/octicons/icons/star-light.png" width="20" height="20" alt="star"></picture> Stargazers</summary>
+
+- **list_starred_gists** - List starred gists
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
 
 - **list_starred_repositories** - List starred repositories
   - **OAuth Challenge Scopes**: `repo`
