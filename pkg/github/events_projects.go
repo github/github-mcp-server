@@ -100,12 +100,14 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 	if err := t.sync(ctx, reader, args, now, event != EventProjectsV2StatusUpdateChanged); err != nil {
 		return events.PollResult{}, err
 	}
+	// next is the pace this source chooses to bound what its reads cost, not an
+	// interval GitHub asked for, so a backlog in the log is drained at once.
 	next := max(projectsPollInterval, t.nextRefresh.Sub(now))
 
 	// A new subscription starts from now, whether or not the project exists
 	// yet: creation of a project that is not there is reported when it is.
 	if req.State == nil {
-		return events.PollResult{State: encodeEventState(projectsState{Epoch: t.epoch, Seq: t.seq}), NextPoll: next}, nil
+		return events.PollResult{State: encodeEventState(projectsState{Epoch: t.epoch, Seq: t.seq}), NextPoll: next, Paced: true}, nil
 	}
 	// A project that went away is reported once, to the subscriptions that have
 	// an event for it, and is not found from then on.
@@ -117,6 +119,7 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 			State:     encodeEventState(projectsState{Epoch: t.epoch, Seq: t.seq}),
 			Truncated: true,
 			NextPoll:  next,
+			Paced:     true,
 		}, nil
 	}
 	if state.Seq > t.seq {
@@ -134,6 +137,7 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 		Truncated: collected.truncated,
 		HasMore:   collected.hasMore,
 		NextPoll:  next,
+		Paced:     true,
 	}, nil
 }
 
