@@ -157,6 +157,20 @@ func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Regi
 	return registry, nil
 }
 
+// ValidateEventParamHeaders checks the Mcp-Param-* headers of an events/poll
+// against its arguments, as events.ValidateParamHeaders describes, using the
+// named event's contract. It needs no connection, so an HTTP front end can
+// check a poll before serving it. An unknown event is left for the poll to
+// report.
+func ValidateEventParamHeaders(header http.Header, name string, arguments json.RawMessage) error {
+	for _, def := range registeredEvents.definitions {
+		if def.contract.Definition.Name == name {
+			return events.ValidateParamHeaders(header, def.contract.Definition.InputSchema, arguments)
+		}
+	}
+	return nil
+}
+
 // EventsEnabled reports whether the events extension is served to a connection
 // configured like this one.
 func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) bool {

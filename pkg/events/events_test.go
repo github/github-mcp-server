@@ -649,6 +649,8 @@ func TestBackendsAreInterchangeable(t *testing.T) {
 type headerRecorder struct {
 	mu     sync.Mutex
 	policy func(name string) (value string, send bool)
+	// params are further headers sent with every poll.
+	params map[string]string
 	body   []byte
 }
 
@@ -669,6 +671,9 @@ func (h *headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		if json.Unmarshal(raw, &msg) == nil && msg.Method == events.MethodPoll {
 			if value, send := h.policy(msg.Params.Name); send {
 				req.Header.Set("Mcp-Name", value)
+			}
+			for name, value := range h.params {
+				req.Header.Set(name, value)
 			}
 		}
 	}
@@ -699,9 +704,10 @@ func (h *headerRecorder) lastError(t *testing.T) *jsonrpc.Error {
 	return envelope.Error
 }
 
-func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
-	total := 0
-	reg := newRegistry(t, events.Backend{Poller: slicePoller{&total}})
+// connectOverHTTP serves the registry over Streamable HTTP and connects a
+// client whose poll headers the returned recorder sets.
+func connectOverHTTP(t *testing.T, reg *events.Registry) (*connection, *headerRecorder) {
+	t.Helper()
 	pub := events.NewPublisher(reg)
 	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}}
 	pub.DeclareCapability(opts.Capabilities)
@@ -722,7 +728,12 @@ func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
 	}, &mcp.ClientSessionOptions{ProtocolVersion: events.ProtocolVersion})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
-	conn := &connection{session: cs}
+	return &connection{session: cs}, recorder
+}
+
+func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
+	total := 0
+	conn, recorder := connectOverHTTP(t, newRegistry(t, events.Backend{Poller: slicePoller{&total}}))
 
 	recorder.policy = func(name string) (string, bool) { return name, true }
 	res, err := conn.poll(t, pollParams("a", nil))
@@ -748,3 +759,88 @@ func TestHTTPRequiresMatchingMcpNameHeader(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestValidateParamHeaders(t *testing.T) {
+	t.Parallel()
+	mirrored := func(schemaType, header string) *jsonschema.Schema {
+		return &jsonschema.Schema{Type: schemaType, Extra: map[string]any{"x-mcp-header": header}}
+	}
+	schema := &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+		"owner":  mirrored("string", "owner"),
+		"repo":   mirrored("string", "repo"),
+		"run_id": mirrored("integer", "Run"),
+		"draft":  mirrored("boolean", "Draft"),
+		"scope":  {Type: "object", Properties: map[string]*jsonschema.Schema{"team": mirrored("string", "Team")}},
+		"note":   {Type: "string"},
+	}}
+	args := `{"owner":"octo","repo":"hello","run_id":42,"draft":false,"scope":{"team":"core"},"note":"n"}`
+	all := [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-repo", "hello"}, {"Mcp-Param-Run", "42"}, {"Mcp-Param-Draft", "false"}, {"Mcp-Param-Team", "core"}}
+
+	tests := []struct {
+		name    string
+		args    string
+		headers [][2]string
+		wantErr bool
+	}{
+		{name: "nothing mirrored", args: args},
+		{name: "everything mirrored", args: args, headers: all},
+		{name: "a header name in any case", args: args, headers: [][2]string{{"MCP-PARAM-OWNER", "octo"}}},
+		{name: "a Base64 value", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?" + base64.StdEncoding.EncodeToString([]byte("octo")) + "?="}}},
+		{name: "another owner", args: args, headers: [][2]string{{"Mcp-Param-owner", "other"}}, wantErr: true},
+		{name: "a value in another case", args: args, headers: [][2]string{{"Mcp-Param-owner", "Octo"}}, wantErr: true},
+		{name: "another integer", args: args, headers: [][2]string{{"Mcp-Param-Run", "43"}}, wantErr: true},
+		{name: "another boolean", args: args, headers: [][2]string{{"Mcp-Param-Draft", "true"}}, wantErr: true},
+		{name: "another nested value", args: args, headers: [][2]string{{"Mcp-Param-Team", "other"}}, wantErr: true},
+		{name: "a repeated header", args: args, headers: [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-owner", "octo"}}, wantErr: true},
+		{name: "an absent argument", args: `{"owner":"octo"}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
+		{name: "a null argument", args: `{"owner":"octo","repo":null}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
+		{name: "invalid Base64", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?!!!?="}}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			header := http.Header{}
+			for _, h := range tc.headers {
+				header.Add(h[0], h[1])
+			}
+			err := events.ValidateParamHeaders(header, schema, json.RawMessage(tc.args))
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Equal(t, int64(events.CodeHeaderMismatch), rpcError(t, err).Code)
+		})
+	}
+}
+
+var routedContract = events.MustContract(events.Definition{
+	Name:        "toy.routed",
+	Description: "A counter ticked, polled with its topic mirrored into a header.",
+	InputSchema: &jsonschema.Schema{
+		Type:       "object",
+		Properties: map[string]*jsonschema.Schema{"topic": {Type: "string", Extra: map[string]any{"x-mcp-header": "Topic"}}},
+		Required:   []string{"topic"},
+	},
+	PayloadSchema: toyContract.Definition.PayloadSchema,
+}, func(a toyArgs) (toyArgs, error) { return a, nil })
+
+func TestHTTPChecksMirroredArgumentHeaders(t *testing.T) {
+	total := 0
+	reg := events.NewRegistry()
+	require.NoError(t, reg.Register(routedContract, events.Backend{Poller: slicePoller{&total}}))
+	conn, recorder := connectOverHTTP(t, reg)
+	recorder.policy = func(name string) (string, bool) { return name, true }
+	poll := &events.PollRequestParams{Name: "toy.routed", Arguments: mustJSON(map[string]string{"topic": "a"})}
+
+	_, err := conn.poll(t, poll)
+	require.NoError(t, err, "a client that does not mirror arguments is served")
+
+	recorder.params = map[string]string{"Mcp-Param-Topic": "a"}
+	_, err = conn.poll(t, poll)
+	require.NoError(t, err)
+
+	recorder.params = map[string]string{"Mcp-Param-Topic": "b"}
+	_, err = conn.poll(t, poll)
+	require.Error(t, err)
+	assert.Equal(t, int64(events.CodeHeaderMismatch), recorder.lastError(t).Code)
+}

@@ -232,10 +232,14 @@ applies only to an enabled extension, so other methods, older protocol
 revisions and connections without events are unaffected. An embedder that
 serves `pkg/github` through its own HTTP front end still gets the `-32020`
 error from the method handler, but the SDK then answers with HTTP `200`; it
-can call `events.ValidateNameHeader` before routing to return `400`.
+can call `events.ValidateNameHeader` and `github.ValidateEventParamHeaders`
+before routing to return `400`.
 Subscription arguments naming a repository's `owner` and `repo` carry the same
 `x-mcp-header` annotation as tool arguments, so a front end can route polls by
-repository; the server itself checks only `Mcp-Name` on `events/poll`.
+repository. `Mcp-Param-owner` and `Mcp-Param-repo` headers that a client sends
+are checked against those arguments the same way, so a header cannot name one
+repository while the body polls another; a client that sends none is still
+served.
 
 Polling the GitHub API is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events`, and each

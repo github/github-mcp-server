@@ -116,7 +116,7 @@ func (p *Publisher) Install(s *mcp.Server) error {
 	if err := mcp.AddReceivingCustomMethod(s, MethodPoll, p.handlePoll); err != nil {
 		return err
 	}
-	s.AddReceivingMiddleware(gateByProtocol)
+	s.AddReceivingMiddleware(p.gateByProtocol)
 	return nil
 }
 
@@ -177,9 +177,10 @@ func maxAge(ms int64) time.Duration {
 // for. On older revisions it is not served (events/list and events/poll are
 // unknown methods) and not advertised: the capability is withdrawn from the
 // initialize result, leaving every other capability intact. On revisions that
-// serve it, it also enforces the Streamable HTTP rule that Mcp-Name carries
-// the name of an events/poll request.
-func gateByProtocol(next mcp.MethodHandler) mcp.MethodHandler {
+// serve it, it also enforces the Streamable HTTP rules that Mcp-Name carries
+// the name of an events/poll request and that Mcp-Param-* headers agree with
+// its arguments.
+func (p *Publisher) gateByProtocol(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		switch method {
 		case "initialize":
@@ -201,6 +202,9 @@ func gateByProtocol(next mcp.MethodHandler) mcp.MethodHandler {
 			if poll, ok := req.GetParams().(*PollRequestParams); ok && method == MethodPoll && poll != nil {
 				if extra := req.GetExtra(); extra != nil && extra.Header != nil {
 					if err := ValidateNameHeader(extra.Header, poll.Name); err != nil {
+						return nil, err
+					}
+					if err := p.registry.ValidateParamHeaders(extra.Header, poll.Name, poll.Arguments); err != nil {
 						return nil, err
 					}
 				}
