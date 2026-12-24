@@ -46,7 +46,7 @@ func TestRulesetsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 		acctRuleset(2, "evaluate", created, created))
 	out = sub.poll(0, 0)
 	assert.Equal(t, []RulesetChangedData{{Level: "repository", Scope: "acme/widgets", RulesetID: 1, Action: RulesetUpdated, Enforcement: "disabled"}}, acctData[RulesetChangedData](t, out))
-	assert.Equal(t, "ruleset:1:updated:"+strconv.FormatInt(updated.Unix(), 10), out.Events[0].EventID, "the ID names the edit, so the next edit has a new one")
+	assert.Regexp(t, regexp.MustCompile(`^ruleset:1:updated:`+strconv.FormatInt(updated.Unix(), 10)+`:\d+$`), out.Events[0].EventID, "the ID names the edit, so the next edit has a new one")
 
 	f.list("repos/acme/widgets/rulesets", acctRuleset(2, "evaluate", created, created))
 	out = sub.poll(0, 0)
@@ -59,15 +59,24 @@ func TestRulesetsAtOrganizationAndEnterpriseLevel(t *testing.T) {
 	t.Parallel()
 	f, reg := acctRegistry(t)
 	t0 := time.Now().UTC().Truncate(time.Second)
+	envelope := func(rulesets ...any) map[string]any {
+		return map[string]any{"total_count": len(rulesets), "rulesets": append([]any{}, rulesets...)}
+	}
 	f.list("orgs/acme/rulesets")
-	f.list("enterprises/globex/rulesets")
+	f.object("enterprises/globex/rulesets", envelope())
+	f.list("enterprises/initech/rulesets")
 	org := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "organization", "org": "acme"})
 	enterprise := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "enterprise", "enterprise": "globex"})
+	bare := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "enterprise", "enterprise": "initech"})
 
 	f.list("orgs/acme/rulesets", acctRuleset(5, "active", t0, t0))
-	f.list("enterprises/globex/rulesets", acctRuleset(6, "active", t0, t0))
+	// The enterprise list is read as the {total_count, rulesets} object the
+	// repository's own reader of it expects, and as a bare array.
+	f.object("enterprises/globex/rulesets", envelope(acctRuleset(6, "active", t0, t0)))
+	f.list("enterprises/initech/rulesets", acctRuleset(7, "active", t0, t0))
 	assert.Equal(t, []RulesetChangedData{{Level: "organization", Scope: "acme", RulesetID: 5, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, org.poll(0, 0)))
 	assert.Equal(t, []RulesetChangedData{{Level: "enterprise", Scope: "globex", RulesetID: 6, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, enterprise.poll(0, 0)))
+	assert.Equal(t, []RulesetChangedData{{Level: "enterprise", Scope: "initech", RulesetID: 7, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, bare.poll(0, 0)))
 
 	for _, args := range []map[string]any{
 		{"level": "organization", "org": "ghost"},
@@ -79,6 +88,27 @@ func TestRulesetsAtOrganizationAndEnterpriseLevel(t *testing.T) {
 		code, _ := rpcCode(t, err)
 		assert.Equal(t, int64(events.CodeNotFound), code)
 	}
+}
+
+func TestTwoEditsToARulesetWithinOneSecondAreTwoEvents(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "active", t0, t0))
+	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+
+	edited := t0.Add(time.Minute)
+	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "evaluate", t0, edited))
+	first := sub.poll(0, 0)
+	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "disabled", t0, edited))
+	second := sub.poll(0, 0)
+
+	require.Len(t, first.Events, 1)
+	require.Len(t, second.Events, 1)
+	assert.Equal(t, "evaluate", acctData[RulesetChangedData](t, first)[0].Enforcement)
+	assert.Equal(t, "disabled", acctData[RulesetChangedData](t, second)[0].Enforcement)
+	assert.NotEqual(t, first.Events[0].EventID, second.Events[0].EventID, "a client that deduplicates by ID sees both edits")
+	assert.Regexp(t, regexp.MustCompile(`^ruleset:1:updated:`+strconv.FormatInt(edited.Unix(), 10)+`:\d+$`), second.Events[0].EventID)
 }
 
 func acctRuleSuite(id int64, result string, pushed time.Time) map[string]any {
@@ -154,6 +184,91 @@ func TestRuleSuiteWithAPositionTooOldIsTruncated(t *testing.T) {
 	sub := subscribe(t, reg, EventGovernanceRuleSuiteEvaluated, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
 	out := sub.poll(0, 0)
 	assert.True(t, out.Truncated)
+}
+
+func TestRuleSuiteReadsThatReachBackPastThePositionAreNotGaps(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.setClock(t0)
+	f.list("repos/acme/widgets/rulesets/rule-suites")
+	sub := subscribe(t, reg, EventGovernanceRuleSuiteEvaluated, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+
+	// More suites than a poll reads, all from before the subscription.
+	var older []any
+	for i := range (ruleSuitePagesPerPoll + 1) * accountsPerPage {
+		older = append(older, acctRuleSuite(int64(10_000-i), "pass", t0.Add(-time.Hour-time.Duration(i)*time.Second)))
+	}
+	f.list("repos/acme/widgets/rulesets/rule-suites", older...)
+	out := sub.poll(0, 0)
+	assert.Empty(t, out.Events)
+	assert.False(t, out.Truncated, "what was not read is older than the position, so it has been seen")
+
+	// With new suites at the head of such a list, the unread pages may hold
+	// some that are new.
+	var newer []any
+	for i := range (ruleSuitePagesPerPoll + 1) * accountsPerPage {
+		newer = append(newer, acctRuleSuite(int64(20_000-i), "pass", t0.Add(time.Hour-time.Duration(i)*time.Second)))
+	}
+	f.list("repos/acme/widgets/rulesets/rule-suites", newer...)
+	assert.True(t, sub.poll(0, 0).Truncated)
+}
+
+func TestAQuietRuleSuiteFeedKeepsItsPositionWithinWhatTheAPILists(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	f.setClock(now.Add(-29*24*time.Hour - 12*time.Hour))
+	f.list("repos/acme/widgets/rulesets/rule-suites")
+	sub := subscribe(t, reg, EventGovernanceRuleSuiteEvaluated, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+	f.take()
+
+	// Quiet for just over what the API lists: this once is a gap, and says so.
+	f.setClock(now)
+	assert.True(t, sub.poll(0, 0).Truncated)
+
+	// The position has caught up, so it does not stay a gap.
+	out := sub.poll(0, 0)
+	assert.False(t, out.Truncated)
+	assert.Empty(t, out.Events)
+	requests := f.take()
+	assert.Equal(t, "hour", requests[len(requests)-1].Query.Get("time_period"), "and it reads the smallest window again")
+
+	// A suite that arrives is reported once, with the position behind it.
+	f.list("repos/acme/widgets/rulesets/rule-suites", acctRuleSuite(1, "fail", now.Add(-time.Minute)))
+	out = sub.poll(0, 0)
+	assert.Equal(t, []string{"rule-suite:1"}, ids(out.Events))
+	assert.Empty(t, sub.poll(0, 0).Events, "though it is listed in the window for a while")
+}
+
+func TestRuleSuiteDeliversEveryOneOfASecondWithMoreThanItRemembers(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.setClock(t0)
+	f.list("repos/acme/widgets/rulesets/rule-suites")
+	sub := subscribe(t, reg, EventGovernanceRuleSuiteEvaluated, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+
+	var suites []any
+	for i := 2*maxAccountFeedTies + 1; i >= 1; i-- {
+		suites = append(suites, acctRuleSuite(int64(i), "pass", t0.Add(time.Second)))
+	}
+	f.list("repos/acme/widgets/rulesets/rule-suites", suites...)
+
+	seen := map[string]int{}
+	for range 5 {
+		out := sub.poll(maxAccountFeedTies, 0)
+		for _, id := range ids(out.Events) {
+			seen[id]++
+		}
+		if !out.HasMore {
+			break
+		}
+	}
+	assert.Len(t, seen, 2*maxAccountFeedTies+1)
+	for id, n := range seen {
+		assert.Equal(t, 1, n, id)
+	}
 }
 
 func TestRuleSuiteAccessErrors(t *testing.T) {

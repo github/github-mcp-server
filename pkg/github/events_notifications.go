@@ -174,8 +174,8 @@ var (
 		Description: "A notification thread of the authenticated user was created or had new activity, such as a review request, a mention, an assignment or CI activity. A thread reports again for each later update. Read state changes are not updates; see notifications.inbox.read.",
 		InputSchema: objectSchema(map[string]*jsonschema.Schema{
 			"reasons":       acctStringArraySchema("Only report notifications raised for these reasons, such as review_requested, mention, assign, ci_activity, team_mention, author, comment, state_change, subscribed or security_alert"),
-			"owner":         stringSchema("Repository owner; with repo, only report this repository"),
-			"repo":          stringSchema("Repository name; with owner, only report this repository"),
+			"owner":         withMCPHeader(stringSchema("Repository owner; with repo, only report this repository"), "owner"),
+			"repo":          withMCPHeader(stringSchema("Repository name; with owner, only report this repository"), "repo"),
 			"participating": acctBooleanSchema("Only report threads the user participates in or is mentioned in directly"),
 		}),
 		PayloadSchema: objectSchema(map[string]*jsonschema.Schema{
@@ -217,8 +217,8 @@ var (
 		Title:       "Notification thread read",
 		Description: "A thread left the unread set of the authenticated user's notifications: it was marked read or done, usually on another device. Only the 100 most recent unread threads are watched; a thread that is not unread is not reported again until it has new activity.",
 		InputSchema: objectSchema(map[string]*jsonschema.Schema{
-			"owner": stringSchema("Repository owner; with repo, only report this repository"),
-			"repo":  stringSchema("Repository name; with owner, only report this repository"),
+			"owner": withMCPHeader(stringSchema("Repository owner; with repo, only report this repository"), "owner"),
+			"repo":  withMCPHeader(stringSchema("Repository name; with owner, only report this repository"), "repo"),
 		}),
 		PayloadSchema: objectSchema(map[string]*jsonschema.Schema{
 			"thread_id": stringSchema("ID of the notification thread"),
@@ -252,8 +252,8 @@ var (
 		Title:       "Repository subscription changed",
 		Description: "The authenticated user's notification subscription to a repository changed: watching it, ignoring it, or neither. A repository that does not exist, or that the user cannot see, reads as not subscribed.",
 		InputSchema: objectSchema(map[string]*jsonschema.Schema{
-			"owner": stringSchema("Repository owner"),
-			"repo":  stringSchema("Repository name"),
+			"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+			"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 		}, "owner", "repo"),
 		PayloadSchema: objectSchema(map[string]*jsonschema.Schema{
 			"owner":  stringSchema("Repository owner"),
@@ -322,13 +322,19 @@ func (p *restNotificationInboxPoller) poll(ctx context.Context, args Notificatio
 	}
 
 	var state accountFeedState
-	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxAccountFeedTies {
+	if err := json.Unmarshal(req.State, &state); err != nil || !state.valid() {
 		return events.PollResult{}, events.InvalidParams("cursor does not match these notifications")
 	}
 
 	// since is exclusive, so asking from a second earlier includes the second
-	// already consumed, which state.IDs then filters.
-	path := accountsPath(base, append(slices.Clone(query), "since", time.Unix(state.T-1, 0).UTC().Format(time.RFC3339))...)
+	// already consumed, which state.IDs then filters. While a backlog is being
+	// drained the same since is asked again, so the requests that drain it are
+	// the same URL and revalidate with a 304 instead of reading the inbox anew.
+	since := state.T - 1
+	if state.S > 0 {
+		since = state.S
+	}
+	path := accountsPath(base, append(slices.Clone(query), "since", time.Unix(since, 0).UTC().Format(time.RFC3339))...)
 	threads, first, _, more, err := accountsListAll[*gogithub.Notification](ctx, client, path, notificationPagesPerPoll, "listing notifications", "notifications", false)
 	if err != nil {
 		return events.PollResult{}, err
@@ -370,6 +376,10 @@ func (p *restNotificationInboxPoller) poll(ctx context.Context, args Notificatio
 	// so reading on from the newest one it did see could skip them.
 	if more {
 		result.Truncated = true
+	}
+	state.S = 0
+	if result.HasMore {
+		state.S = max(since, 0)
 	}
 	result.State = encodeEventState(state)
 	return result, nil

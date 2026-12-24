@@ -1,6 +1,7 @@
 package github
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -48,6 +49,10 @@ const (
 	// cursors too small to carry them.
 	maxSpilledSnapshots = 256
 	maxSpilledItems     = 250_000
+	// maxSpilledSnapshotsPerCaller and maxSpilledItemsPerCaller bound the share
+	// of that one caller may hold.
+	maxSpilledSnapshotsPerCaller = 64
+	maxSpilledItemsPerCaller     = 100_000
 	// maxRemovalChecks bounds the reads one poll spends confirming that entries
 	// left a window.
 	maxRemovalChecks = 20
@@ -58,14 +63,13 @@ const (
 // setSnapshot maps each entry's key to its version.
 type setSnapshot map[string]uint32
 
-// setEntry is one entry of a set as just read: its version, and whatever the
-// occurrence reporting it needs to say about it.
+// setEntry carries a version and whatever the occurrence reporting the entry
+// needs to say about it.
 type setEntry struct {
 	Version uint32
 	Info    any
 }
 
-// setFetched is the set as just read.
 type setFetched struct {
 	Entries map[string]setEntry
 	// Window reports that Entries is only the front of the set, so an entry
@@ -74,6 +78,10 @@ type setFetched struct {
 	// Missing reports that what the subscription watches does not exist. It
 	// fails the first poll with NotFound; afterwards the set is empty.
 	Missing bool
+	// Unobserved names keys this read could not see, such as the invitations
+	// of a read that was refused them. Such a key that is in the cursor is not
+	// reported as removed and stays in it until a read can see it again.
+	Unobserved func(key string) bool
 	// PollHint is how long GitHub asks pollers to wait; zero for none.
 	PollHint time.Duration
 }
@@ -251,6 +259,11 @@ func decodeSetSnapshot(b []byte) (setSnapshot, error) {
 		return nil, errSnapshotCorrupt
 	}
 	b = b[1+n:]
+	// Every entry takes at least a byte, so a count beyond what is left is a
+	// cursor lying about its size, and must not be allocated for.
+	if count > uint64(len(b)) {
+		return nil, errSnapshotCorrupt
+	}
 	out := make(setSnapshot, count)
 	var previous int64
 	for range count {
@@ -293,47 +306,91 @@ func decodeSetSnapshot(b []byte) (setSnapshot, error) {
 // without holding the cursor, and the entry is also tied to its subscription.
 // Entries are immutable, so repeating a poll with an old cursor still finds
 // the set that cursor described.
+//
+// The least recently used set is the first to go, and each caller, told apart
+// by its token as the conditional cache does, may hold only part of the store:
+// a caller that polls often or starts a great many subscriptions then evicts
+// its own oldest sets, not another caller's.
 type setSpill struct {
 	mu      sync.Mutex
-	entries map[string]*spilledSet
-	order   []string // oldest first
+	entries map[string]*list.Element // of *spilledSet
+	order   *list.List               // most recently used first
 	items   int
+	callers map[string]*spillUse
 }
 
 type spilledSet struct {
+	ref          string
+	caller       string
 	subscription string
 	snapshot     setSnapshot
 }
 
-var setSpillStore = &setSpill{entries: map[string]*spilledSet{}}
+// spillUse is what one caller holds of the store.
+type spillUse struct{ snapshots, items int }
 
-func (s *setSpill) put(subscription string, snapshot setSnapshot) string {
+func newSetSpill() *setSpill {
+	return &setSpill{entries: map[string]*list.Element{}, order: list.New(), callers: map[string]*spillUse{}}
+}
+
+var setSpillStore = newSetSpill()
+
+func (s *setSpill) put(caller, subscription string, snapshot setSnapshot) string {
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	ref := base64.RawURLEncoding.EncodeToString(buf)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[ref] = &spilledSet{subscription: subscription, snapshot: snapshot}
-	s.order = append(s.order, ref)
+	s.entries[ref] = s.order.PushFront(&spilledSet{ref: ref, caller: caller, subscription: subscription, snapshot: snapshot})
 	s.items += len(snapshot)
-	for len(s.order) > 1 && (len(s.order) > maxSpilledSnapshots || s.items > maxSpilledItems) {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		s.items -= len(s.entries[oldest].snapshot)
-		delete(s.entries, oldest)
+	use := s.callers[caller]
+	if use == nil {
+		use = &spillUse{}
+		s.callers[caller] = use
+	}
+	use.snapshots++
+	use.items += len(snapshot)
+
+	for use.snapshots > 1 && (use.snapshots > maxSpilledSnapshotsPerCaller || use.items > maxSpilledItemsPerCaller) {
+		s.evictOldest(func(e *spilledSet) bool { return e.caller == caller })
+	}
+	for s.order.Len() > 1 && (s.order.Len() > maxSpilledSnapshots || s.items > maxSpilledItems) {
+		s.evictOldest(func(*spilledSet) bool { return true })
 	}
 	return ref
+}
+
+// evictOldest drops the least recently used set that match accepts. The most
+// recent set is never dropped, so the cursor just issued always resolves.
+func (s *setSpill) evictOldest(match func(*spilledSet) bool) {
+	for el := s.order.Back(); el != nil && el != s.order.Front(); el = el.Prev() {
+		entry := el.Value.(*spilledSet)
+		if !match(entry) {
+			continue
+		}
+		s.order.Remove(el)
+		delete(s.entries, entry.ref)
+		s.items -= len(entry.snapshot)
+		use := s.callers[entry.caller]
+		use.snapshots--
+		use.items -= len(entry.snapshot)
+		if use.snapshots == 0 {
+			delete(s.callers, entry.caller)
+		}
+		return
+	}
 }
 
 func (s *setSpill) get(ref, subscription string) (setSnapshot, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.entries[ref]
-	if !ok || entry.subscription != subscription {
+	el, ok := s.entries[ref]
+	if !ok || el.Value.(*spilledSet).subscription != subscription {
 		return nil, false
 	}
-	return entry.snapshot, true
+	s.order.MoveToFront(el)
+	return el.Value.(*spilledSet).snapshot, true
 }
 
 // setState is the position of a set subscription.
@@ -348,12 +405,12 @@ type setState struct {
 	Seq int64 `json:"q"`
 }
 
-func newSetState(subscription string, snapshot setSnapshot, seq int64) json.RawMessage {
+func newSetState(caller, subscription string, snapshot setSnapshot, seq int64) json.RawMessage {
 	state := setState{Seq: seq}
 	if encoded := encodeSetSnapshot(snapshot); len(encoded) <= maxInlineSnapshotBytes {
 		state.Inline = base64.RawURLEncoding.EncodeToString(encoded)
 	} else {
-		state.Ref = setSpillStore.put(subscription, snapshot)
+		state.Ref = setSpillStore.put(caller, subscription, snapshot)
 	}
 	return encodeEventState(state)
 }
@@ -432,10 +489,11 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 		return events.PollResult{}, err
 	}
 	now := time.Now()
+	caller := accountsScope(ctx)
 
 	baseline := func(seq int64, truncated bool) events.PollResult {
 		return events.PollResult{
-			State:     newSetState(sub.Key, fetched.snapshot(), seq),
+			State:     newSetState(caller, sub.Key, fetched.snapshot(), seq),
 			Truncated: truncated,
 			NextPoll:  fetched.PollHint,
 		}
@@ -457,6 +515,11 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 	}
 
 	changes := diffSets(prev, fetched.Entries)
+	if fetched.Unobserved != nil {
+		changes = slices.DeleteFunc(changes, func(c setChange) bool {
+			return c.Kind == setRemoved && fetched.Unobserved(c.Key)
+		})
+	}
 	if len(changes) == 0 {
 		return events.PollResult{State: req.State, NextPoll: fetched.PollHint}, nil
 	}
@@ -516,7 +579,7 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 	if len(result.Events) > 0 {
 		seq = batch.Number
 	}
-	result.State = newSetState(sub.Key, next, seq)
+	result.State = newSetState(caller, sub.Key, next, seq)
 	return result, nil
 }
 

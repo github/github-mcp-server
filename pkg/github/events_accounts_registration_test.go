@@ -115,6 +115,21 @@ func accountDelivery(event, body string) webhookforward.Delivery {
 	return webhookforward.Delivery{Event: event, Body: []byte(body)}
 }
 
+func TestSubscriptionsToARepositoryRouteByOwnerAndRepoAsToolsDo(t *testing.T) {
+	t.Parallel()
+	checked := 0
+	for _, def := range accountEventDefinitions {
+		properties := def.contract.Definition.InputSchema.Properties
+		for _, name := range []string{"owner", "repo"} {
+			if property, ok := properties[name]; ok {
+				assert.Equal(t, name, property.Extra["x-mcp-header"], "%s: %s", def.contract.Definition.Name, name)
+				checked++
+			}
+		}
+	}
+	assert.GreaterOrEqual(t, checked, 12, "the six events that name a repository are all checked")
+}
+
 // requestedPaths are the distinct paths among the requests, in sorted order.
 func requestedPaths(requests []acctRequest) []string {
 	var paths []string
@@ -256,14 +271,14 @@ func TestOrganizationDeliveriesWakeOnlyTheSubscriptionsTheyConcern(t *testing.T)
 		{"a member is invited", "acme", "", accountDelivery("organization", `{"action":"member_invited"}`), []string{members}},
 		{"a member is removed", "acme", "", accountDelivery("organization", `{"action":"member_removed"}`), []string{members}},
 		{"the organization is renamed", "acme", "", accountDelivery("organization", `{"action":"renamed"}`), nil},
-		{"a team is created", "acme", "", accountDelivery("team", `{"action":"created","team":{"slug":"docs"}}`), []string{teams}},
-		{"a team is edited", "acme", "", accountDelivery("team", `{"action":"edited","team":{"slug":"core"}}`), []string{teams, repos}},
-		{"another team is edited", "acme", "", accountDelivery("team", `{"action":"edited","team":{"slug":"docs"}}`), []string{teams}},
+		{"a team is created", "acme", "", accountDelivery("team", `{"action":"created","team":{"slug":"docs"}}`), []string{teams, inTeam}},
+		{"a team is edited", "acme", "", accountDelivery("team", `{"action":"edited","team":{"slug":"core"}}`), []string{teams, inTeam, repos}},
+		{"another team is edited, perhaps into this one", "acme", "", accountDelivery("team", `{"action":"edited","team":{"slug":"docs"}}`), []string{teams, inTeam}},
 		{"a team is deleted", "acme", "", accountDelivery("team", `{"action":"deleted","team":{"slug":"core"}}`), []string{teams, inTeam, repos}},
 		{"a team gains a repository", "acme", "", accountDelivery("team", `{"action":"added_to_repository","team":{"slug":"core"}}`), []string{repos}},
 		{"another team loses a repository", "acme", "", accountDelivery("team", `{"action":"removed_from_repository","team":{"slug":"docs"}}`), nil},
 		{"a team gains a member", "acme", "", accountDelivery("membership", `{"action":"added","scope":"team","team":{"slug":"Core"}}`), []string{inTeam}},
-		{"another team gains a member", "acme", "", accountDelivery("membership", `{"action":"added","scope":"team","team":{"slug":"docs"}}`), nil},
+		{"a child team gains a member, who is then one of its ancestors' members too", "acme", "", accountDelivery("membership", `{"action":"added","scope":"team","team":{"slug":"docs"}}`), []string{inTeam}},
 		{"a team delivery names no team", "acme", "", accountDelivery("team", `{"action":"edited"}`), nil},
 		{"a property is defined", "acme", "", accountDelivery("custom_property", `{"action":"created"}`), []string{schema}},
 		{"a property is promoted", "acme", "", accountDelivery("custom_property", `{"action":"promoted_to_enterprise"}`), []string{schema}},

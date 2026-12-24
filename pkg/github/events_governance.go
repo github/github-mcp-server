@@ -190,8 +190,8 @@ func governanceScope(level, owner, repo, org, enterprise string) string {
 func governanceScopeSchemas(levels []string) map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
 		"level":      acctEnumSchema("Where it is configured; repository needs owner and repo, organization needs org, enterprise needs enterprise", levels),
-		"owner":      stringSchema("Repository owner, for the repository level"),
-		"repo":       stringSchema("Repository name, for the repository level"),
+		"owner":      withMCPHeader(stringSchema("Repository owner, for the repository level"), "owner"),
+		"repo":       withMCPHeader(stringSchema("Repository name, for the repository level"), "repo"),
 		"org":        stringSchema("Organization login, for the organization level"),
 		"enterprise": stringSchema("Enterprise slug, for the enterprise level"),
 	}
@@ -229,8 +229,8 @@ var (
 		Description: "The rules of a repository's or organization's rulesets were evaluated against a push, which passed, failed or bypassed them. Reading rule suites needs administrator access. Suites older than the API's history for the gap since the last poll (a month) cannot be recovered.",
 		InputSchema: objectSchema(map[string]*jsonschema.Schema{
 			"level":  acctEnumSchema("Where the pushes happen; repository needs owner and repo, organization needs org", ruleSuiteLevels),
-			"owner":  stringSchema("Repository owner, for the repository level"),
-			"repo":   stringSchema("Repository name, for the repository level"),
+			"owner":  withMCPHeader(stringSchema("Repository owner, for the repository level"), "owner"),
+			"repo":   withMCPHeader(stringSchema("Repository name, for the repository level"), "repo"),
 			"org":    stringSchema("Organization login, for the organization level"),
 			"result": acctEnumSchema("Only report suites with this result", ruleSuiteResults),
 		}, "level"),
@@ -280,8 +280,8 @@ var (
 		Title:       "Repository custom property values changed",
 		Description: "A custom property value of a repository was set, changed or unset.",
 		InputSchema: objectSchema(map[string]*jsonschema.Schema{
-			"owner": stringSchema("Repository owner"),
-			"repo":  stringSchema("Repository name"),
+			"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+			"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 		}, "owner", "repo"),
 		PayloadSchema: objectSchema(map[string]*jsonschema.Schema{
 			"owner":         stringSchema("Repository owner"),
@@ -347,7 +347,9 @@ func newRulesetSource() setSource[RulesetChangedArgs] {
 			case setChanged:
 				data.Action, data.Enforcement = RulesetUpdated, ruleset.Enforcement
 				at = ruleset.UpdatedAt
-				eventID += "updated:" + formatUnix(at)
+				// updated_at has a resolution of a second, so two edits within
+				// one need the batch to tell their occurrences apart.
+				eventID += "updated:" + formatUnix(at) + ":" + strconv.FormatInt(b.Number, 10)
 			default:
 				data.Action = RulesetDeleted
 				eventID += "deleted"
@@ -363,6 +365,11 @@ const (
 	ruleSuitePagesPerPoll = 5
 	// ruleSuiteHistory is how far back the API lists rule suites.
 	ruleSuiteHistory = 30 * 24 * time.Hour
+	// ruleSuiteSettling is how long after its push a rule suite is assumed to
+	// be listed. A poll that has read everything moves its position up to this
+	// far behind GitHub's clock, so a feed that stays quiet keeps its position
+	// within what the API lists.
+	ruleSuiteSettling = 10 * time.Minute
 )
 
 // ruleSuite is a listed rule suite.
@@ -437,14 +444,26 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 	}
 
 	var state accountFeedState
-	if err := json.Unmarshal(req.State, &state); err != nil || state.T < 0 || len(state.IDs) > maxAccountFeedTies {
+	if err := json.Unmarshal(req.State, &state); err != nil || !state.valid() || state.S != 0 {
 		return events.PollResult{}, events.InvalidParams("cursor does not match these rule suites")
 	}
 
 	period, covered := ruleSuiteTimePeriod(time.Since(time.Unix(state.T, 0)))
-	suites, _, _, more, err := accountsListAll[ruleSuite](ctx, client, accountsPath(path, append(slices.Clone(query), "time_period", period)...), ruleSuitePagesPerPoll, "listing rule suites", "rule suites", false)
+	suites, first, _, more, err := accountsListAll[ruleSuite](ctx, client, accountsPath(path, append(slices.Clone(query), "time_period", period)...), ruleSuitePagesPerPoll, "listing rule suites", "rule suites", false)
 	if err != nil {
 		return events.PollResult{}, err
+	}
+	// Suites are listed newest first, so pages left unread only hold anything
+	// not yet consumed if what was read does not reach back past the position.
+	gap := more
+	if more {
+		oldest := suites[0].PushedAt
+		for _, suite := range suites {
+			if suite.PushedAt.Before(oldest) {
+				oldest = suite.PushedAt
+			}
+		}
+		gap = oldest.Unix() >= state.T
 	}
 	fresh := suites[:0]
 	for _, suite := range suites {
@@ -461,7 +480,7 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 		floor = time.Now().Add(-req.MaxAge)
 	}
 	scope := governanceScope(args.Level, args.Owner, args.Repo, args.Org, "")
-	result := events.PollResult{Truncated: more || !covered}
+	result := events.PollResult{Truncated: gap || !covered}
 	for _, suite := range fresh {
 		switch {
 		case !floor.IsZero() && suite.PushedAt.Before(floor):
@@ -484,6 +503,19 @@ func (p *restRuleSuitePoller) poll(ctx context.Context, args RuleSuiteEvaluatedA
 			break
 		}
 		state.consume(strconv.FormatInt(suite.ID, 10), suite.PushedAt)
+	}
+	if !result.HasMore && !gap {
+		// Everything listed has been consumed, so the position may move on to
+		// the present. Without that, a feed that stays quiet would age until
+		// the API no longer lists back to its position, and every poll would
+		// say so.
+		at := first.Date
+		if at.IsZero() {
+			at = time.Now()
+		}
+		if settled := at.Add(-ruleSuiteSettling).Unix(); settled > state.T {
+			state = accountFeedState{T: settled}
+		}
 	}
 	result.State = encodeEventState(state)
 	return result, nil

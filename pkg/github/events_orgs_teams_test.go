@@ -155,6 +155,76 @@ func TestOrgsThatDoNotExistCannotBeWatched(t *testing.T) {
 	}
 }
 
+func TestInvitationsThatBecomeUnreadableAreNotReportedAsClosed(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{"forbidden": http.StatusForbidden, "missing": http.StatusNotFound} {
+		t.Run(name, func(t *testing.T) {
+			f, reg := acctRegistry(t)
+			members := func(items ...any) { f.list("orgs/acme/members", items...).filter = acctRoleFilter("admin") }
+			members(acctMember(1, "ada", false))
+			f.list("orgs/acme/invitations", acctInvitation(900, "linus", "direct_member"))
+			sub := subscribe(t, reg, EventOrgsMembershipChanged, map[string]any{"org": "acme"})
+
+			f.fail("orgs/acme/invitations", status)
+			members(acctMember(1, "ada", false), acctMember(2, "grace", false))
+			out := sub.poll(0, 0)
+			assert.Equal(t, []OrgsMembershipChangedData{{Org: "acme", Action: MembershipAdded, UserID: 2, Login: "grace", Role: "member"}}, acctData[OrgsMembershipChangedData](t, out),
+				"the member is reported and the invitation that cannot be seen is not taken to be closed")
+			assert.Empty(t, sub.poll(0, 0).Events)
+
+			// Once they can be read again, what happened to them meanwhile is.
+			f.list("orgs/acme/invitations")
+			out = sub.poll(0, 0)
+			assert.Equal(t, []OrgsMembershipChangedData{{Org: "acme", Action: MembershipInvitationClosed, InvitationID: 900, Role: "member"}}, acctData[OrgsMembershipChangedData](t, out))
+		})
+	}
+}
+
+func TestMembershipOfAnOrganizationAndTeamTogetherIsBoundedAsOne(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	var members, invitations []any
+	for i := range 600 {
+		members = append(members, acctMember(int64(i+1), "u"+strconv.Itoa(i+1), false))
+	}
+	for i := range 450 {
+		invitations = append(invitations, acctInvitation(int64(1000+i), "i"+strconv.Itoa(i), "direct_member"))
+	}
+	f.list("orgs/acme/members", members...)
+	f.list("orgs/acme/invitations", invitations[:300]...)
+	sub := subscribe(t, reg, EventOrgsMembershipChanged, map[string]any{"org": "acme"})
+
+	f.list("orgs/acme/invitations", invitations...)
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err, "600 members and 450 invitations are more than the 1000 that can be tracked")
+	code, data := rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeResourceExhausted), code)
+	assert.Contains(t, data, "tracked_set_size")
+}
+
+func TestATeamThatIsDeletedHasItsMembersInvitationsAndRepositoriesRemoved(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	f.list("orgs/acme/teams/core/members", acctMember(1, "ada", true), acctMember(2, "grace", false)).filter = acctRoleFilter("maintainer")
+	f.list("orgs/acme/teams/core/invitations", acctInvitation(70, "linus", "direct_member"))
+	f.list("orgs/acme/teams/core/repos", acctTeamRepo(100, "acme/widgets", "write"))
+	members := subscribe(t, reg, EventTeamsMembershipChanged, map[string]any{"org": "acme", "team_slug": "core"})
+	repos := subscribe(t, reg, EventTeamsRepositoryChanged, map[string]any{"org": "acme", "team_slug": "core"})
+
+	for _, path := range []string{"orgs/acme/teams/core/members", "orgs/acme/teams/core/invitations", "orgs/acme/teams/core/repos"} {
+		f.remove(path)
+	}
+	assert.ElementsMatch(t, []TeamsMembershipChangedData{
+		{Org: "acme", TeamSlug: "core", Action: MembershipRemoved, UserID: 1, Role: "maintainer"},
+		{Org: "acme", TeamSlug: "core", Action: MembershipRemoved, UserID: 2, Role: "member"},
+		{Org: "acme", TeamSlug: "core", Action: MembershipInvitationClosed, InvitationID: 70},
+	}, acctData[TeamsMembershipChangedData](t, members.poll(0, 0)), "the poll reports the removals, not that the team is not found")
+	assert.Equal(t, []TeamsRepositoryChangedData{{Org: "acme", TeamSlug: "core", Action: TeamRepositoryRemoved, RepositoryID: 100}},
+		acctData[TeamsRepositoryChangedData](t, repos.poll(0, 0)))
+	assert.Empty(t, members.poll(0, 0).Events)
+	assert.Empty(t, repos.poll(0, 0).Events)
+}
+
 func acctMyOrg(id int64, login, state, role string) map[string]any {
 	return map[string]any{"state": state, "role": role, "organization": map[string]any{"id": id, "login": login}}
 }
@@ -236,7 +306,7 @@ func TestTeamMembershipReportsMembersMaintainersAndInvitations(t *testing.T) {
 	assert.ElementsMatch(t, []TeamsMembershipChangedData{
 		{Org: "acme", TeamSlug: "core", Action: MembershipRoleChanged, UserID: 1, Login: "ada", Role: "member"},
 		{Org: "acme", TeamSlug: "core", Action: MembershipAdded, UserID: 2, Login: "grace", Role: "maintainer"},
-		{Org: "acme", TeamSlug: "core", Action: MembershipInvited, InvitationID: 70, Login: "linus", Role: "member"},
+		{Org: "acme", TeamSlug: "core", Action: MembershipInvited, InvitationID: 70, Login: "linus"},
 	}, acctData[TeamsMembershipChangedData](t, out))
 	for _, e := range out.Events {
 		assertMatchesSchema(t, TeamsMembershipChangedContract.Definition.PayloadSchema, e.Data)

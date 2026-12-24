@@ -2,12 +2,14 @@ package github
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -61,20 +63,68 @@ func TestSetDifferencesComeInAStableOrder(t *testing.T) {
 
 func TestTheSpillStoreIsBoundedAndTiedToTheSubscription(t *testing.T) {
 	t.Parallel()
-	store := &setSpill{entries: map[string]*spilledSet{}}
-	first := store.put("a", setSnapshot{"1": 0})
+	store := newSetSpill()
+	first := store.put("caller", "a", setSnapshot{"1": 0})
 	snapshot, held := store.get(first, "a")
 	assert.True(t, held)
 	assert.Equal(t, setSnapshot{"1": 0}, snapshot)
 	_, held = store.get(first, "b")
 	assert.False(t, held, "another subscription cannot read the set, even with the reference")
 
-	for range maxSpilledSnapshots {
-		store.put("a", setSnapshot{"1": 0})
+	for i := range maxSpilledSnapshots {
+		store.put(fmt.Sprintf("caller-%d", i), "a", setSnapshot{"1": 0})
 	}
 	_, held = store.get(first, "a")
 	assert.False(t, held, "the oldest set is evicted once the store is full")
 	assert.LessOrEqual(t, len(store.entries), maxSpilledSnapshots)
+}
+
+func TestTheSpillStoreEvictsTheLeastRecentlyUsedAndLimitsEachCaller(t *testing.T) {
+	t.Parallel()
+	store := newSetSpill()
+	kept := store.put("quiet", "a", setSnapshot{"1": 0})
+	touched := store.put("quiet", "a", setSnapshot{"2": 0})
+	for range 2 * maxSpilledSnapshotsPerCaller {
+		store.put("busy", "b", setSnapshot{"1": 0})
+		_, held := store.get(touched, "a")
+		require.True(t, held)
+	}
+	assert.Equal(t, maxSpilledSnapshotsPerCaller, store.callers["busy"].snapshots, "a caller who polls a great deal is held to its share")
+	assert.Equal(t, 2, store.callers["quiet"].snapshots, "and does not push out another's positions")
+
+	// Past that, the store as a whole is what runs out.
+	for i := range maxSpilledSnapshots {
+		store.put(fmt.Sprintf("caller-%d", i), "c", setSnapshot{"1": 0})
+		_, held := store.get(touched, "a")
+		require.True(t, held)
+	}
+	_, held := store.get(kept, "a")
+	assert.False(t, held, "the set least recently used is the one to go")
+	assert.LessOrEqual(t, store.order.Len(), maxSpilledSnapshots)
+	items := newSetSpill()
+	big := setSnapshot{}
+	for i := range 40_000 {
+		big[strconv.Itoa(i)] = 0
+	}
+	for range 4 {
+		items.put("heavy", "a", big)
+	}
+	assert.LessOrEqual(t, items.callers["heavy"].items, maxSpilledItemsPerCaller)
+}
+
+func TestASnapshotCannotClaimMoreEntriesThanItHolds(t *testing.T) {
+	// Not parallel: it measures what the process allocates.
+	cursor := binary.AppendUvarint([]byte{snapshotNumeric}, maxSpilledItems)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := decodeSetSnapshot(cursor)
+	runtime.ReadMemStats(&after)
+	require.ErrorIs(t, err, errSnapshotCorrupt)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "the claimed size is not allocated for")
+
+	_, err = decodeSetSnapshot([]byte{snapshotNumeric, 0})
+	assert.NoError(t, err, "an empty snapshot is still valid")
 }
 
 func followerAccounts(n int, spacing int64) []any {

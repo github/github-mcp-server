@@ -197,6 +197,79 @@ func TestInboxUpdatedReadsEveryPageAndKeepsThreadsOfTheSameSecondApart(t *testin
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
 
+func TestInboxUpdatedDeliversEveryThreadOfASecondWithMoreThanItRemembers(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.setClock(t0)
+	acctInbox(f, "notifications")
+	sub := subscribe(t, reg, EventNotificationsInboxUpdated, map[string]any{})
+
+	same := t0.Add(5 * time.Second)
+	var items []any
+	for i := 1; i <= 2*maxAccountFeedTies+1; i++ {
+		items = append(items, acctNotification(strconv.Itoa(i), "mention", "Issue", i, same))
+	}
+	acctInbox(f, "notifications", items...)
+
+	seen := map[string]int{}
+	for range 5 {
+		out := sub.poll(maxAccountFeedTies, 0)
+		for _, thread := range notificationThreads(t, out) {
+			seen[thread]++
+		}
+		if !out.HasMore {
+			break
+		}
+	}
+	assert.Len(t, seen, 2*maxAccountFeedTies+1, "every thread is delivered")
+	for thread, n := range seen {
+		assert.Equal(t, 1, n, "thread %s is delivered once", thread)
+	}
+}
+
+func TestInboxUpdatedDrainsABacklogWithRevalidatedReads(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	f.setClock(t0)
+	acctInbox(f, "notifications").pollSecs = 60
+	sub := subscribe(t, reg, EventNotificationsInboxUpdated, map[string]any{})
+
+	var items []any
+	for i := 1; i <= 5; i++ {
+		items = append(items, acctNotification(strconv.Itoa(i), "mention", "Issue", i, t0.Add(time.Duration(i)*time.Second)))
+	}
+	acctInbox(f, "notifications", items...).pollSecs = 60
+	f.take()
+
+	var threads []string
+	for {
+		out := sub.poll(2, 0)
+		threads = append(threads, notificationThreads(t, out)...)
+		if !out.HasMore {
+			break
+		}
+		require.Less(t, len(threads), 5)
+	}
+	assert.Equal(t, []string{"1", "2", "3", "4", "5"}, threads)
+
+	requests := f.take()
+	require.Len(t, requests, 3)
+	assert.Equal(t, http.StatusOK, requests[0].Status)
+	for _, r := range requests[1:] {
+		assert.Equal(t, http.StatusNotModified, r.Status, "the polls that finish a backlog ask for what the first read, so GitHub answers 304")
+	}
+	assert.Equal(t, requests[0].Query.Get("since"), requests[2].Query.Get("since"))
+
+	// Once the backlog is gone the position is where it ended and the next
+	// read asks from there.
+	assert.Empty(t, sub.poll(2, 0).Events)
+	last := f.take()
+	require.Len(t, last, 1)
+	assert.NotEqual(t, requests[0].Query.Get("since"), last[0].Query.Get("since"))
+}
+
 func TestInboxUpdatedSaysWhenItCouldNotReadEverything(t *testing.T) {
 	t.Parallel()
 	f, reg := acctRegistry(t)

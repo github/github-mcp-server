@@ -40,11 +40,12 @@ const (
 	accountSubjectPropertyDefinitions = "governance:property-definitions"
 	accountSubjectOrgMembers          = "orgs:members"
 	accountSubjectTeams               = "teams:list"
+	// accountSubjectTeamMembers is shared by every team in an organization: a
+	// team's members include those of its child teams, so a change to one
+	// team's membership can change the membership of its ancestors, which a
+	// delivery does not name.
+	accountSubjectTeamMembers = "teams:members"
 )
-
-func accountSubjectTeamMembers(slug string) string {
-	return "teams:members:" + strings.ToLower(slug)
-}
 
 func accountSubjectTeamRepositories(slug string) string {
 	return "teams:repositories:" + strings.ToLower(slug)
@@ -65,7 +66,7 @@ func init() {
 			},
 			EventTeamsMembershipChanged: func(sub events.Subscription) (string, string, string, bool) {
 				args, ok := sub.Arguments.(TeamsMembershipChangedArgs)
-				return args.Org, "", accountSubjectTeamMembers(args.TeamSlug), ok
+				return args.Org, "", accountSubjectTeamMembers, ok
 			},
 			EventTeamsRepositoryChanged: func(sub events.Subscription) (string, string, string, bool) {
 				args, ok := sub.Arguments.(TeamsRepositoryChangedArgs)
@@ -129,8 +130,8 @@ func accountDeliverySubjects(d webhookforward.Delivery) []string {
 			return []string{accountSubjectOrgMembers}
 		}
 	case webhookMembership:
-		if slices.Contains([]string{"added", "removed"}, payload.Action) && payload.Team.Slug != "" {
-			return []string{accountSubjectTeamMembers(payload.Team.Slug)}
+		if slices.Contains([]string{"added", "removed"}, payload.Action) {
+			return []string{accountSubjectTeamMembers}
 		}
 	case webhookTeam:
 		return accountTeamSubjects(payload.Action, payload.Team.Slug)
@@ -139,19 +140,20 @@ func accountDeliverySubjects(d webhookforward.Delivery) []string {
 }
 
 // accountTeamSubjects names what a team delivery changed. An edit can change
-// the permission a team has on its repositories, and a deletion removes the
-// team's members and repositories along with it.
+// the permission a team has on its repositories and, by moving the team, the
+// members of its ancestors; a deletion removes the team's repositories and
+// members along with it, and its child teams' too.
 func accountTeamSubjects(action, slug string) []string {
 	if slug == "" {
 		return nil
 	}
 	switch action {
 	case "created":
-		return []string{accountSubjectTeams}
+		return []string{accountSubjectTeams, accountSubjectTeamMembers}
 	case "edited":
-		return []string{accountSubjectTeams, accountSubjectTeamRepositories(slug)}
+		return []string{accountSubjectTeams, accountSubjectTeamMembers, accountSubjectTeamRepositories(slug)}
 	case "deleted":
-		return []string{accountSubjectTeams, accountSubjectTeamMembers(slug), accountSubjectTeamRepositories(slug)}
+		return []string{accountSubjectTeams, accountSubjectTeamMembers, accountSubjectTeamRepositories(slug)}
 	case "added_to_repository", "removed_from_repository":
 		return []string{accountSubjectTeamRepositories(slug)}
 	}

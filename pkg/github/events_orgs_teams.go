@@ -433,27 +433,36 @@ type membershipPeople struct {
 	privilegedPath string
 	privilegedRole string
 	invitationPath string
+	// invitationRole is whether an invitation's role is the role it offers. A
+	// team invitation's is the person's role in the organization, which says
+	// nothing of their role in the team, so it is not reported.
+	invitationRole bool
 	what           string
 	target         string
 }
 
 func (m membershipPeople) fetch(ctx context.Context, client *gogithub.Client) (setFetched, error) {
-	read := func(path, what string) ([]*gogithub.User, accountsPage, bool, error) {
-		users, first, found, more, err := accountsListAll[*gogithub.User](ctx, client, path, maxTrackedSetPages, "listing "+what, m.target, false)
+	read := func(path string, allowMissing bool) ([]*gogithub.User, accountsPage, bool, error) {
+		users, first, found, more, err := accountsListAll[*gogithub.User](ctx, client, path, maxTrackedSetPages, "listing "+m.what, m.target, allowMissing)
 		if err == nil && more {
 			err = errSetTooLarge(m.what)
 		}
 		return users, first, found, err
 	}
-	people, first, _, err := read(m.peoplePath, m.what)
+	// What is watched can be gone: a deleted team's members are listed as not
+	// found. That is for the poller to read as everyone having left.
+	people, first, found, err := read(m.peoplePath, true)
 	if err != nil {
 		return setFetched{}, err
+	}
+	if !found {
+		return setFetched{Missing: true, PollHint: first.PollInterval}, nil
 	}
 	entries := make(map[string]setEntry, len(people))
 	for _, user := range people {
 		entries[membershipKey(user.GetID(), false)] = setEntry{Version: membershipVersion("active", "member"), Info: user.GetLogin()}
 	}
-	privileged, _, _, err := read(m.privilegedPath, m.what)
+	privileged, _, _, err := read(m.privilegedPath, false)
 	if err != nil {
 		return setFetched{}, err
 	}
@@ -465,19 +474,35 @@ func (m membershipPeople) fetch(ctx context.Context, client *gogithub.Client) (s
 		}
 	}
 
-	invitations, _, _, more, err := accountsListAll[membershipInvitation](ctx, client, m.invitationPath, maxTrackedSetPages, "listing invitations", m.target, true)
+	var unobserved func(key string) bool
+	invitations, _, listed, more, err := accountsListAll[membershipInvitation](ctx, client, m.invitationPath, maxTrackedSetPages, "listing invitations", m.target, true)
 	switch {
-	case err != nil && (isForbiddenEventError(err) || isMissingEventError(err)):
-		invitations = nil
-	case err != nil:
+	case err != nil && !isForbiddenEventError(err) && !isMissingEventError(err):
 		return setFetched{}, err
-	case more:
+	case err == nil && more:
 		return setFetched{}, errSetTooLarge(m.what)
+	case err != nil || !listed:
+		// Only owners and maintainers can list invitations. Those that were
+		// pending when the list was last readable stay pending until it is.
+		invitations = nil
+		unobserved = func(key string) bool {
+			_, invitation := parseMembershipKey(key)
+			return invitation
+		}
 	}
 	for _, invitation := range invitations {
-		entries[membershipKey(invitation.ID, true)] = setEntry{Version: membershipVersion("pending", invitation.Role), Info: invitation.Login}
+		role := invitation.Role
+		if !m.invitationRole {
+			role = ""
+		}
+		entries[membershipKey(invitation.ID, true)] = setEntry{Version: membershipVersion("pending", role), Info: invitation.Login}
 	}
-	return setFetched{Entries: entries, PollHint: first.PollInterval}, nil
+	// The members and the invitations are each read up to the limit, so the
+	// two together can pass it.
+	if len(entries) > maxTrackedSetPages*accountsPerPage {
+		return setFetched{}, errSetTooLarge(m.what)
+	}
+	return setFetched{Entries: entries, Unobserved: unobserved, PollHint: first.PollInterval}, nil
 }
 
 // membershipParts are the fields of a membership occurrence that the
@@ -518,6 +543,7 @@ func orgMembersPeople(org string) membershipPeople {
 		privilegedPath: accountsPath(base+"members", "role", "admin"),
 		privilegedRole: "admin",
 		invitationPath: base + "invitations",
+		invitationRole: true,
 		what:           "the organization's membership",
 		target:         "organization",
 	}
@@ -777,14 +803,16 @@ func newTeamsRepositorySource() setSource[TeamsRepositoryChangedArgs] {
 	return setSource[TeamsRepositoryChangedArgs]{
 		fetch: func(ctx context.Context, client *gogithub.Client, args TeamsRepositoryChangedArgs) (setFetched, error) {
 			path := fmt.Sprintf("orgs/%s/teams/%s/repos", accountsSegments(args.Org, args.TeamSlug)...)
-			entries, first, _, err := accountsReadSet(ctx, client, path, "the team's repositories", "listing team repositories", "team", false,
+			entries, first, found, err := accountsReadSet(ctx, client, path, "the team's repositories", "listing team repositories", "team", true,
 				func(r teamRepository) (string, setEntry, bool) {
 					return strconv.FormatInt(r.ID, 10), setEntry{Version: fingerprint24(r.permission()), Info: r}, r.ID > 0
 				})
 			if err != nil {
 				return setFetched{}, err
 			}
-			return setFetched{Entries: entries, PollHint: first.PollInterval}, nil
+			// A deleted team's repositories are listed as not found, which is
+			// the team having none.
+			return setFetched{Entries: entries, Missing: !found, PollHint: first.PollInterval}, nil
 		},
 		occur: func(args TeamsRepositoryChangedArgs, c setChange, b setBatch) (events.Occurrence, bool) {
 			repoID, _ := parseSetKey(c.Key)

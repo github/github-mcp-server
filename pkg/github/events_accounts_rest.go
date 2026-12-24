@@ -1,17 +1,21 @@
 package github
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	gogithub "github.com/google/go-github/v92/github"
@@ -44,13 +48,13 @@ type accountsCachedResponse struct {
 }
 
 // accountsConditionalCache remembers the latest successful response per URL,
-// least recently used first out. It is process-wide and holds no credentials.
+// least recently used first out. It holds no credentials.
 //
 // A cached body is only ever served when GitHub answers 304 to a request that
 // carried its validators, so serving it is exactly as safe as reading it again:
 // GitHub decides, for the caller's own credentials, that the content is
-// unchanged. Entries are also scoped to the caller's token, so one caller's
-// validators are never sent on another's behalf.
+// unchanged. Entries are also scoped to the caller, so one caller's validators
+// are never sent on another's behalf; see accountsCacheFor.
 type accountsConditionalCache struct {
 	mu    sync.Mutex
 	order *list.List // of *accountsCachedResponse, most recent first
@@ -120,17 +124,40 @@ type accountsPage struct {
 	Revalidated bool
 }
 
-// accountsCacheKey keys a remembered response by URL and by the caller. Callers
-// that share a process, as on a multi-user HTTP server, then never share
-// validators or bodies; a single-user server has no token in its context and
-// one scope.
-func accountsCacheKey(ctx context.Context, rawURL string) string {
+// accountsScope names the caller by a hash of its token, or is empty when the
+// context carries none, as it does on a single-user server.
+func accountsScope(ctx context.Context) string {
 	info, ok := ghcontext.GetTokenInfo(ctx)
 	if !ok || info == nil || info.Token == "" {
-		return rawURL
+		return ""
 	}
 	sum := sha256.Sum256([]byte(info.Token))
-	return hex.EncodeToString(sum[:8]) + "|" + rawURL
+	return hex.EncodeToString(sum[:8])
+}
+
+// accountsClientCaches holds the caches of callers that have no token in their
+// context, one per client, and so never shared between clients. They go away
+// with their client.
+var accountsClientCaches sync.Map // weak.Pointer[gogithub.Client] to *accountsConditionalCache
+
+// accountsCacheFor returns the cache a caller's responses are remembered in,
+// and the scope that keys them. Callers whose token is known share the
+// process-wide cache, apart by token. A caller whose token is not known is
+// told apart by its client, which carries its credentials, so independently
+// authenticated clients in one process never share validators or bodies.
+func accountsCacheFor(ctx context.Context, client *gogithub.Client) (*accountsConditionalCache, string) {
+	if scope := accountsScope(ctx); scope != "" {
+		return accountsHTTPCache, scope
+	}
+	key := weak.Make(client)
+	if cache, ok := accountsClientCaches.Load(key); ok {
+		return cache.(*accountsConditionalCache), ""
+	}
+	cache, loaded := accountsClientCaches.LoadOrStore(key, newAccountsConditionalCache())
+	if !loaded {
+		runtime.AddCleanup(client, func(key weak.Pointer[gogithub.Client]) { accountsClientCaches.Delete(key) }, key)
+	}
+	return cache.(*accountsConditionalCache), ""
 }
 
 // accountsFetch GETs path, relative to the API base URL, into out, as a
@@ -142,8 +169,12 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 	if err != nil {
 		return accountsPage{}, false, err
 	}
-	key := accountsCacheKey(ctx, req.URL.String())
-	cached, haveCached := accountsHTTPCache.get(key)
+	cache, scope := accountsCacheFor(ctx, client)
+	key := req.URL.String()
+	if scope != "" {
+		key = scope + "|" + key
+	}
+	cached, haveCached := cache.get(key)
 	if haveCached {
 		if cached.etag != "" {
 			req.Header.Set("If-None-Match", cached.etag)
@@ -162,16 +193,21 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 		switch {
 		case resp != nil && resp.Response != nil && resp.StatusCode == http.StatusNotModified && haveCached:
 			page := accountsPage{NextPage: cached.nextPage, PollInterval: cached.pollInterval, Date: accountsResponseDate(resp), Revalidated: true}
+			if resp.Header.Get("Link") != "" {
+				// A 304 can still carry a Link that moved, as when the list
+				// beyond this page grew.
+				page.NextPage = resp.NextPage
+			}
 			if pollInterval := accountsPollInterval(resp); pollInterval > 0 {
 				page.PollInterval = pollInterval
 			}
 			if err := json.Unmarshal(cached.body, out); err != nil {
-				accountsHTTPCache.forget(key)
+				cache.forget(key)
 				return accountsPage{}, false, err
 			}
 			return page, true, nil
 		case resp != nil && resp.Response != nil && resp.StatusCode == http.StatusNotFound && allowMissing:
-			accountsHTTPCache.forget(key)
+			cache.forget(key)
 			return accountsPage{Date: accountsResponseDate(resp), PollInterval: accountsPollInterval(resp)}, false, nil
 		}
 		return accountsPage{}, false, eventsAPIError(operation, target, resp, err)
@@ -183,7 +219,7 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 	}
 	etag, lastModified := resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
 	if etag != "" || lastModified != "" {
-		accountsHTTPCache.put(accountsCachedResponse{
+		cache.put(accountsCachedResponse{
 			key: key, etag: etag, lastModified: lastModified, body: raw,
 			nextPage: page.NextPage, pollInterval: page.PollInterval,
 		})
@@ -207,12 +243,43 @@ func accountsResponseDate(resp *gogithub.Response) time.Time {
 	return date.UTC()
 }
 
+// accountsItems is a page of a list. Most list endpoints answer with a bare
+// array; a few wrap it as {"total_count": n, "<name>": [...]}. Either is read,
+// so the pollers do not depend on which an endpoint, or a GitHub release,
+// uses.
+type accountsItems[T any] []T
+
+func (l *accountsItems[T]) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '{' {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &fields); err != nil {
+			return err
+		}
+		var wrapped []json.RawMessage
+		for _, field := range fields {
+			if trimmed := bytes.TrimSpace(field); len(trimmed) > 0 && trimmed[0] == '[' {
+				wrapped = append(wrapped, trimmed)
+			}
+		}
+		if len(wrapped) != 1 {
+			return fmt.Errorf("a list was expected, got an object with %d lists", len(wrapped))
+		}
+		data = wrapped[0]
+	}
+	var items []T
+	if err := json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+	*l = items
+	return nil
+}
+
 // accountsListAll reads a list page by page, accountsPerPage at a time, until
 // it ends or maxPages pages have been read. more reports that pages remain
 // unread. The first page's X-Poll-Interval is returned in the page.
 func accountsListAll[T any](ctx context.Context, client *gogithub.Client, path string, maxPages int, operation, target string, allowMissing bool) (items []T, first accountsPage, found bool, more bool, err error) {
 	for number := 1; number <= maxPages; number++ {
-		var batch []T
+		var batch accountsItems[T]
 		page, ok, err := accountsFetch(ctx, client, accountsPath(path, "per_page", strconv.Itoa(accountsPerPage), "page", strconv.Itoa(number)), &batch, operation, target, allowMissing && number == 1)
 		if err != nil {
 			return nil, accountsPage{}, false, false, err

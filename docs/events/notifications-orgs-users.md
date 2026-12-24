@@ -24,6 +24,13 @@ to the connection, so toolset selection, allowlists, exclusions, read-only mode
 and token-scope filtering apply as they do to tools. Enabling another tool of
 the toolset does not offer the event.
 
+An event follows the closest tool that reads the same kind of data, which is
+not always the same data: the organization events follow `search_orgs`, and
+the team events `get_teams` and `get_team_members`, although no tool lists an
+organization's members or invitations or a team's repositories. What an event
+reports is still bounded by the caller's own token: the API answers with what
+that token may read, and `403` or `404` otherwise.
+
 ### Notifications (`notifications` toolset)
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
@@ -52,6 +59,15 @@ The notifications API is built for polling and these pollers follow it:
 - The list is not ordered by time, so a poll asks for everything updated since
   the cursor's second and reads up to 5 pages. If more pages remain, the poll
   reports `truncated: true`.
+- While a backlog larger than `maxEvents` is being drained (`hasMore: true`),
+  every poll asks for the same URL, so the polls that finish it are `304`
+  revalidations of what the first one read. `hasMore` itself tells the client
+  to poll again at once, as it does for every event; the pace of `X-Poll-Interval`
+  applies to the polls after the backlog is drained.
+- Threads that share one second are told apart by ID. If more than 50 share the
+  newest second, the cursor remembers the 50 highest and a watermark below
+  them; a thread of that second with a lower ID than the watermark that only
+  shows up after the cursor has passed it is not reported.
 
 ### Organizations (`orgs` toolset)
 
@@ -64,7 +80,12 @@ An accepted invitation is reported as `invitation_closed` for the invitation and
 `added` for the new member, in one poll. `login` is not set for `removed`, as the
 person is no longer listed. Pending invitations are visible only to organization
 owners; for anyone else the invitation list is skipped and only members are
-reported.
+reported. If the invitation list stops being readable after a subscription has
+started (a permission change, say), the invitations that were pending stay
+pending, and are reported again only once the list can be read and shows what
+happened to them. Members and invitations together count towards the 1000
+entries that can be tracked. A deleted organization, like a deleted team, reads
+as everyone having left.
 
 ### Teams (`context` toolset)
 
@@ -78,6 +99,16 @@ reported.
 `teams.team.changed` reports a team edit (name, description, privacy,
 notification setting, permission or parent) as `updated`. Members of child teams
 count as members of the parent, as in the API.
+
+`teams.membership.changed` reports `role` for members and for a person added or
+removed, but not for an invitation: the role the API gives a team invitation is
+the person's role in the organization, which says nothing of their role in the
+team. When a team is deleted, its members, its invitations and its repositories
+are listed as not found; the next poll of `teams.membership.changed` and
+`teams.repository.changed` reports every one of them as removed or closed
+instead of failing with `NotFound` (the first poll of a team that does not
+exist still fails). Any `404` reads this way, including one for a team the
+caller can no longer see.
 
 ### Users (`users` and `context` toolsets)
 
@@ -97,7 +128,7 @@ no longer be found by login, and the subscription then fails with `NotFound`.
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
 |-------|------------------------|-------------------|-----------|------------|--------|
-| `governance.ruleset.changed` | `level` (`repository`, `organization`, `enterprise`) with `owner` and `repo`, `org` or `enterprise` | `level`, `scope`, `ruleset_id`, `action` (`created`, `updated`, `deleted`), `enforcement` | `ruleset:<id>:created:<created_at unix>`, `ruleset:<id>:updated:<updated_at unix>`, `ruleset:<id>:deleted` | `repository_ruleset_read` | `GET /repos/{owner}/{repo}/rulesets?includes_parents=false`, `/orgs/{org}/rulesets`, `/enterprises/{enterprise}/rulesets` |
+| `governance.ruleset.changed` | `level` (`repository`, `organization`, `enterprise`) with `owner` and `repo`, `org` or `enterprise` | `level`, `scope`, `ruleset_id`, `action` (`created`, `updated`, `deleted`), `enforcement` | `ruleset:<id>:created:<created_at unix>`, `ruleset:<id>:updated:<updated_at unix>:<batch>`, `ruleset:<id>:deleted` | `repository_ruleset_read` | `GET /repos/{owner}/{repo}/rulesets?includes_parents=false`, `/orgs/{org}/rulesets`, `/enterprises/{enterprise}/rulesets` |
 | `governance.rule_suite.evaluated` | `level` (`repository`, `organization`) with `owner` and `repo` or `org`, optional `result` (`pass`, `fail`, `bypass`) | `level`, `scope`, `rule_suite_id`, `result`, `evaluation_result`, `before_sha`, `after_sha`, `repository_id`, `repository`, `actor_id` | `rule-suite:<id>` | `repository_ruleset_read` | `GET …/rulesets/rule-suites` with `time_period` chosen from the cursor's age |
 | `governance.custom_property.changed` | `level` (`organization`, `enterprise`) with `org` or `enterprise` | `level`, `scope`, `property_name`, `action` (`created`, `updated`, `deleted`) | `custom-property:<scope>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /orgs/{org}/properties/schema`, `/enterprises/{enterprise}/properties/schema` |
 | `governance.repository_properties.changed` | `owner`, `repo` | `owner`, `repo`, `property_name`, `action` (`set`, `updated`, `unset`) | `repo-property:<owner/repo>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /repos/{owner}/{repo}/properties/values` |
@@ -105,6 +136,26 @@ no longer be found by login, and the subscription then fails with `NotFound`.
 A repository is watched for the rulesets defined on it. Rulesets it inherits
 from its organization are watched at the organization level. Reading rule
 suites needs administrator access.
+
+The enterprise ruleset list is not documented in the public REST description
+(only creating, reading, updating and deleting one ruleset are), and the
+repository's own tool reads it as an object, `{"total_count": n, "rulesets":
+[...]}`. The poller accepts that object or a bare array, and has not been run
+against a live enterprise.
+
+`updated_at` has a resolution of one second, so the batch number in the
+`eventId` of an `updated` occurrence is what tells two edits made within one
+second apart.
+
+`governance.rule_suite.evaluated` keeps a position in time. Suites are listed
+newest first, so when more suites are listed than a poll reads (5 pages), the
+poll is `truncated` only if the suites it read do not reach back past the
+position; pages that hold only suites already seen are not a gap. Once a poll
+has read everything listed, the position moves to ten minutes behind GitHub's
+clock, so a feed that stays quiet does not age out of the month the API lists.
+A suite that is listed more than ten minutes after its `pushed_at` could be
+missed once the position has moved past it. How soon after a push its suite is
+listed has not been measured.
 
 ```json
 {"name":"notifications.inbox.updated","arguments":{"reasons":["review_requested","mention"]},"cursor":null,"maxEvents":50}
@@ -138,12 +189,21 @@ exactly once however long ago it happened and however many polls were missed.
 - A cursor whose in-memory set is gone (a restart, eviction, or a request that
   reached another replica of a multi-instance HTTP deployment) restarts from the
   current set and the poll reports `truncated: true`: re-read state with a tool.
+- The in-memory sets are evicted least recently used first, and one caller (told
+  apart by a hash of its token) may hold at most 64 sets and 100000 entries of
+  the 256 sets and 250000 entries the process holds, so a caller that polls a
+  great deal evicts its own older sets before anyone else's.
+- A set that no longer exists is not an error after the subscription has
+  started: the members and repositories of a team that was deleted are reported
+  as removed.
 
 A poll that finds no change returns the same cursor and reads the API with
 conditional requests, so it usually costs a `304`. Responses are remembered per
-caller token (by a hash of it, on a server that sees tokens per request), and a
-remembered body is only used when GitHub answers `304` to a request carrying its
-validators.
+caller token (by a hash of it, on a server that sees tokens per request) or, on
+a server that does not, per client, so independently authenticated clients never
+share validators or bodies. A remembered body is only used when GitHub answers
+`304` to a request carrying its validators, and a `304` that carries a new
+`Link` header moves the list's next page with it.
 
 ## Webhook wake-up hints
 
@@ -168,7 +228,13 @@ events are polled exactly as without the flag.
 | `organization` (`member_added`, `member_invited`, `member_removed`) | organization hook | `orgs.membership.changed` |
 | `team` (`created`, `edited`, `deleted`) | organization hook | `teams.team.changed` |
 | `team` (`edited`, `deleted`, `added_to_repository`, `removed_from_repository`) | organization hook | `teams.repository.changed` for the team the delivery names |
-| `team` (`deleted`) and `membership` (`added`, `removed`) | organization hook | `teams.membership.changed` for the team the delivery names |
+| `team` (`created`, `edited`, `deleted`) and `membership` (`added`, `removed`) | organization hook | `teams.membership.changed` for every team of the organization, not only the one the delivery names |
+
+A team's members include those of its child teams, so a change to one team's
+membership, or moving or deleting a team, can change the members of its
+ancestors, which a delivery does not name. Those deliveries wake every
+`teams.membership.changed` subscription to the organization; each then reads
+its own team and reports only what differs.
 
 These are not forwarded, so their events are polled:
 
@@ -207,11 +273,16 @@ that did not happen:
 - **Same-second replay.** A notification updated in the same second a
   subscription began can be reported as an update once; the API's timestamps
   have one-second resolution.
+- **Late arrivals within a second.** When more than 50 notifications or rule
+  suites share the newest second, one that shows up later with an ID lower than
+  the ones already passed in that second is not reported.
 - **Rule suite history.** The API keeps a month of rule suites. A cursor older
   than that reports `truncated: true`.
 - **Invitations.** Pending organization invitations are visible to owners only
   and team invitations to maintainers; without access, only members are
-  reported.
+  reported, and invitations that were pending stay pending until the list can be
+  read again. An invitation first seen once access appears is reported as
+  `invited`.
 - **No names for leavers.** Members, followers, teams and repositories that
   left are reported by ID, because they are no longer listed.
 - **Reversals.** A change and its reversal between two polls, such as a member
