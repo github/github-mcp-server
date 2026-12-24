@@ -3,6 +3,7 @@ package github
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -14,6 +15,7 @@ type actionsStatusState struct {
 	actionsValidators
 	Status     string `json:"s"`
 	Conclusion string `json:"c,omitempty"`
+	Stream     string `json:"k"`
 	Revision   int64  `json:"r,omitempty"`
 }
 
@@ -24,6 +26,9 @@ func (s *actionsREST) statusPoller(name, resource, want string) events.Poller {
 		var state actionsStatusState
 		if req.State != nil && (json.Unmarshal(req.State, &state) != nil || state.Status == "" || state.Revision < 0) {
 			return events.PollResult{}, events.InvalidParams("cursor does not match this Actions resource")
+		}
+		if state.Stream == "" {
+			state.Stream = rand.Text()
 		}
 		client, err := s.client.resolve(ctx)
 		if err != nil {
@@ -61,18 +66,16 @@ func (s *actionsREST) statusPoller(name, resource, want string) events.Poller {
 			return result, nil
 		}
 		at := snapshot.UpdatedAt
-		switch snapshot.Status {
-		case "in_progress":
-			at = cmp.Or(at, snapshot.StartedAt)
-		case "completed":
-			at = cmp.Or(at, snapshot.CompletedAt)
+		if previous != snapshot.Status {
+			switch snapshot.Status {
+			case "in_progress":
+				at = cmp.Or(at, snapshot.StartedAt)
+			case "completed":
+				at = cmp.Or(at, snapshot.CompletedAt)
+			}
 		}
-		// Queued/waiting jobs have no transition timestamp. Use observation
-		// time, not the job creation time, and distinguish repeat transitions.
-		version := at.UnixNano()
 		if at.IsZero() {
 			at = time.Now()
-			version = state.Revision
 		}
 		if actionsTooOld(req, at) {
 			result.Truncated = true
@@ -82,8 +85,10 @@ func (s *actionsREST) statusPoller(name, resource, want string) events.Poller {
 		if name == EventCheckRunChanged || snapshot.Status == "completed" {
 			data.Conclusion = snapshot.Conclusion
 		}
+		// Snapshot APIs have no transition IDs. A revision identifies an
+		// observation within one cursor stream, even if timestamps repeat.
 		result.Events = []events.Occurrence{{
-			Name: name, EventID: fmt.Sprintf("%s:%d:%s:%s:%d", name, snapshot.ID, data.Status, data.Conclusion, version),
+			Name: name, EventID: fmt.Sprintf("%s:%d:%s:%s:%s:%d", name, snapshot.ID, data.Status, data.Conclusion, state.Stream, state.Revision),
 			Timestamp: at.UTC(), Data: data,
 		}}
 		return result, nil

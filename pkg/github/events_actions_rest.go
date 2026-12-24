@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -29,8 +30,16 @@ type actionsRead struct {
 	notModified bool
 }
 
-func (r actionsRead) interval() time.Duration {
-	return time.Duration(r.Interval) * time.Second
+func (v actionsValidators) interval() time.Duration {
+	return time.Duration(v.Interval) * time.Second
+}
+
+// Catch up immediately unless GitHub asks us to wait. A 304 on the latest
+// snapshot must not strand earlier records behind the cursor.
+func (v *actionsValidators) more(result *events.PollResult) {
+	v.ETag, v.Modified = "", ""
+	result.HasMore = true
+	result.NextPoll = v.interval()
 }
 
 type actionsREST struct {
@@ -39,9 +48,10 @@ type actionsREST struct {
 }
 
 type actionsReadCall struct {
-	done chan struct{}
-	read actionsRead
-	err  error
+	done     chan struct{}
+	read     actionsRead
+	err      error
+	canceled bool
 }
 
 // Concurrent interests in the same snapshot (e.g. four job transitions)
@@ -52,18 +62,29 @@ func (s *actionsREST) get(ctx context.Context, client *gogithub.Client, path, ta
 		path   string
 		actionsValidators
 	}{client, path, validators}
-	value, loaded := s.reads.LoadOrStore(key, &actionsReadCall{done: make(chan struct{})})
-	call := value.(*actionsReadCall)
-	if loaded {
+	var call *actionsReadCall
+	for {
+		if err := ctx.Err(); err != nil {
+			return actionsRead{}, err
+		}
+		value, loaded := s.reads.LoadOrStore(key, &actionsReadCall{done: make(chan struct{})})
+		call = value.(*actionsReadCall)
+		if !loaded {
+			call.read, call.err = readActions(ctx, client, path, target, validators)
+			call.canceled = ctx.Err() != nil && errors.Is(call.err, ctx.Err())
+			s.reads.Delete(key)
+			close(call.done)
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return actionsRead{}, ctx.Err()
 		case <-call.done:
 		}
-	} else {
-		call.read, call.err = readActions(ctx, client, path, target, validators)
-		s.reads.Delete(key)
-		close(call.done)
+		// Only the reader's own cancellation warrants a new shared read.
+		if !call.canceled {
+			break
+		}
 	}
 	if call.err != nil || call.read.notModified {
 		return call.read, call.err
@@ -101,10 +122,18 @@ func readActions(ctx context.Context, client *gogithub.Client, path, target stri
 	} else if modified := resp.Header.Get("Last-Modified"); modified != "" && len(modified) <= 64 {
 		validators.Modified = modified
 	}
-	if seconds, err := strconv.Atoi(resp.Header.Get("X-Poll-Interval")); err == nil && seconds > 0 && seconds <= 86400 {
+	if seconds := actionsPollInterval(resp.Header); seconds > 0 {
 		validators.Interval = seconds
 	}
 	return actionsRead{actionsValidators: validators, body: body.Bytes(), nextPage: resp.NextPage, notModified: unchanged}, nil
+}
+
+func actionsPollInterval(header http.Header) int {
+	seconds, err := strconv.Atoi(header.Get("X-Poll-Interval"))
+	if err != nil || seconds <= 0 || seconds > 86400 {
+		return 0
+	}
+	return seconds
 }
 
 func actionsPollResult(state any, read actionsRead, next time.Duration) events.PollResult {

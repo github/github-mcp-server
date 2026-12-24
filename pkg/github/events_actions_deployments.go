@@ -60,6 +60,9 @@ scan:
 			if read.notModified {
 				return result, nil
 			}
+		} else {
+			state.Interval = max(state.Interval, read.Interval)
+			result.NextPoll = max(result.NextPoll, read.interval())
 		}
 		for _, record := range batch {
 			if record.ID <= 0 || (args.DeploymentID != 0 && record.State == "") {
@@ -87,8 +90,7 @@ scan:
 			continue
 		}
 		if len(result.Events) == req.MaxEvents {
-			result.HasMore = true
-			state.actionsValidators = actionsValidators{}
+			state.more(&result)
 			break
 		}
 		state.ID = record.ID

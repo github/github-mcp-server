@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,7 +45,6 @@ func TestActionsEventDiscovery(t *testing.T) {
 		for _, key := range []string{"owner", "repo"} {
 			assert.Equal(t, key, d.InputSchema.Properties[key].Extra["x-mcp-header"], d.Name)
 		}
-		assert.Contains(t, registeredForwarding.targets, d.Name)
 	}
 }
 
@@ -85,6 +86,34 @@ func TestActionsConcurrentInterestsShareOnlyInflightReads(t *testing.T) {
 		synctest.Wait()
 		subscribe(t, reg, EventWorkflowJobQueued, actionsArgs("job_id"))
 		assert.EqualValues(t, 2, reads.Load(), "a later poll must revalidate access")
+	})
+}
+
+func TestActionsCanceledReaderDoesNotCancelOtherInterests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		httpClient, transport := NewMockHTTPClient()
+		transport.On("RoundTrip", mock.Anything).Run(func(args mock.Arguments) {
+			<-args.Get(0).(*http.Request).Context().Done()
+		}).Return(nil, context.Canceled).Once()
+		reg := restRegistry(t, mustNewGHClient(t, httpClient))
+		poll := func(ctx context.Context, name string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				_, err := reg.Poll(ctx, events.PollParams{
+					Name: name, Arguments: json.RawMessage(`{"owner":"fixture","repo":"widgets","job_id":7}`),
+				})
+				done <- err
+			}()
+			synctest.Wait()
+			return done
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		first := poll(ctx, EventWorkflowJobQueued)
+		other := poll(t.Context(), EventWorkflowJobCompleted)
+		transport.OnRequest("GET", "/repos/fixture/widgets/actions/jobs/7", actionsResponse(`{"id":7,"status":"queued"}`))
+		cancel()
+		assert.ErrorIs(t, <-first, context.Canceled)
+		assert.NoError(t, <-other)
 	})
 }
 
@@ -181,6 +210,81 @@ func TestActionsJobPollRevalidatesAndTracksOtherTransitions(t *testing.T) {
 	assert.Equal(t, int64(events.CodeForbidden), code)
 }
 
+func TestActionsCheckEditsUseObservationTimeAndDistinctRevisions(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	const path = "/repos/fixture/widgets/check-runs/7"
+	setConclusion := func(conclusion string, updatedAt *time.Time) {
+		api.fail(path, func(w http.ResponseWriter, _ *http.Request) {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+				"id": 7, "status": "completed", "completed_at": "2020-01-01T00:00:00Z",
+				"conclusion": conclusion, "updated_at": updatedAt,
+			}))
+		})
+	}
+	setConclusion("failure", nil)
+	sub := subscribe(t, restRegistry(t, client), EventCheckRunChanged, actionsArgs("check_run_id"))
+	start := time.Now()
+	setConclusion("success", nil)
+	replay := *sub
+	first := sub.poll(0, time.Minute)
+	require.Len(t, first.Events, 1)
+	assert.False(t, first.Truncated)
+	assert.False(t, first.Events[0].Timestamp.Before(start))
+	assert.Equal(t, ids(first.Events), ids(replay.poll(0, time.Minute).Events))
+	updated := start.UTC().Truncate(time.Second)
+	var changes []string
+	for _, conclusion := range []string{"failure", "success", "failure"} {
+		setConclusion(conclusion, &updated)
+		out := sub.poll(0, time.Minute)
+		require.Len(t, out.Events, 1)
+		assert.Equal(t, updated, out.Events[0].Timestamp)
+		changes = append(changes, out.Events[0].EventID)
+	}
+	assert.NotEqual(t, changes[0], changes[2])
+}
+
+func TestActionsJobIDsDistinguishCursorStreams(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	reg := restRegistry(t, client)
+	const path = "/repos/fixture/widgets/actions/jobs/7"
+	observe := func() string {
+		api.fail(path, actionsResponse(`{"id":7,"status":"waiting"}`))
+		sub := subscribe(t, reg, EventWorkflowJobQueued, actionsArgs("job_id"))
+		api.fail(path, actionsResponse(`{"id":7,"status":"queued"}`))
+		out := sub.poll(0, 0)
+		require.Len(t, out.Events, 1)
+		return out.Events[0].EventID
+	}
+	first := observe()
+	assert.NotEqual(t, first, observe())
+}
+
+func TestActionsRunBacklogOnlyWaitsForUpstreamInterval(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	poller := restActionsEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })[EventWorkflowRunCompleted].Poller
+	sub, err := WorkflowRunCompletedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets"}`))
+	require.NoError(t, err)
+	const path = "/repos/fixture/widgets/actions/runs"
+	api.fail(path, actionsResponse(`{"workflow_runs":[]}`))
+	base, err := poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 1})
+	require.NoError(t, err)
+	for _, seconds := range []int{0, 8, 60} {
+		api.fail(path, func(w http.ResponseWriter, _ *http.Request) {
+			if seconds != 0 {
+				w.Header().Set("X-Poll-Interval", fmt.Sprint(seconds))
+			}
+			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":2,"status":"completed"},{"id":1,"status":"completed"}]}`))
+		})
+		out, err := poller.Poll(t.Context(), sub, events.PollRequest{State: base.State, MaxEvents: 1})
+		require.NoError(t, err)
+		require.True(t, out.HasMore)
+		assert.Equal(t, time.Duration(seconds)*time.Second, out.NextPoll)
+	}
+}
+
 func TestActionsRunMilestonesAndDispatch(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
@@ -263,12 +367,15 @@ func TestActionsDeploymentLogs(t *testing.T) {
 	changed := subscribe(t, reg, EventDeploymentStatusCreated, actionsArgs("deployment_id"))
 	api.fail(statuses, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "2" {
+			w.Header().Set("X-Poll-Interval", "90")
 			_, _ = w.Write([]byte(`[{"id":11,"state":"in_progress"},{"id":10,"state":"queued"}]`))
 			return
 		}
 		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="next"`, r.Host, r.URL.Path))
 		_, _ = w.Write([]byte(`[{"id":13,"state":"inactive","created_at":"2026-01-01T00:00:00Z"},{"id":12,"state":"success"}]`))
 	})
+	all := *changed
+	assert.Equal(t, 90*time.Second, all.poll(0, 0).NextPoll, "respect the second page's interval")
 	out = changed.poll(1, 0)
 	assert.True(t, out.HasMore)
 	require.Len(t, out.Events, 1)
@@ -290,8 +397,6 @@ func TestActionsForwardingWakesOnlyMatchingRESTPolls(t *testing.T) {
 		{EventWorkflowRunInProgress, "run_id", "workflow_run", "actions/runs/7", `{"id":7,"status":"queued"}`, `{"action":"in_progress","workflow_run":{"id":7}}`},
 		{EventWorkflowDispatchCompleted, "run_id", "workflow_run", "actions/runs/7", `{"id":7,"status":"queued","event":"workflow_dispatch"}`, `{"action":"completed","workflow_run":{"id":7}}`},
 		{EventWorkflowJobCompleted, "job_id", "workflow_job", "actions/jobs/7", `{"id":7,"status":"queued"}`, `{"action":"completed","workflow_job":{"id":7}}`},
-		{EventCheckRunChanged, "check_run_id", "check_run", "check-runs/7", `{"id":7,"status":"queued"}`, `{"action":"completed","check_run":{"id":7}}`},
-		{EventCheckSuiteChanged, "check_suite_id", "check_suite", "check-suites/7", `{"id":7,"status":"queued"}`, `{"action":"completed","check_suite":{"id":7}}`},
 		{EventDeploymentCreated, "", "deployment", "deployments", `[]`, `{"action":"created","deployment":{"id":7}}`},
 		{EventDeploymentStatusCreated, "deployment_id", "deployment_status", "deployments/7/statuses", `[]`, `{"action":"created","deployment":{"id":7}}`},
 	} {
@@ -312,6 +417,29 @@ func TestActionsForwardingWakesOnlyMatchingRESTPolls(t *testing.T) {
 			ef.onDelivery("fixture", "widgets", hint)
 			assert.Empty(t, sub.poll(0, 0).Events, "an unconfirmed webhook must not emit an occurrence")
 			assert.Len(t, api.takeRequests(), 1)
+		})
+	}
+}
+
+func TestActionsChecksKeepPollingWithoutWebhookDeliveries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, id, path string }{
+		{EventCheckRunChanged, "check_run_id", "check-runs/7"},
+		{EventCheckSuiteChanged, "check_suite_id", "check-suites/7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, client := newFakeGitHub(t)
+			link := &fakeLink{}
+			link.set(true, 1)
+			reg, _ := newForwardedRegistry(t, client, link)
+			path := "/repos/fixture/widgets/" + tc.path
+			api.fail(path, actionsResponse(`{"id":7,"status":"queued"}`))
+			sub := subscribe(t, reg, tc.name, actionsArgs(tc.id))
+			api.fail(path, actionsResponse(`{"id":7,"status":"in_progress"}`))
+			out := sub.poll(0, 0)
+			require.Len(t, out.Events, 1)
+			assert.Equal(t, "in_progress", out.Events[0].Data.(ActionsStatusData).Status)
+			assert.Equal(t, workflowRunPollInterval, out.NextPoll)
 		})
 	}
 }

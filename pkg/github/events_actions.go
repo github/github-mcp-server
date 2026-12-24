@@ -132,7 +132,7 @@ func (s *actionsREST) pollRun(ctx context.Context, client *gogithub.Client, name
 	fetches := 0
 	for attempt := state.Attempt + 1; attempt <= last; attempt++ {
 		if len(result.Events) >= req.MaxEvents || fetches >= maxRunAttemptsPerPoll {
-			result.HasMore = true
+			state.more(&result)
 			break
 		}
 
@@ -147,8 +147,10 @@ func (s *actionsREST) pollRun(ctx context.Context, client *gogithub.Client, name
 			if err != nil {
 				return events.PollResult{}, eventsAPIError("reading workflow run attempt", "workflow run attempt", attemptResp, err)
 			}
+			state.Interval = max(state.Interval, actionsPollInterval(attemptResp.Header))
+			result.NextPoll = max(result.NextPoll, state.interval())
 			if current.GetStatus() != "completed" {
-				state.actionsValidators = actionsValidators{}
+				state.ETag, state.Modified = "", ""
 				break
 			}
 		}
@@ -159,10 +161,6 @@ func (s *actionsREST) pollRun(ctx context.Context, client *gogithub.Client, name
 			continue
 		}
 		result.Events = append(result.Events, occ)
-	}
-	if result.HasMore {
-		// An unchanged latest run must not strand earlier attempts.
-		state.actionsValidators = actionsValidators{}
 	}
 	result.State = encodeEventState(state)
 	return result, nil
@@ -292,8 +290,7 @@ func (s *actionsREST) pollRepositoryRuns(ctx context.Context, client *gogithub.C
 			state.Runs[data.RunID] = runPosition{Attempt: data.RunAttempt - 1, Pending: true}
 		}
 		changes = changes[:req.MaxEvents]
-		result.HasMore = true
-		state.actionsValidators = actionsValidators{}
+		state.more(&result)
 	}
 	result.Events = changes
 	result.State = encodeEventState(state)

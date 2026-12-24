@@ -48,8 +48,12 @@ account for `X-Poll-Interval` in the recommended wait.
   selected state; check suites report status changes and check runs also
   report conclusion changes. `previous_status` is the previous observed
   state. These APIs do not provide a transition log: a state that starts
-  and ends between polls can be missed. If GitHub gives no transition time,
-  the timestamp is the observation time.
+  and ends between polls can be missed. A conclusion-only edit uses
+  `updated_at`, not the original completion time. If GitHub gives no change
+  time, the timestamp is the observation time. Since GitHub supplies no
+  transition ID, deduplicate these events within one cursor stream: the
+  `eventId` includes the stream ID and a revision that advances with each
+  observed change. Starting over with a null cursor creates a new stream.
 - **Deployments:** Watch new deployments in the repository, then use a
   `deployment_id` to watch its status records, including repeated states.
   Each poll reads at most five pages of 100 records. Older unseen records
@@ -58,9 +62,11 @@ account for `X-Poll-Interval` in the recommended wait.
 ## Webhook forwarding
 
 With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional),
-the repository's hook subscribes to `workflow_run`, `workflow_job`, `check_run`,
-`check_suite`, `deployment` and `deployment_status`. Deliveries only wake
+the repository's hook subscribes to `workflow_run`, `workflow_job`,
+`deployment` and `deployment_status`. Deliveries only wake
 matching polls; the REST response determines whether an occurrence is emitted.
 Run completions also wake dispatch watches. Because GitHub skips the `requested`
 webhook on reruns, later run actions also wake earlier milestones. Job actions
 wake all interests in that job so the next poll can track `previous_status`.
+Check runs and suites keep polling REST even when forwarding is active:
+GitHub does not send a webhook for every change, such as entering `in_progress`.

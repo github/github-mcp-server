@@ -9,7 +9,9 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
 
-var actionsWebhooks = []string{"workflow_run", "workflow_job", "check_run", "check_suite", "deployment", "deployment_status"}
+// Check runs and suites have no webhook for every status change, so their
+// snapshot polls must not be gated on a delivery.
+var actionsWebhooks = []string{"workflow_run", "workflow_job", "deployment", "deployment_status"}
 
 func init() {
 	registerEventForwarding(forwardedArea{
@@ -23,8 +25,6 @@ func init() {
 			EventWorkflowJobWaiting:        actionsForwardedTarget,
 			EventWorkflowJobInProgress:     actionsForwardedTarget,
 			EventWorkflowJobCompleted:      actionsForwardedTarget,
-			EventCheckRunChanged:           actionsForwardedTarget,
-			EventCheckSuiteChanged:         actionsForwardedTarget,
 			EventDeploymentCreated:         actionsForwardedTarget,
 			EventDeploymentStatusCreated:   actionsForwardedTarget,
 		},
@@ -57,8 +57,6 @@ func actionsDeliverySubjects(d webhookforward.Delivery) []string {
 		Action     string   `json:"action"`
 		Run        resource `json:"workflow_run"`
 		Job        resource `json:"workflow_job"`
-		CheckRun   resource `json:"check_run"`
-		CheckSuite resource `json:"check_suite"`
 		Deployment resource `json:"deployment"`
 	}
 	if json.Unmarshal(d.Body, &payload) != nil {
@@ -99,10 +97,6 @@ func actionsDeliverySubjects(d webhookforward.Delivery) []string {
 		wake(EventWorkflowJobWaiting, payload.Job.ID)
 		wake(EventWorkflowJobInProgress, payload.Job.ID)
 		wake(EventWorkflowJobCompleted, payload.Job.ID)
-	case "check_run":
-		wake(EventCheckRunChanged, payload.CheckRun.ID)
-	case "check_suite":
-		wake(EventCheckSuiteChanged, payload.CheckSuite.ID)
 	case "deployment":
 		if payload.Deployment.ID > 0 && payload.Action == "created" {
 			return []string{actionsSubject(EventDeploymentCreated, 0)}
