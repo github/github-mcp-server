@@ -78,6 +78,13 @@ func TestRedactTokens(t *testing.T) {
 		"trailing dot host":   `https://raw.githubusercontent.com./o/r/c/p?sig=SENTINEL`,
 		"semicolon query":     `https://example.test/f?a=1;token=SENTINEL`,
 		"fragment":            `https://raw.githubusercontent.com/o/r/c/p#SENTINEL`,
+		"encoded space":       `https://raw.githubusercontent.com/o?a=x%20SENTINEL`,
+		"encoded backslash":   `https://raw.githubusercontent.com/o?a=x%5CSENTINEL`,
+		"encoded quote":       `https://raw.githubusercontent.com/o?x=%22SENTINEL`,
+		"encoded ampersand":   `https://x.example/p?token=ab%26SENTINEL`,
+		"token encoded space": `https://x.example/p?token=ab%20SENTINEL`,
+		"double encoded":      `https://x.example/p?%2574oken=SENTINEL`,
+		"encoded userinfo":    `https://u:SENTINEL%40x.example/p`,
 		"slog-quoted":         `msg="url=\"https://raw.githubusercontent.com/o/r/f?token=SENTINEL\""`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,4 +94,15 @@ func TestRedactTokens(t *testing.T) {
 		})
 	}
 	assert.Equal(t, "no query here", redactTokens([]byte("no query here")))
+}
+
+func TestRedactTokensKeepsNonSensitiveTextExactly(t *testing.T) {
+	for _, in := range []string{
+		`100%25 done`,
+		`https://api.github.com/search?q=is%3Aopen&per_page=5`,
+		`https://raw.githubusercontent.com/o/r/c/p`,
+		`{"text":"a%20b"}`,
+	} {
+		assert.Equal(t, in, redactTokens([]byte(in)))
+	}
 }

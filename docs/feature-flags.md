@@ -73,11 +73,16 @@ in (flag enabled and the client declared the download capability),
 `download_url` is omitted from directory entries and the large-file message in
 every case.
 
-`--enable-command-logging` redacts, in the logged copy of each message only,
-percent-decoded URL userinfo, the query or fragment of `githubusercontent.com`
-URLs (including a trailing-dot host) and `token=` style values; the transmitted
-response is unchanged. Each write is matched on its own, so a secret split
-across two writes is not recognized (the SDK writes each message in one call).
+`--enable-command-logging` redacts credentials in URLs in the logged copy of
+each message only; the transmitted response is unchanged and other text is
+logged exactly as written. A URL is treated as sensitive, using a bounded
+percent-decoding for detection, when it has userinfo, a `githubusercontent.com`
+host (including a trailing dot) with a query or fragment, or a query containing
+`token`, `sig`, `secret` or `password`; its userinfo, or its whole query or
+fragment up to the next raw whitespace or quote, is replaced with `[REDACTED]`.
+`token=` style values outside URLs are redacted too. Each write is matched on
+its own, so a secret split across two writes is not recognized (the SDK writes
+each message in one call).
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.

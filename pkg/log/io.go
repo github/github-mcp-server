@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"io"
 	"regexp"
+	"strings"
 
 	"log/slog"
 )
@@ -13,37 +14,69 @@ import (
 // a quote, so it also matches inside JSON-encoded messages.
 var tokenQueryPattern = regexp.MustCompile(`(?i)((?:access_|private_)?token=)[^&"\\\s]+`)
 
-// githubusercontentQueryPattern matches the whole query or fragment of
-// githubusercontent.com URLs (including a trailing-dot host or a port), so
-// signed download URLs are redacted whatever the parameter is named.
-var githubusercontentQueryPattern = regexp.MustCompile(`(?i)(githubusercontent\.com\.?(?::\d+)?/[^\s"\\?#]*[?#])(?:[^\s"\\]|\\u0026)+`)
-
-// userinfoPattern matches credentials embedded in a URL authority.
-var userinfoPattern = regexp.MustCompile(`(?i)(https?://)[^\s"\\/@]+@`)
+// urlPattern matches an http(s) URL up to the next raw whitespace, quote or
+// backslash. A JSON-escaped ampersand (\u0026) is part of the URL.
+var urlPattern = regexp.MustCompile(`(?i)https?://(?:[^\s"\\]|\\u0026)+`)
 
 // percentEncodedPattern matches a percent-encoded byte.
 var percentEncodedPattern = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
 
-// decodePercent decodes valid percent-encoded bytes so that encoded parameter
-// names or separators (%74oken=, token%3D) cannot hide a token from the
-// patterns. It only affects the logged copy.
-func decodePercent(s string) string {
-	return percentEncodedPattern.ReplaceAllStringFunc(s, func(m string) string {
-		b, err := hex.DecodeString(m[1:])
-		if err != nil {
-			return m
+// secretQueryPattern matches query parameter names that carry credentials.
+var secretQueryPattern = regexp.MustCompile(`(?i)token|sig|secret|password`)
+
+const maxDecodePasses = 3
+
+// decodeForDetection percent-decodes s a bounded number of times. The result is
+// only used to detect sensitive URLs; it is never logged.
+func decodeForDetection(s string) string {
+	for range maxDecodePasses {
+		decoded := percentEncodedPattern.ReplaceAllStringFunc(s, func(m string) string {
+			b, err := hex.DecodeString(m[1:])
+			if err != nil {
+				return m
+			}
+			return string(b)
+		})
+		if decoded == s {
+			break
 		}
-		return string(b)
-	})
+		s = decoded
+	}
+	return s
+}
+
+// redactURL redacts credentials in one URL, leaving non-sensitive text exactly
+// as it was. Detection looks at the decoded URL, so encoded names and values
+// cannot hide a credential, but redaction replaces the original text up to the
+// next raw terminator, so an encoded value cannot end the redaction early.
+func redactURL(raw string) string {
+	decoded := decodeForDetection(raw)
+	rest := decoded[strings.Index(decoded, "://")+3:]
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority := strings.ToLower(rest[:end])
+	if strings.Contains(authority, "@") {
+		scheme := raw[:strings.Index(raw, "://")+3]
+		return scheme + "[REDACTED]"
+	}
+	idx := strings.IndexAny(raw, "?#")
+	if idx < 0 {
+		return raw
+	}
+	if strings.Contains(strings.TrimRight(authority, "."), "githubusercontent.com") ||
+		secretQueryPattern.MatchString(decoded[strings.IndexAny(decoded, "?#"):]) {
+		return raw[:idx+1] + "[REDACTED]"
+	}
+	return raw
 }
 
 // redactTokens removes URL credentials from a copy of a message for logging.
 // Each call sees one chunk: a secret split across two Write calls is not
 // recognized, but the MCP SDK writes each message in a single call.
 func redactTokens(data []byte) string {
-	redacted := decodePercent(string(data))
-	redacted = userinfoPattern.ReplaceAllString(redacted, "${1}[REDACTED]@")
-	redacted = githubusercontentQueryPattern.ReplaceAllString(redacted, "${1}[REDACTED]")
+	redacted := urlPattern.ReplaceAllStringFunc(string(data), redactURL)
 	return tokenQueryPattern.ReplaceAllString(redacted, "${1}[REDACTED]")
 }
 
