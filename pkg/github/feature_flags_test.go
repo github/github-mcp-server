@@ -265,6 +265,16 @@ func TestResolveFeatureFlags(t *testing.T) {
 			unexpectedFlags: []string{FeatureFlagSearchCode408Retry},
 		},
 		{
+			name:            "disable embedded resources can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagDisableEmbeddedResources},
+			expectedFlags:   []string{FeatureFlagDisableEmbeddedResources},
+		},
+		{
+			name:            "insiders does not enable disable embedded resources",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagDisableEmbeddedResources},
+		},
+		{
 			name:            "explicit plus insiders deduplicates",
 			enabledFeatures: []string{FeatureFlagCSVOutput},
 			insidersMode:    true,
