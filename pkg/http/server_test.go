@@ -406,10 +406,10 @@ func TestEventPollsAreChallengedLikeTheirReaders(t *testing.T) {
 	require.NoError(t, initGlobalToolScopeMap(translations.NullTranslationHelper, utils.HostTypeDotcom))
 	t.Cleanup(func() {
 		scopes.SetGlobalToolScopeMap(nil)
-		scopes.SetEventReaders(nil)
+		scopes.SetEventReader(nil)
 	})
 
-	access, ok := scopes.GetEventScopeAccess(github.EventWorkflowRunCompleted)
+	access, ok := scopes.GetEventScopeAccess(github.EventWorkflowRunCompleted, json.RawMessage(`{"owner":"octo","repo":"widgets","run_id":1}`))
 	require.True(t, ok, "a workflow run poll is held to actions_get's scopes")
 	assert.Equal(t, []string{"repo"}, access.ResolveChallenge(map[string]any{}, nil))
 }

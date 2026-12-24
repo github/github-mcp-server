@@ -201,12 +201,16 @@ Each area documents its events, with their subscription arguments, payloads,
 An event is offered only when the tool that reads the same data is available to
 the connection. Toolset selection, tool allowlists and exclusions, read-only
 mode and token-scope filtering therefore apply as they do to tools; enabling
-another tool of the toolset does not offer the event. Events whose reads
+another tool of the toolset does not offer the event. Where an event can also
+watch a whole repository, as its page says, such subscriptions also need the
+tool that lists that data; without it they are refused with `InvalidParams`,
+while subscriptions to single items work as before. Events whose reads
 lockdown mode restricts are withheld in lockdown, so a locked down connection
 never receives data a normal read would withhold. Only the caller's own token
 is used to read GitHub, so a caller can never receive more than it could read
-with the tools. Over HTTP, an OAuth token lacking the scopes of that tool gets
-the scope challenge a call of the tool would. Payloads carry identifiers and
+with the tools. Over HTTP, an OAuth token lacking the scopes of that tool (the
+listing tool, for a whole repository) gets the scope challenge a call of the
+tool would. Payloads carry identifiers and
 outcomes, not titles, bodies or actors.
 
 When the stdio server logs in with OAuth instead of a configured token, a poll

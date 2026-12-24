@@ -16,18 +16,25 @@ that account can actually see or change.
 2. **Resolve organisation membership** with `get_teams`. Called with no argument it
    returns the teams the authenticated account belongs to; pass `user` to ask the same
    about someone else, which only works for organisations the current credentials can
-   already see.
+   already see. `list_my_org_memberships` answers the organisation-level question for
+   the authenticated account: its `role` in each organisation, and with `state: pending`
+   the invitations it has not accepted.
 3. **Expand a team into people** with `get_team_members`, using the organisation as
    `org` and the team's `team_slug`. The slug is the hyphenated form from the team's
-   address, not its display name.
-4. **Establish repository access** with `list_repository_collaborators`. Use
+   address, not its display name. Use `list_team_repositories` with the same `org` and
+   `team_slug` for the opposite direction: the repositories the team can reach and its
+   `role_name` on each.
+4. **List an organisation's people** with `list_org_members`. `role` separates owners
+   (`admin`) from other members, and `state: pending` lists invitations that have not been
+   accepted, which only organisation owners can read.
+5. **Establish repository access** with `list_repository_collaborators`. Use
    `affiliation` to separate the populations: `direct` for people granted access on the
    repository itself, `outside` for collaborators who are not organisation members, and
    `all` for the combined view. The distinction matters because `all` includes people
    whose access comes from a team, who are invisible under `direct`.
-5. **Resolve a name to an account** with `search_users` when you have a person and need
+6. **Resolve a name to an account** with `search_users` when you have a person and need
    their `login`. Qualify the `query` — a bare personal name matches widely.
-6. **Say what you established, and what you could not.** An account's view of GitHub is
+7. **Say what you established, and what you could not.** An account's view of GitHub is
    bounded by its credentials, and a report that does not say so reads as complete.
 
 ## Decision points
@@ -55,13 +62,15 @@ that account can actually see or change.
 - `team_slug` versus a team's display name — only the slug addresses a team.
 - `affiliation` — `direct` and `all` answer different questions, and quoting one as the
   other overstates or understates who can change the repository.
-- `nextPage` — collaborator results are paginated. A large organisation's list is not
-  the first page, and treating it as the whole set produces a confidently wrong answer
-  about who has access.
+- `nextPage` — collaborator, organisation member and team repository results are
+  paginated. A large organisation's list is not the first page, and treating it as the
+  whole set produces a confidently wrong answer about who has access.
+- `state` — `active` and `pending` answer different questions: pending invitations are
+  not members yet, and one may name only an `email`.
 
 ## Confirm before acting on identity
 
-Nothing here changes anything: all five are read-only. The care needed is about what is
+Nothing here changes anything: all of it is read-only. The care needed is about what is
 done with the answer rather than about the calls themselves.
 
 - **Confirm the person before acting on their behalf.** If a request names someone and
@@ -79,6 +88,8 @@ done with the answer rather than about the calls themselves.
   exactly that. It is not the same as "the account belongs to no teams".
 - **The team slug is wrong** — a display name was used in place of a slug. Re-derive it
   from the team's address rather than guessing a hyphenation.
+- **Invitations are refused** — pending invitations are visible to organisation owners
+  only. Report that the question could not be answered, not that nobody is invited.
 - **Collaborators are refused** — listing collaborators needs push access to the
   repository. Report that the access question could not be answered, rather than
   reporting an empty list, which reads as "nobody has access".
