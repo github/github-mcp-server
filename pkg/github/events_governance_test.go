@@ -20,18 +20,29 @@ func acctRuleset(id int64, enforcement string, created, updated time.Time) map[s
 	}
 }
 
+// listRulesets serves rulesets as the list at path and each as the resource
+// read by its ID, which is where their rules are.
+func (f *acctFake) listRulesets(path string, rulesets ...map[string]any) {
+	items := make([]any, len(rulesets))
+	for i, ruleset := range rulesets {
+		items[i] = ruleset
+		f.object(path+"/"+strconv.FormatInt(ruleset["id"].(int64), 10), ruleset)
+	}
+	f.list(path, items...)
+}
+
 func TestRulesetsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 	t.Parallel()
 	f, reg := acctRegistry(t)
 	t0 := time.Now().UTC().Truncate(time.Second)
-	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "active", t0.Add(-time.Hour), t0.Add(-time.Hour)))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(1, "active", t0.Add(-time.Hour), t0.Add(-time.Hour)))
 	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
 	requests := f.take()
 	require.NotEmpty(t, requests)
 	assert.Equal(t, "false", requests[0].Query.Get("includes_parents"), "rulesets inherited from the organization are not the repository's own")
 
 	created := t0.Add(time.Minute)
-	f.list("repos/acme/widgets/rulesets",
+	f.listRulesets("repos/acme/widgets/rulesets",
 		acctRuleset(1, "active", t0.Add(-time.Hour), t0.Add(-time.Hour)),
 		acctRuleset(2, "evaluate", created, created))
 	out := sub.poll(0, 0)
@@ -41,14 +52,14 @@ func TestRulesetsAreReportedWhenCreatedEditedAndDeleted(t *testing.T) {
 	assertMatchesSchema(t, RulesetChangedContract.Definition.PayloadSchema, out.Events[0].Data)
 
 	updated := t0.Add(2 * time.Minute)
-	f.list("repos/acme/widgets/rulesets",
+	f.listRulesets("repos/acme/widgets/rulesets",
 		acctRuleset(1, "disabled", t0.Add(-time.Hour), updated),
 		acctRuleset(2, "evaluate", created, created))
 	out = sub.poll(0, 0)
 	assert.Equal(t, []RulesetChangedData{{Level: "repository", Scope: "acme/widgets", RulesetID: 1, Action: RulesetUpdated, Enforcement: "disabled"}}, acctData[RulesetChangedData](t, out))
 	assert.Regexp(t, regexp.MustCompile(`^ruleset:1:updated:`+strconv.FormatInt(updated.Unix(), 10)+`:\d+$`), out.Events[0].EventID, "the ID names the edit, so the next edit has a new one")
 
-	f.list("repos/acme/widgets/rulesets", acctRuleset(2, "evaluate", created, created))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(2, "evaluate", created, created))
 	out = sub.poll(0, 0)
 	assert.Equal(t, []RulesetChangedData{{Level: "repository", Scope: "acme/widgets", RulesetID: 1, Action: RulesetDeleted}}, acctData[RulesetChangedData](t, out))
 	assert.Equal(t, "ruleset:1:deleted", out.Events[0].EventID)
@@ -69,11 +80,12 @@ func TestRulesetsAtOrganizationAndEnterpriseLevel(t *testing.T) {
 	enterprise := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "enterprise", "enterprise": "globex"})
 	bare := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "enterprise", "enterprise": "initech"})
 
-	f.list("orgs/acme/rulesets", acctRuleset(5, "active", t0, t0))
+	f.listRulesets("orgs/acme/rulesets", acctRuleset(5, "active", t0, t0))
 	// The enterprise list is read as the {total_count, rulesets} object the
 	// repository's own reader of it expects, and as a bare array.
 	f.object("enterprises/globex/rulesets", envelope(acctRuleset(6, "active", t0, t0)))
-	f.list("enterprises/initech/rulesets", acctRuleset(7, "active", t0, t0))
+	f.object("enterprises/globex/rulesets/6", acctRuleset(6, "active", t0, t0))
+	f.listRulesets("enterprises/initech/rulesets", acctRuleset(7, "active", t0, t0))
 	assert.Equal(t, []RulesetChangedData{{Level: "organization", Scope: "acme", RulesetID: 5, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, org.poll(0, 0)))
 	assert.Equal(t, []RulesetChangedData{{Level: "enterprise", Scope: "globex", RulesetID: 6, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, enterprise.poll(0, 0)))
 	assert.Equal(t, []RulesetChangedData{{Level: "enterprise", Scope: "initech", RulesetID: 7, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, bare.poll(0, 0)))
@@ -94,13 +106,13 @@ func TestTwoEditsToARulesetWithinOneSecondAreTwoEvents(t *testing.T) {
 	t.Parallel()
 	f, reg := acctRegistry(t)
 	t0 := time.Now().UTC().Truncate(time.Second)
-	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "active", t0, t0))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(1, "active", t0, t0))
 	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
 
 	edited := t0.Add(time.Minute)
-	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "evaluate", t0, edited))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(1, "evaluate", t0, edited))
 	first := sub.poll(0, 0)
-	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "disabled", t0, edited))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(1, "disabled", t0, edited))
 	second := sub.poll(0, 0)
 
 	require.Len(t, first.Events, 1)
@@ -109,6 +121,159 @@ func TestTwoEditsToARulesetWithinOneSecondAreTwoEvents(t *testing.T) {
 	assert.Equal(t, "disabled", acctData[RulesetChangedData](t, second)[0].Enforcement)
 	assert.NotEqual(t, first.Events[0].EventID, second.Events[0].EventID, "a client that deduplicates by ID sees both edits")
 	assert.Regexp(t, regexp.MustCompile(`^ruleset:1:updated:`+strconv.FormatInt(edited.Unix(), 10)+`:\d+$`), second.Events[0].EventID)
+}
+
+func TestAnEditToTheRulesWithinTheSecondOfTheLastIsStillAnUpdate(t *testing.T) {
+	t.Parallel()
+	for level, tc := range map[string]struct {
+		path  string
+		args  map[string]any
+		scope string
+	}{
+		"repository":   {"repos/acme/widgets/rulesets", map[string]any{"owner": "acme", "repo": "widgets"}, "acme/widgets"},
+		"organization": {"orgs/acme/rulesets", map[string]any{"org": "acme"}, "acme"},
+		"enterprise":   {"enterprises/globex/rulesets", map[string]any{"enterprise": "globex"}, "globex"},
+	} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			f, reg := acctRegistry(t)
+			t0 := time.Now().UTC().Truncate(time.Second)
+			ruleset := func(rules ...string) map[string]any {
+				r := acctRuleset(1, "active", t0, t0)
+				r["rules"] = rules
+				return r
+			}
+			f.listRulesets(tc.path, ruleset("creation"))
+			args := maps.Clone(tc.args)
+			args["level"] = level
+			sub := subscribe(t, reg, EventGovernanceRulesetChanged, args)
+
+			// Nothing the list shows differs: not the enforcement, nor updated_at.
+			f.listRulesets(tc.path, ruleset("creation", "deletion"))
+			out := sub.poll(0, 0)
+			assert.Equal(t, []RulesetChangedData{{Level: level, Scope: tc.scope, RulesetID: 1, Action: RulesetUpdated, Enforcement: "active"}}, acctData[RulesetChangedData](t, out))
+
+			// What varies with who asks is not an edit.
+			asked := ruleset("creation", "deletion")
+			asked["current_user_can_bypass"] = "always"
+			asked["_links"] = map[string]any{"self": map[string]any{"href": "https://api.github.com/x"}}
+			f.listRulesets(tc.path, asked)
+			assert.Empty(t, sub.poll(0, 0).Events)
+		})
+	}
+}
+
+func TestARulesetListedButNotFoundWhenReadIsNeitherCreatedNorDeleted(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	const path = "repos/acme/widgets/rulesets"
+	one, two, three := acctRuleset(1, "active", t0, t0), acctRuleset(2, "active", t0, t0), acctRuleset(3, "active", t0, t0)
+	f.listRulesets(path, one, two)
+	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+
+	f.remove(path + "/2")
+	assert.Empty(t, sub.poll(0, 0).Events, "a ruleset that is still listed is not taken to be deleted")
+	f.listRulesets(path, one)
+	out := sub.poll(0, 0)
+	assert.Equal(t, []RulesetChangedData{{Level: "repository", Scope: "acme/widgets", RulesetID: 2, Action: RulesetDeleted}}, acctData[RulesetChangedData](t, out), "the list is what says it is gone")
+
+	f.listRulesets(path, one, three)
+	f.remove(path + "/3")
+	assert.Empty(t, sub.poll(0, 0).Events, "nor is it reported created before it can be read")
+	f.listRulesets(path, one, three)
+	assert.Equal(t, []int64{3}, rulesetIDs(t, sub.poll(0, 0)))
+
+	// A read that fails is a failed poll, not a change.
+	f.fail(path+"/1", http.StatusInternalServerError)
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err)
+	f.listRulesets(path, one, three)
+	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
+func TestRulesetReadsStopAtTheFirstFailureAndKeepTheirPace(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	const path = "repos/acme/widgets/rulesets"
+	var rulesets []map[string]any
+	for i := range 40 {
+		rulesets = append(rulesets, acctRuleset(int64(i+1), "active", t0, t0))
+	}
+	f.listRulesets(path, rulesets...)
+	f.route(path).pollSecs = 60
+	f.route(path + "/7").pollSecs = 120
+	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+	assert.Equal(t, 2*time.Minute, sub.poll(0, 0).NextPoll, "the longest interval any read asked for is kept")
+
+	for _, ruleset := range rulesets {
+		f.fail(path+"/"+strconv.FormatInt(ruleset["id"].(int64), 10), http.StatusInternalServerError)
+	}
+	f.take()
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err)
+	reads := 0
+	for _, request := range f.take() {
+		if request.Path != path {
+			reads++
+		}
+	}
+	assert.LessOrEqual(t, reads, rulesetDetailConcurrency, "once one read has failed, no further one is made")
+}
+
+func TestRulesetsBeyondTheReadLimitAreRefused(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	var rulesets []any
+	for i := range maxRulesetDetailReads + 1 {
+		rulesets = append(rulesets, acctRuleset(int64(i+1), "active", t0, t0))
+	}
+	f.list("orgs/acme/rulesets", rulesets...)
+	sub := &eventsSubscription{t: t, reg: reg, name: EventGovernanceRulesetChanged, args: map[string]any{"level": "organization", "org": "acme"}}
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err)
+	code, data := rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeResourceExhausted), code)
+	assert.Contains(t, data, "tracked_set_size")
+	for _, request := range f.take() {
+		assert.Equal(t, "orgs/acme/rulesets", request.Path, "the list alone shows it, before any ruleset is read")
+	}
+}
+
+func rulesetIDs(t *testing.T, out *events.PollOutcome) []int64 {
+	t.Helper()
+	var got []int64
+	for _, data := range acctData[RulesetChangedData](t, out) {
+		got = append(got, data.RulesetID)
+	}
+	return got
+}
+
+func TestSetEventsAreReportedOldestFirstAndHonourMaxAge(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	t0 := time.Now().UTC().Truncate(time.Second)
+	const path = "repos/acme/widgets/rulesets"
+	created := t0.Add(-5 * time.Hour)
+	f.listRulesets(path, acctRuleset(1, "active", created, created), acctRuleset(2, "active", created, created), acctRuleset(3, "active", created, created))
+	sub := subscribe(t, reg, EventGovernanceRulesetChanged, map[string]any{"level": "repository", "owner": "acme", "repo": "widgets"})
+
+	f.listRulesets(path,
+		acctRuleset(1, "disabled", created, t0.Add(-time.Minute)),
+		acctRuleset(2, "evaluate", created, t0.Add(-2*time.Minute)),
+		acctRuleset(3, "evaluate", created, t0.Add(-3*time.Hour)))
+	first := sub.poll(1, time.Hour)
+	assert.Equal(t, []int64{2}, rulesetIDs(t, first), "ruleset 2 was edited before ruleset 1, though its ID is higher")
+	assert.True(t, first.HasMore)
+	assert.True(t, first.Truncated, "an edit older than maxAge is skipped, which the client is told")
+
+	second := sub.poll(1, time.Hour)
+	assert.Equal(t, []int64{1}, rulesetIDs(t, second))
+	assert.False(t, second.HasMore)
+	assert.False(t, second.Truncated)
+	assert.Empty(t, sub.poll(1, time.Hour).Events, "the skipped edit is consumed, not repeated")
 }
 
 func acctRuleSuite(id int64, result string, pushed time.Time) map[string]any {

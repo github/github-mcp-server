@@ -131,7 +131,7 @@ no longer be found by login, and the subscription then fails with `NotFound`.
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
 |-------|------------------------|-------------------|-----------|------------|--------|
-| `governance.ruleset.changed` | `level` (`repository`, `organization`, `enterprise`) with `owner` and `repo`, `org` or `enterprise` | `level`, `scope`, `ruleset_id`, `action` (`created`, `updated`, `deleted`), `enforcement` | `ruleset:<id>:created:<created_at unix>`, `ruleset:<id>:updated:<updated_at unix>:<batch>`, `ruleset:<id>:deleted` | `repository_ruleset_read` | `GET /repos/{owner}/{repo}/rulesets?includes_parents=false`, `/orgs/{org}/rulesets`, `/enterprises/{enterprise}/rulesets` |
+| `governance.ruleset.changed` | `level` (`repository`, `organization`, `enterprise`) with `owner` and `repo`, `org` or `enterprise` | `level`, `scope`, `ruleset_id`, `action` (`created`, `updated`, `deleted`), `enforcement` | `ruleset:<id>:created:<created_at unix>`, `ruleset:<id>:updated:<updated_at unix>:<batch>`, `ruleset:<id>:deleted` | `repository_ruleset_read` | `GET /repos/{owner}/{repo}/rulesets?includes_parents=false`, `/orgs/{org}/rulesets`, `/enterprises/{enterprise}/rulesets`, and each ruleset by ID |
 | `governance.rule_suite.evaluated` | `level` (`repository`, `organization`) with `owner` and `repo` or `org`, optional `result` (`pass`, `fail`, `bypass`) | `level`, `scope`, `rule_suite_id`, `result`, `evaluation_result`, `before_sha`, `after_sha`, `repository_id`, `repository`, `actor_id` | `rule-suite:<id>` | `repository_ruleset_read` | `GET …/rulesets/rule-suites` with `time_period` chosen from the cursor's age |
 | `governance.custom_property.changed` | `level` (`organization`, `enterprise`) with `org` or `enterprise` | `level`, `scope`, `property_name`, `action` (`created`, `updated`, `deleted`) | `custom-property:<scope>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /orgs/{org}/properties/schema`, `/enterprises/{enterprise}/properties/schema` |
 | `governance.repository_properties.changed` | `owner`, `repo` | `owner`, `repo`, `property_name`, `action` (`set`, `updated`, `unset`) | `repo-property:<owner/repo>:<name>:<action>:<batch>` | `custom_properties_read` | `GET /repos/{owner}/{repo}/properties/values` |
@@ -140,15 +140,27 @@ A repository is watched for the rulesets defined on it. Rulesets it inherits
 from its organization are watched at the organization level. Reading rule
 suites needs administrator access.
 
-The enterprise ruleset list is not documented in the public REST description
-(only creating, reading, updating and deleting one ruleset are), and the
-repository's own tool reads it as an object, `{"total_count": n, "rulesets":
-[...]}`. The poller accepts that object or a bare array, and has not been run
-against a live enterprise.
+The enterprise ruleset list is not documented in the public REST description,
+and the repository's own tool reads it as an object, `{"total_count": n,
+"rulesets": [...]}`. The poller accepts that object or a bare array. Reading
+one enterprise ruleset (`GET /enterprises/{enterprise}/rulesets/{ruleset_id}`)
+is what that tool uses too. Neither has been run against a live enterprise.
 
-`updated_at` has a resolution of one second, so the batch number in the
-`eventId` of an `updated` occurrence is what tells two edits made within one
-second apart.
+`updated_at` has a resolution of one second, and the list shows neither a
+ruleset's rules, conditions nor bypass actors. So each poll also reads every
+listed ruleset by ID and compares all of it, which is how an edit within the
+same second as the last, or to the rules alone, is seen. These reads are
+conditional, so a ruleset that has not changed answers `304`, which is not
+counted against the primary rate limit; the first read and each changed ruleset
+are full requests, and a poll makes up to 1 + N of them. GitHub allows 75
+rulesets per repository or organization; more than 100 fails the poll with
+`tracked_set_size`. At most 8 reads run at once, none starts once one has
+failed (a rate limit included), and the longest `X-Poll-Interval` any of them
+returned is passed on as `nextPollMs`. A read that fails fails the poll rather
+than reporting a change. A ruleset that is listed but answers `404` is left
+alone: it is not reported created if it is new, and not deleted if it is
+known, until the list says so. The batch number in the `eventId` of an
+`updated` occurrence tells two edits within one second apart.
 
 `governance.rule_suite.evaluated` keeps a position in time. Suites are listed
 newest first, so when more suites are listed than a poll reads (5 pages), the
@@ -174,21 +186,28 @@ exactly once however long ago it happened and however many polls were missed.
 
 - A new subscription (`cursor: null`) records the current set and reports
   nothing.
-- The cursor holds a fingerprint of each entry, not the entry: integer keys are
-  delta-encoded and each version is 24 bits, so a change goes unnoticed with a
-  probability of about one in sixteen million. A set that does not fit in a
-  cursor (more than about 900 bytes encoded, such as a few hundred followers) is
-  held in server memory, and the cursor carries a random reference tied to the
-  subscription.
-- Changes are reported in key order, so the same two sets always give the same
-  occurrences. `eventId`s end in a per-subscription batch number carried by the
-  cursor, so polling again with the same cursor repeats the same `eventId`s, and
-  two subscriptions to the same set never share them.
-- At most 1000 entries are tracked. A larger set fails with
-  `ResourceExhausted` (`tracked_set_size`) instead of silently missing changes.
-  Subscribe to one person with `username` (`orgs.membership.changed` and
+- The cursor holds a version of each entry, not the entry: integer keys are
+  delta-encoded, and a version is an exact code where there are few values (a
+  role, a state) or a 128-bit digest where there are not (a team's description,
+  a ruleset's rules, a property's value). A set that does not fit in a cursor
+  (more than about 900 bytes encoded: a few hundred followers, or some fifty
+  teams or rulesets, which each carry a digest)
+  is held in server memory, and the cursor carries a random reference tied to
+  the subscription.
+- Changes are reported oldest first by the time the API gives for them (a
+  ruleset's `updated_at`), and in key order otherwise, so the same two sets
+  always give the same occurrences. `maxEvents` cuts the newest off, and the
+  next poll reports them. `eventId`s end in a per-subscription batch number
+  carried by the cursor, so polling again with the same cursor repeats the same
+  `eventId`s, and two subscriptions to the same set never share them.
+- At most 1000 entries are tracked, counting the invitations a cursor keeps
+  while they cannot be listed. A larger set fails with `ResourceExhausted`
+  (`tracked_set_size`) instead of silently missing changes. Subscribe to one
+  person with `username` (`orgs.membership.changed` and
   `teams.membership.changed`) when the organization or team is bigger.
-- `maxAgeMs` has no effect on set events, which carry no timestamps.
+- `maxAgeMs` skips a change whose time is older (only rulesets have one; the
+  rest are stamped with the time of the poll), consumes it, and reports
+  `truncated: true`.
 - A cursor whose in-memory set is gone (a restart, eviction, or a request that
   reached another replica of a multi-instance HTTP deployment) restarts from the
   current set and the poll reports `truncated: true`: re-read state with a tool.

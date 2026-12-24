@@ -190,7 +190,7 @@ func TestRulesetAndPropertyDeliveriesWakeTheirSubscriptions(t *testing.T) {
 	assert.Empty(t, enterpriseRulesets.poll(0, 0).Events)
 	assert.Equal(t, []string{"enterprises/globex/rulesets"}, requestedPaths(f.take()), "enterprise webhooks are not forwarded, so they are read on every poll")
 
-	f.list("repos/acme/widgets/rulesets", acctRuleset(1, "active", eventsTestEpoch, eventsTestEpoch))
+	f.listRulesets("repos/acme/widgets/rulesets", acctRuleset(1, "active", eventsTestEpoch, eventsTestEpoch))
 	f.list("repos/acme/widgets/properties/values", map[string]any{"property_name": "environment", "value": "prod"})
 
 	// Deliveries that cannot concern these subscriptions do not cause a read.
@@ -206,7 +206,7 @@ func TestRulesetAndPropertyDeliveriesWakeTheirSubscriptions(t *testing.T) {
 	assert.Equal(t, []RulesetChangedData{{Level: "repository", Scope: "acme/widgets", RulesetID: 1, Action: RulesetCreated, Enforcement: "active"}}, acctData[RulesetChangedData](t, out))
 	assert.Empty(t, properties.poll(0, 0).Events, "a ruleset delivery does not wake the property subscription")
 	assert.Empty(t, orgRulesets.poll(0, 0).Events)
-	assert.Equal(t, []string{"repos/acme/widgets/rulesets"}, requestedPaths(f.take()), "nor the organization's, which hears its own hook")
+	assert.Equal(t, []string{"repos/acme/widgets/rulesets", "repos/acme/widgets/rulesets/1"}, requestedPaths(f.take()), "nor the organization's, which hears its own hook")
 
 	ef.onDelivery("acme", "", accountDelivery("repository_ruleset", `{"action":"edited"}`))
 	assert.Empty(t, rulesets.poll(0, 0).Events)

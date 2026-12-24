@@ -510,7 +510,7 @@ func newNotificationThreadSource() setSource[NotificationsThreadChangedArgs] {
 			}
 			entries := map[string]setEntry{
 				threadKeyExists:  {Version: 1},
-				threadKeyUpdated: {Version: fingerprint24(formatUnix(thread.GetUpdatedAt().Time)), Info: &thread},
+				threadKeyUpdated: {Digest: digestOf(formatUnix(thread.GetUpdatedAt().Time)), Info: &thread},
 				threadKeyUnread:  {Version: unread},
 			}
 			var sub subscriptionBody

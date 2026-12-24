@@ -23,13 +23,15 @@ import (
 
 func TestSetSnapshotsRoundTrip(t *testing.T) {
 	t.Parallel()
+	digest := digestOf("a team", "its description")
 	for name, snapshot := range map[string]setSnapshot{
 		"empty":             {},
-		"integer keys":      {"7": 0, "9": 0, "1000000": 0},
-		"versioned":         {"7": 1, "9": 0xFFFFFF, "12": 0x123456},
-		"string keys":       {"alpha": 0, "beta": 0},
-		"versioned strings": {"alpha": 5, "beta": 0xABCDEF},
-		"mixed":             {"7": 1, "x": 2},
+		"integer keys":      {"7": {}, "9": {}, "1000000": {}},
+		"versioned":         {"7": {Code: 1}, "9": {Code: 0xFFFFFF}, "12": {Code: 0x123456}},
+		"string keys":       {"alpha": {}, "beta": {}},
+		"versioned strings": {"alpha": {Code: 5}, "beta": {Code: 0xABCDEF}},
+		"digested":          {"7": {Digest: digest}, "9": {}, "12": {Code: 3, Digest: digestOf("x")}},
+		"mixed":             {"7": {Code: 1}, "x": {Code: 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			decoded, err := decodeSetSnapshot(encodeSetSnapshot(snapshot))
@@ -38,11 +40,13 @@ func TestSetSnapshotsRoundTrip(t *testing.T) {
 		})
 	}
 
+	digested := encodeSetSnapshot(setSnapshot{"1": {Digest: digest}, "2": {Digest: digest}})
 	for name, raw := range map[string][]byte{
-		"too short":      {0},
-		"truncated":      {snapshotNumeric, 5, 2},
-		"trailing bytes": append(encodeSetSnapshot(setSnapshot{"1": 0}), 0),
-		"absurd count":   {0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		"too short":        {0},
+		"truncated":        {snapshotNumeric, 5, 2},
+		"trailing bytes":   append(encodeSetSnapshot(setSnapshot{"1": {}}), 0),
+		"absurd count":     {0, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		"truncated digest": digested[:len(digested)-1],
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			_, err := decodeSetSnapshot(raw)
@@ -51,9 +55,23 @@ func TestSetSnapshotsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAChangeOfADigestIsAChangeWhateverTheCode(t *testing.T) {
+	t.Parallel()
+	assert.NotEqual(t, digestOf("ab", "c"), digestOf("a", "bc"), "where one part ends and the next begins is part of what is summarized")
+
+	previous := setSnapshot{"1": {Code: 1, Digest: digestOf("one")}, "2": {Code: 1, Digest: digestOf("two")}}
+	changes := diffSets(previous, map[string]setEntry{
+		"1": {Version: 1, Digest: digestOf("one")},
+		"2": {Version: 1, Digest: digestOf("two, edited")},
+	})
+	require.Len(t, changes, 1)
+	assert.Equal(t, "2", changes[0].Key)
+	assert.Equal(t, setChanged, changes[0].Kind)
+}
+
 func TestSetDifferencesComeInAStableOrder(t *testing.T) {
 	t.Parallel()
-	previous := setSnapshot{"2": 1, "10": 1, "30": 1}
+	previous := setSnapshot{"2": {Code: 1}, "10": {Code: 1}, "30": {Code: 1}}
 	current := map[string]setEntry{"3": {}, "10": {Version: 2}, "30": {Version: 1}}
 	changes := diffSets(previous, current)
 	require.Len(t, changes, 3)
@@ -64,15 +82,15 @@ func TestSetDifferencesComeInAStableOrder(t *testing.T) {
 func TestTheSpillStoreIsBoundedAndTiedToTheSubscription(t *testing.T) {
 	t.Parallel()
 	store := newSetSpill()
-	first := store.put("caller", "a", setSnapshot{"1": 0})
+	first := store.put("caller", "a", setSnapshot{"1": {}})
 	snapshot, held := store.get(first, "a")
 	assert.True(t, held)
-	assert.Equal(t, setSnapshot{"1": 0}, snapshot)
+	assert.Equal(t, setSnapshot{"1": {}}, snapshot)
 	_, held = store.get(first, "b")
 	assert.False(t, held, "another subscription cannot read the set, even with the reference")
 
 	for i := range maxSpilledSnapshots {
-		store.put(fmt.Sprintf("caller-%d", i), "a", setSnapshot{"1": 0})
+		store.put(fmt.Sprintf("caller-%d", i), "a", setSnapshot{"1": {}})
 	}
 	_, held = store.get(first, "a")
 	assert.False(t, held, "the oldest set is evicted once the store is full")
@@ -82,10 +100,10 @@ func TestTheSpillStoreIsBoundedAndTiedToTheSubscription(t *testing.T) {
 func TestTheSpillStoreEvictsTheLeastRecentlyUsedAndLimitsEachCaller(t *testing.T) {
 	t.Parallel()
 	store := newSetSpill()
-	kept := store.put("quiet", "a", setSnapshot{"1": 0})
-	touched := store.put("quiet", "a", setSnapshot{"2": 0})
+	kept := store.put("quiet", "a", setSnapshot{"1": {}})
+	touched := store.put("quiet", "a", setSnapshot{"2": {}})
 	for range 2 * maxSpilledSnapshotsPerCaller {
-		store.put("busy", "b", setSnapshot{"1": 0})
+		store.put("busy", "b", setSnapshot{"1": {}})
 		_, held := store.get(touched, "a")
 		require.True(t, held)
 	}
@@ -94,7 +112,7 @@ func TestTheSpillStoreEvictsTheLeastRecentlyUsedAndLimitsEachCaller(t *testing.T
 
 	// Past that, the store as a whole is what runs out.
 	for i := range maxSpilledSnapshots {
-		store.put(fmt.Sprintf("caller-%d", i), "c", setSnapshot{"1": 0})
+		store.put(fmt.Sprintf("caller-%d", i), "c", setSnapshot{"1": {}})
 		_, held := store.get(touched, "a")
 		require.True(t, held)
 	}
@@ -104,7 +122,7 @@ func TestTheSpillStoreEvictsTheLeastRecentlyUsedAndLimitsEachCaller(t *testing.T
 	items := newSetSpill()
 	big := setSnapshot{}
 	for i := range 40_000 {
-		big[strconv.Itoa(i)] = 0
+		big[strconv.Itoa(i)] = setVersion{}
 	}
 	for range 4 {
 		items.put("heavy", "a", big)

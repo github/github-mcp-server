@@ -499,7 +499,7 @@ func (m membershipPeople) fetch(ctx context.Context, client *gogithub.Client) (s
 	}
 	// The members and the invitations are each read up to the limit, so the
 	// two together can pass it.
-	if len(entries) > maxTrackedSetPages*accountsPerPage {
+	if len(entries) > maxTrackedSetEntries {
 		return setFetched{}, errSetTooLarge(m.what)
 	}
 	return setFetched{Entries: entries, Unobserved: unobserved, PollHint: first.PollInterval}, nil
@@ -689,12 +689,12 @@ type teamSummary struct {
 	} `json:"organization"`
 }
 
-func (t teamSummary) version() uint32 {
+func (t teamSummary) digest() setDigest {
 	var parent int64
 	if t.Parent != nil {
 		parent = t.Parent.ID
 	}
-	return fingerprint24(t.Slug, t.Name, t.Description, t.Privacy, t.NotificationSetting, t.Permission, strconv.FormatInt(parent, 10))
+	return digestOf(t.Slug, t.Name, t.Description, t.Privacy, t.NotificationSetting, t.Permission, strconv.FormatInt(parent, 10))
 }
 
 func newTeamsTeamSource() setSource[TeamsTeamChangedArgs] {
@@ -702,7 +702,7 @@ func newTeamsTeamSource() setSource[TeamsTeamChangedArgs] {
 		fetch: func(ctx context.Context, client *gogithub.Client, args TeamsTeamChangedArgs) (setFetched, error) {
 			entries, first, _, err := accountsReadSet(ctx, client, fmt.Sprintf("orgs/%s/teams", accountsSegments(args.Org)...), "the organization's teams", "listing teams", "organization", false,
 				func(t teamSummary) (string, setEntry, bool) {
-					return strconv.FormatInt(t.ID, 10), setEntry{Version: t.version(), Info: t.Slug}, t.ID > 0
+					return strconv.FormatInt(t.ID, 10), setEntry{Digest: t.digest(), Info: t.Slug}, t.ID > 0
 				})
 			if err != nil {
 				return setFetched{}, err
@@ -805,7 +805,7 @@ func newTeamsRepositorySource() setSource[TeamsRepositoryChangedArgs] {
 			path := fmt.Sprintf("orgs/%s/teams/%s/repos", accountsSegments(args.Org, args.TeamSlug)...)
 			entries, first, found, err := accountsReadSet(ctx, client, path, "the team's repositories", "listing team repositories", "team", true,
 				func(r teamRepository) (string, setEntry, bool) {
-					return strconv.FormatInt(r.ID, 10), setEntry{Version: fingerprint24(r.permission()), Info: r}, r.ID > 0
+					return strconv.FormatInt(r.ID, 10), setEntry{Digest: digestOf(r.permission()), Info: r}, r.ID > 0
 				})
 			if err != nil {
 				return setFetched{}, err

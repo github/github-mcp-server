@@ -202,6 +202,31 @@ func TestMembershipOfAnOrganizationAndTeamTogetherIsBoundedAsOne(t *testing.T) {
 	assert.Contains(t, data, "tracked_set_size")
 }
 
+func TestInvitationsThatCannotBeListedCountTowardsTheTrackedLimit(t *testing.T) {
+	t.Parallel()
+	f, reg := acctRegistry(t)
+	var members, invitations []any
+	for i := range 700 {
+		members = append(members, acctMember(int64(i+1), "u"+strconv.Itoa(i+1), false))
+	}
+	for i := range 300 {
+		invitations = append(invitations, acctInvitation(int64(1000+i), "i"+strconv.Itoa(i), "direct_member"))
+	}
+	f.list("orgs/acme/members", members...)
+	f.list("orgs/acme/invitations", invitations...)
+	sub := subscribe(t, reg, EventOrgsMembershipChanged, map[string]any{"org": "acme"})
+
+	// The invitations stay in the cursor while they cannot be read, so the
+	// next member is one too many.
+	f.fail("orgs/acme/invitations", http.StatusForbidden)
+	f.list("orgs/acme/members", append(members, acctMember(701, "u701", false))...)
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err)
+	code, data := rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeResourceExhausted), code)
+	assert.Contains(t, data, "tracked_set_size")
+}
+
 func TestATeamThatIsDeletedHasItsMembersInvitationsAndRepositoriesRemoved(t *testing.T) {
 	t.Parallel()
 	f, reg := acctRegistry(t)

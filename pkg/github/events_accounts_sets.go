@@ -27,20 +27,22 @@ import (
 // cursor, so a transition is reported exactly once however long ago it
 // happened and however many polls were missed.
 //
-// What the cursor carries is a fingerprint of each entry, not the entry. That
-// is enough to tell an entry was added, removed or changed, and small enough
-// for the cursor: keys are delta-encoded integers where possible and each
-// entry's version is 24 bits, so a change goes unnoticed with a probability of
-// about one in sixteen million. A set too large for a cursor is held in this
-// process instead; a cursor whose set is no longer held (after a restart, or
-// when it was evicted) is re-established from the current set and the poll is
-// marked truncated, which is the extension's way of saying events may have been
-// missed.
+// What the cursor carries is a version of each entry, not the entry. That is
+// enough to tell an entry was added, removed or changed, and small enough for
+// the cursor: keys are delta-encoded integers where possible. A version is an
+// exact code for what has only a few values (a state, a role) and, for what is
+// free-form and so could be chosen to collide, a 128-bit digest. A set too
+// large for a cursor is held in this process instead; a cursor whose set is no
+// longer held (after a restart, or when it was evicted) is re-established from
+// the current set and the poll is marked truncated, which is the extension's
+// way of saying events may have been missed.
 
 const (
 	// maxTrackedSetPages bounds the pages one poll reads of a set, and so the
-	// size of a set that can be tracked: maxTrackedSetPages * accountsPerPage.
-	maxTrackedSetPages = 10
+	// size of a set that can be tracked: maxTrackedSetEntries.
+	maxTrackedSetPages   = 10
+	maxTrackedSetEntries = maxTrackedSetPages * accountsPerPage
+
 	// maxInlineSnapshotBytes is the largest encoded snapshot carried in a
 	// cursor. Base64 in the cursor's state, and again around the whole cursor,
 	// keeps the result under events.MaxCursorLength.
@@ -57,17 +59,51 @@ const (
 	// left a window.
 	maxRemovalChecks = 20
 
-	setVersionMask uint32 = 1<<24 - 1
+	// setCodeMask is what an exact code may use: three bytes in a snapshot.
+	setCodeMask uint32 = 1<<24 - 1
+	// setDigestBytes is the length of a digest, 128 bits: the SHA-256 of what
+	// it summarizes, cut short.
+	setDigestBytes = 16
 )
 
+// setDigest summarizes what is too free-form to keep exactly. Zero means the
+// entry has none.
+type setDigest [setDigestBytes]byte
+
+// digestOf returns the digest of parts, each length-prefixed so that where one
+// ends and the next begins cannot be chosen.
+func digestOf(parts ...string) setDigest {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write(binary.AppendUvarint(nil, uint64(len(p))))
+		_, _ = h.Write([]byte(p))
+	}
+	var d setDigest
+	copy(d[:], h.Sum(nil))
+	return d
+}
+
+// setVersion is what a cursor remembers of an entry.
+type setVersion struct {
+	Code   uint32
+	Digest setDigest
+}
+
 // setSnapshot maps each entry's key to its version.
-type setSnapshot map[string]uint32
+type setSnapshot map[string]setVersion
 
 // setEntry carries a version and whatever the occurrence reporting the entry
 // needs to say about it.
 type setEntry struct {
+	// Version is an exact code, up to 24 bits.
 	Version uint32
-	Info    any
+	// Digest covers what has no exact code.
+	Digest setDigest
+	Info   any
+}
+
+func (e setEntry) version() setVersion {
+	return setVersion{Code: e.Version & setCodeMask, Digest: e.Digest}
 }
 
 type setFetched struct {
@@ -89,7 +125,7 @@ type setFetched struct {
 func (f setFetched) snapshot() setSnapshot {
 	out := make(setSnapshot, len(f.Entries))
 	for k, e := range f.Entries {
-		out[k] = e.Version & setVersionMask
+		out[k] = e.version()
 	}
 	return out
 }
@@ -104,21 +140,10 @@ const (
 type setChange struct {
 	Kind string
 	Key  string
-	// Old is the version in the cursor, for removed and changed entries.
+	// Old is the code in the cursor, for removed and changed entries.
 	Old uint32
 	// New is the current entry, for added and changed entries.
 	New setEntry
-}
-
-// fingerprint24 summarizes parts as a 24-bit version.
-func fingerprint24(parts ...string) uint32 {
-	h := sha256.New()
-	for _, p := range parts {
-		_, _ = h.Write([]byte(p))
-		_, _ = h.Write([]byte{0})
-	}
-	sum := h.Sum(nil)
-	return uint32(sum[0])<<16 | uint32(sum[1])<<8 | uint32(sum[2])
 }
 
 // diffSets lists what differs between the cursor's set and the current one,
@@ -131,13 +156,13 @@ func diffSets(prev setSnapshot, cur map[string]setEntry) []setChange {
 		switch {
 		case !ok:
 			changes = append(changes, setChange{Kind: setAdded, Key: key, New: entry})
-		case old != entry.Version&setVersionMask:
-			changes = append(changes, setChange{Kind: setChanged, Key: key, Old: old, New: entry})
+		case old != entry.version():
+			changes = append(changes, setChange{Kind: setChanged, Key: key, Old: old.Code, New: entry})
 		}
 	}
 	for key, old := range prev {
 		if _, ok := cur[key]; !ok {
-			changes = append(changes, setChange{Kind: setRemoved, Key: key, Old: old})
+			changes = append(changes, setChange{Kind: setRemoved, Key: key, Old: old.Code})
 		}
 	}
 	keys := make([]string, 0, len(changes))
@@ -158,7 +183,7 @@ func applySetChange(next setSnapshot, c setChange) {
 		delete(next, c.Key)
 		return
 	}
-	next[c.Key] = c.New.Version & setVersionMask
+	next[c.Key] = c.New.version()
 }
 
 // parseSetKey returns the integer a key spells, if it spells one canonically.
@@ -199,12 +224,13 @@ func orderedSetKeys(keys []string) []string {
 const (
 	snapshotNumeric   = 1
 	snapshotVersioned = 2
+	snapshotDigested  = 4
 )
 
 // encodeSetSnapshot packs a snapshot: a flags byte, the entry count, then each
 // key (a varint distance from the previous integer key, or a length-prefixed
-// string) and, when any entry has a version, every entry's version in three
-// bytes.
+// string) and, when any entry has a code, every entry's code in three bytes
+// and, when any has a digest, every entry's digest.
 func encodeSetSnapshot(s setSnapshot) []byte {
 	keys := make([]string, 0, len(s))
 	for k := range s {
@@ -218,8 +244,11 @@ func encodeSetSnapshot(s setSnapshot) []byte {
 		if _, ok := parseSetKey(k); !ok {
 			numeric = false
 		}
-		if s[k] != 0 {
+		if s[k].Code != 0 {
 			flags |= snapshotVersioned
+		}
+		if s[k].Digest != (setDigest{}) {
+			flags |= snapshotDigested
 		}
 	}
 	if numeric {
@@ -239,9 +268,13 @@ func encodeSetSnapshot(s setSnapshot) []byte {
 			out = append(out, k...)
 		}
 		if flags&snapshotVersioned != 0 {
-			var version [4]byte
-			binary.BigEndian.PutUint32(version[:], s[k])
-			out = append(out, version[1:]...)
+			var code [4]byte
+			binary.BigEndian.PutUint32(code[:], s[k].Code)
+			out = append(out, code[1:]...)
+		}
+		if flags&snapshotDigested != 0 {
+			digest := s[k].Digest
+			out = append(out, digest[:]...)
 		}
 	}
 	return out
@@ -259,9 +292,17 @@ func decodeSetSnapshot(b []byte) (setSnapshot, error) {
 		return nil, errSnapshotCorrupt
 	}
 	b = b[1+n:]
-	// Every entry takes at least a byte, so a count beyond what is left is a
-	// cursor lying about its size, and must not be allocated for.
-	if count > uint64(len(b)) {
+	// Every entry takes at least its key and what the flags add, so a count
+	// beyond what is left is a cursor lying about its size, and must not be
+	// allocated for.
+	minEntry := 1
+	if flags&snapshotVersioned != 0 {
+		minEntry += 3
+	}
+	if flags&snapshotDigested != 0 {
+		minEntry += setDigestBytes
+	}
+	if count > uint64(len(b)/minEntry) {
 		return nil, errSnapshotCorrupt
 	}
 	out := make(setSnapshot, count)
@@ -285,13 +326,20 @@ func decodeSetSnapshot(b []byte) (setSnapshot, error) {
 			key = string(b[n:end])
 			b = b[end:]
 		}
-		var version uint32
+		var version setVersion
 		if flags&snapshotVersioned != 0 {
 			if len(b) < 3 {
 				return nil, errSnapshotCorrupt
 			}
-			version = uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
+			version.Code = uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
 			b = b[3:]
+		}
+		if flags&snapshotDigested != 0 {
+			if len(b) < setDigestBytes {
+				return nil, errSnapshotCorrupt
+			}
+			copy(version.Digest[:], b)
+			b = b[setDigestBytes:]
 		}
 		out[key] = version
 	}
@@ -516,9 +564,19 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 
 	changes := diffSets(prev, fetched.Entries)
 	if fetched.Unobserved != nil {
+		// What the read could not see stays in the cursor, so it counts
+		// against what a cursor can track like what it could.
+		kept := 0
 		changes = slices.DeleteFunc(changes, func(c setChange) bool {
-			return c.Kind == setRemoved && fetched.Unobserved(c.Key)
+			unseen := c.Kind == setRemoved && fetched.Unobserved(c.Key)
+			if unseen {
+				kept++
+			}
+			return unseen
 		})
+		if len(fetched.Entries)+kept > maxTrackedSetEntries {
+			return events.PollResult{}, errSetTooLarge("the set, with the entries kept from an earlier read,")
+		}
 	}
 	if len(changes) == 0 {
 		return events.PollResult{State: req.State, NextPoll: fetched.PollHint}, nil
@@ -557,6 +615,15 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 	for _, c := range changes {
 		batch.changes[c.Key] = c
 	}
+	var floor time.Time
+	if req.MaxAge > 0 {
+		floor = now.Add(-req.MaxAge)
+	}
+	type reported struct {
+		change     setChange
+		occurrence events.Occurrence
+	}
+	var pending []reported
 	for _, c := range changes {
 		switch {
 		case deferred[c.Key]:
@@ -567,14 +634,28 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 			continue
 		}
 		occurrence, report := p.source.occur(args, c, batch)
-		if report {
-			if len(result.Events) == req.MaxEvents {
-				result.HasMore = true
-				break
-			}
-			result.Events = append(result.Events, occurrence)
+		switch {
+		case !report:
+			applySetChange(next, c)
+		case !floor.IsZero() && occurrence.Timestamp.Before(floor):
+			result.Truncated = true
+			applySetChange(next, c)
+		default:
+			pending = append(pending, reported{c, occurrence})
 		}
-		applySetChange(next, c)
+	}
+	// Oldest first, so that what a full poll leaves for the next is the newest.
+	// Changes arrive in key order, which breaks ties.
+	slices.SortStableFunc(pending, func(a, b reported) int {
+		return a.occurrence.Timestamp.Compare(b.occurrence.Timestamp)
+	})
+	for _, r := range pending {
+		if len(result.Events) == req.MaxEvents {
+			result.HasMore = true
+			break
+		}
+		result.Events = append(result.Events, r.occurrence)
+		applySetChange(next, r.change)
 	}
 	if len(result.Events) > 0 {
 		seq = batch.Number
@@ -585,7 +666,7 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 
 // errSetTooLarge reports a set bigger than a poll can read.
 func errSetTooLarge(what string) error {
-	limit := maxTrackedSetPages * accountsPerPage
+	limit := maxTrackedSetEntries
 	return events.ResourceExhausted(
 		fmt.Sprintf("%s has more than %d entries, which is too many to track by polling", what, limit),
 		"tracked_set_size", limit)

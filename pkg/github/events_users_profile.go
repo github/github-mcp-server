@@ -81,7 +81,7 @@ func newProfileSource() setSource[UsersProfileChangedArgs] {
 				if _, present := user[field]; !present {
 					continue
 				}
-				entries[field] = setEntry{Version: fingerprint24(canonicalJSON(profileValue(user, field))), Info: int64(userID)}
+				entries[field] = setEntry{Digest: digestOf(canonicalJSON(profileValue(user, field))), Info: int64(userID)}
 			}
 			return setFetched{Entries: entries, PollHint: page.PollInterval}, nil
 		},

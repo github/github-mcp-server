@@ -1,12 +1,14 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
@@ -303,14 +305,23 @@ func governanceScopeSchemasFor(levels []string) map[string]*jsonschema.Schema {
 	return schemas
 }
 
-func rulesetsPath(args RulesetChangedArgs) string {
+// rulesetsBasePath is where the rulesets of a level are listed, and, with an
+// ID, read.
+func rulesetsBasePath(args RulesetChangedArgs) string {
 	switch args.Level {
 	case GovernanceLevelRepository:
-		return accountsPath(fmt.Sprintf("repos/%s/%s/rulesets", accountsSegments(args.Owner, args.Repo)...), "includes_parents", "false")
+		return fmt.Sprintf("repos/%s/%s/rulesets", accountsSegments(args.Owner, args.Repo)...)
 	case GovernanceLevelOrganization:
 		return fmt.Sprintf("orgs/%s/rulesets", accountsSegments(args.Org)...)
 	}
 	return fmt.Sprintf("enterprises/%s/rulesets", accountsSegments(args.Enterprise)...)
+}
+
+func rulesetsPath(args RulesetChangedArgs) string {
+	if args.Level == GovernanceLevelRepository {
+		return accountsPath(rulesetsBasePath(args), "includes_parents", "false")
+	}
+	return rulesetsBasePath(args)
 }
 
 // rulesetSummary is the part of a listed ruleset the pollers read.
@@ -321,17 +332,127 @@ type rulesetSummary struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// maxRulesetDetailReads bounds the reads of one poll that fetch the rules,
+// conditions and bypass actors of a ruleset, which the list leaves out. GitHub
+// allows 75 rulesets per repository and 75 per organization, so a set bigger
+// than this fails the poll rather than going partly unwatched.
+const (
+	maxRulesetDetailReads    = 100
+	rulesetDetailConcurrency = 8
+)
+
+// rulesetDetail is a ruleset read by ID: its summary, and a canonical form of
+// everything else but what varies with who asks.
+type rulesetDetail struct {
+	rulesetSummary
+	config string
+}
+
+func (d *rulesetDetail) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &d.rulesetSummary); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	var fields map[string]any
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	delete(fields, "current_user_can_bypass")
+	delete(fields, "_links")
+	d.config = canonicalJSON(fields)
+	return nil
+}
+
+// readRulesetDetails replaces each entry's version with one covering the whole
+// ruleset: the list's updated_at has a resolution of a second, so two edits
+// within one leave the list unchanged, and a ruleset's rules are not listed at
+// all. A ruleset that is listed but not found when read is left out of entries
+// and named in unreadable, so that it is neither reported created nor taken to
+// be deleted until the list says so. pace is the longest interval the reads
+// asked pollers to keep. The first failure stops the reads still to be made.
+func readRulesetDetails(ctx context.Context, client *gogithub.Client, args RulesetChangedArgs, entries map[string]setEntry) (pace time.Duration, unreadable map[string]bool, err error) {
+	if len(entries) > maxRulesetDetailReads {
+		return 0, nil, events.ResourceExhausted(
+			fmt.Sprintf("the rulesets has more than %d entries, which is too many to track by polling", maxRulesetDetailReads),
+			"tracked_set_size", maxRulesetDetailReads)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type read struct {
+		detail rulesetDetail
+		found  bool
+	}
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		reads = make(map[string]read, len(entries))
+		slots = make(chan struct{}, rulesetDetailConcurrency)
+	)
+	for key, entry := range entries {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			<-slots
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			var detail rulesetDetail
+			path := fmt.Sprintf("%s/%d", rulesetsBasePath(args), entry.Info.(rulesetSummary).ID)
+			page, found, readErr := accountsFetch(ctx, client, path, &detail, "reading a ruleset", "ruleset", true)
+			mu.Lock()
+			defer mu.Unlock()
+			if readErr != nil {
+				if err == nil {
+					err = readErr
+					cancel()
+				}
+				return
+			}
+			pace = max(pace, page.PollInterval)
+			reads[key] = read{detail, found}
+		}()
+	}
+	wg.Wait()
+	if err == nil {
+		// Only the caller's own cancellation stops the reads without a failure.
+		err = ctx.Err()
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	unreadable = map[string]bool{}
+	for key := range entries {
+		if r := reads[key]; r.found {
+			entries[key] = setEntry{Digest: digestOf(r.detail.config), Info: r.detail.rulesetSummary}
+		} else {
+			delete(entries, key)
+			unreadable[key] = true
+		}
+	}
+	return pace, unreadable, nil
+}
+
 func newRulesetSource() setSource[RulesetChangedArgs] {
 	return setSource[RulesetChangedArgs]{
 		fetch: func(ctx context.Context, client *gogithub.Client, args RulesetChangedArgs) (setFetched, error) {
 			entries, first, _, err := accountsReadSet(ctx, client, rulesetsPath(args), "the rulesets", "listing rulesets", "rulesets", false,
 				func(r rulesetSummary) (string, setEntry, bool) {
-					return strconv.FormatInt(r.ID, 10), setEntry{Version: fingerprint24(formatUnix(r.UpdatedAt), r.Enforcement), Info: r}, r.ID > 0
+					return strconv.FormatInt(r.ID, 10), setEntry{Digest: digestOf(formatUnix(r.UpdatedAt), r.Enforcement), Info: r}, r.ID > 0
 				})
 			if err != nil {
 				return setFetched{}, err
 			}
-			return setFetched{Entries: entries, PollHint: first.PollInterval}, nil
+			pace, unreadable, err := readRulesetDetails(ctx, client, args, entries)
+			if err != nil {
+				return setFetched{}, err
+			}
+			return setFetched{
+				Entries:    entries,
+				Unobserved: func(key string) bool { return unreadable[key] },
+				PollHint:   max(first.PollInterval, pace),
+			}, nil
 		},
 		occur: func(args RulesetChangedArgs, c setChange, b setBatch) (events.Occurrence, bool) {
 			id, _ := parseSetKey(c.Key)
@@ -542,7 +663,7 @@ func newCustomPropertySource() setSource[CustomPropertyChangedArgs] {
 			entries, first, _, err := accountsReadSet(ctx, client, customPropertiesPath(args), "the custom property definitions", "listing custom property definitions", "custom properties", false,
 				func(definition map[string]any) (string, setEntry, bool) {
 					name, _ := definition["property_name"].(string)
-					return name, setEntry{Version: fingerprint24(canonicalJSON(definition))}, name != ""
+					return name, setEntry{Digest: digestOf(canonicalJSON(definition))}, name != ""
 				})
 			if err != nil {
 				return setFetched{}, err
@@ -581,7 +702,7 @@ func newRepositoryPropertiesSource() setSource[RepositoryPropertiesChangedArgs] 
 			path := fmt.Sprintf("repos/%s/%s/properties/values", accountsSegments(args.Owner, args.Repo)...)
 			entries, first, _, err := accountsReadSet(ctx, client, path, "the repository's custom property values", "listing custom property values", "repository", false,
 				func(v repositoryPropertyValue) (string, setEntry, bool) {
-					return v.Name, setEntry{Version: fingerprint24(canonicalJSON(v.Value))}, v.Name != "" && v.Value != nil
+					return v.Name, setEntry{Digest: digestOf(canonicalJSON(v.Value))}, v.Name != "" && v.Value != nil
 				})
 			if err != nil {
 				return setFetched{}, err
