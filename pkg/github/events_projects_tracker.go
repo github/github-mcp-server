@@ -144,11 +144,8 @@ func (r *projectTrackers) makeRoom(credential projectsCredential) {
 
 // answersFromMemory reports whether a poll of a project, by any credential,
 // would be answered from what a tracker already holds rather than by reading
-// GitHub: within the probe interval, or, for item events, before the items may
-// be read again. Webhook forwarding must not take such a poll for a read of
-// GitHub, because it would then treat a delivery as handled that no read has
-// seen. Nor may it answer item events without the tracker while the tracker has
-// a follow-up read of the items to make, which only a poll can trigger.
+// GitHub. Webhook forwarding must not take such a poll for a read, nor skip
+// the tracker while it has a follow-up read of the items to make.
 func (r *projectTrackers) answersFromMemory(owner string, number int, needItems bool, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -175,8 +172,6 @@ func newProjectEpoch() string {
 	return hex.EncodeToString(b[:])
 }
 
-// projectLogEntry is a change a tracker observed, numbered in the order they
-// were observed.
 type projectLogEntry struct {
 	seq        uint64
 	occurrence events.Occurrence
@@ -224,7 +219,6 @@ type projectTracker struct {
 	view atomic.Pointer[projectTrackerView]
 }
 
-// projectTrackerView is a tracker's state as webhook forwarding needs it.
 type projectTrackerView struct {
 	probedAt time.Time
 	// refreshAfter is when the project's items may next be read, zero while
@@ -236,7 +230,6 @@ type projectTrackerView struct {
 	settling bool
 }
 
-// projectSnapshot is what was last read of a project.
 type projectSnapshot struct {
 	id               uint64
 	updatedAt        time.Time
@@ -271,7 +264,6 @@ type projectItemSnap struct {
 	recheck bool
 }
 
-// projectWalk is a complete read of a project's non-archived items.
 type projectWalk struct {
 	items  map[string]projectItemInfo
 	order  []string
@@ -462,13 +454,9 @@ func (t *projectTracker) diffProject(p *projectProbe, changes []events.Occurrenc
 // an update that is new was created, one whose timestamp moved was edited, and
 // one that is gone from a window that still reaches back to it was deleted.
 // Status updates do not change the project's own timestamp, so this runs on
-// every read.
-//
-// Only the newest updates are read, so what enters or leaves the window is not
-// always a creation or a deletion: deleting one of them brings an older update
-// into view, and a new one pushes the oldest out. Such updates are told apart
-// by creation time against the edge of the window, and one that shares its
-// creation time with the edge cannot be, so it is not reported.
+// every read. Updates entering or leaving the window are told apart from
+// creations and deletions by creation time against the window's edge; one that
+// shares the edge's creation time is not reported.
 func (t *projectTracker) diffStatusUpdates(p *projectProbe, changes []events.Occurrence) []events.Occurrence {
 	s := t.snap
 	previous := make(map[string]projectStatusUpdate, len(s.statusUpdates))

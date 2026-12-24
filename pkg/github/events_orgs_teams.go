@@ -14,9 +14,7 @@ import (
 )
 
 // Event types for organization and team membership and for the teams of an
-// organization. The REST API has no change feed for any of them, so each is a
-// set event: the poller reads the current members (or teams) and reports what
-// differs from the set in the client's cursor.
+// organization, each served as a set event.
 const (
 	EventOrgsMembershipChanged    = "orgs.membership.changed"
 	EventOrgsMyMembershipChanged  = "orgs.my_membership.changed"
@@ -346,7 +344,6 @@ func membershipRole(version uint32) string {
 	return ""
 }
 
-// membershipAction names what a change to a membership means.
 func membershipAction(c setChange) string {
 	oldState, newState := c.Old>>8, c.New.Version>>8
 	switch c.Kind {
@@ -407,7 +404,6 @@ func isMissingEventError(err error) bool {
 	return errors.As(err, &rpc) && rpc.Code == events.CodeNotFound
 }
 
-// membershipBody is the part of a membership response the pollers read.
 type membershipBody struct {
 	State string `json:"state"`
 	Role  string `json:"role"`
@@ -417,7 +413,6 @@ type membershipBody struct {
 	} `json:"user"`
 }
 
-// membershipInvitation is the part of an invitation the pollers read.
 type membershipInvitation struct {
 	ID    int64  `json:"id"`
 	Login string `json:"login"`
@@ -629,8 +624,6 @@ func newTeamsMembershipSource() setSource[TeamsMembershipChangedArgs] {
 	}
 }
 
-// myOrgMembership is the part of a membership in the user's list of
-// organizations the pollers read.
 type myOrgMembership struct {
 	State        string `json:"state"`
 	Role         string `json:"role"`
@@ -672,7 +665,6 @@ func newOrgsMyMembershipSource() setSource[struct{}] {
 	}
 }
 
-// teamSummary is the part of a team the pollers read.
 type teamSummary struct {
 	ID                  int64  `json:"id"`
 	Slug                string `json:"slug"`
@@ -766,8 +758,6 @@ func newTeamsMyMembershipSource() setSource[struct{}] {
 	}
 }
 
-// teamRepository is the part of a repository listed for a team the pollers
-// read.
 type teamRepository struct {
 	ID          int64  `json:"id"`
 	FullName    string `json:"full_name"`

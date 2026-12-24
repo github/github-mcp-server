@@ -27,15 +27,11 @@ import (
 // cursor, so a transition is reported exactly once however long ago it
 // happened and however many polls were missed.
 //
-// What the cursor carries is a version of each entry, not the entry. That is
-// enough to tell an entry was added, removed or changed, and small enough for
-// the cursor: keys are delta-encoded integers where possible. A version is an
-// exact code for what has only a few values (a state, a role) and, for what is
+// What the cursor carries is a version of each entry, not the entry: an exact
+// code for what has only a few values (a state, a role) and, for what is
 // free-form and so could be chosen to collide, a 128-bit digest. A set too
 // large for a cursor is held in this process instead; a cursor whose set is no
-// longer held (after a restart, or when it was evicted) is re-established from
-// the current set and the poll is marked truncated, which is the extension's
-// way of saying events may have been missed.
+// longer held is re-established from the current set and marked truncated.
 
 const (
 	// maxTrackedSetPages bounds the pages one poll reads of a set, and so the
@@ -89,7 +85,6 @@ type setVersion struct {
 	Digest setDigest
 }
 
-// setSnapshot maps each entry's key to its version.
 type setSnapshot map[string]setVersion
 
 // setEntry carries a version and whatever the occurrence reporting the entry
@@ -136,7 +131,6 @@ const (
 	setChanged = "changed"
 )
 
-// setChange is one difference between the set in a cursor and the current set.
 type setChange struct {
 	Kind string
 	Key  string
@@ -374,7 +368,6 @@ type spilledSet struct {
 	snapshot     setSnapshot
 }
 
-// spillUse is what one caller holds of the store.
 type spillUse struct{ snapshots, items int }
 
 func newSetSpill() *setSpill {
@@ -441,7 +434,6 @@ func (s *setSpill) get(ref, subscription string) (setSnapshot, bool) {
 	return el.Value.(*spilledSet).snapshot, true
 }
 
-// setState is the position of a set subscription.
 type setState struct {
 	// Inline is the encoded snapshot, when it fits in a cursor.
 	Inline string `json:"s,omitempty"`
@@ -482,7 +474,6 @@ func loadSetState(raw json.RawMessage, subscription string) (snapshot setSnapsho
 	return snapshot, state.Seq, err == nil, err
 }
 
-// setBatch is the batch of changes one poll reports.
 type setBatch struct {
 	// Number identifies the batch within the subscription: the same cursor
 	// always yields the same number, and each batch that reports something has
@@ -664,7 +655,6 @@ func (p *setPoller[A]) Poll(ctx context.Context, sub events.Subscription, req ev
 	return result, nil
 }
 
-// errSetTooLarge reports a set bigger than a poll can read.
 func errSetTooLarge(what string) error {
 	limit := maxTrackedSetEntries
 	return events.ResourceExhausted(

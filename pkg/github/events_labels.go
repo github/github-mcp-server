@@ -159,7 +159,6 @@ type labelWire struct {
 	Description *string `json:"description"`
 }
 
-// labelItem is what a snapshot keeps of a label.
 type labelItem struct {
 	ID          int64
 	Name        string
@@ -187,16 +186,12 @@ func newLabelSnapshot(items []labelItem) *labelSnapshot {
 	return &labelSnapshot{items: items, digest: eventsDigest(parts...)}
 }
 
-// labelSnapshotStore keeps snapshots for the pollers that compare against them,
-// evicting the one used least recently once the labels held pass a bound, so a
-// snapshot that is polled is kept while unused ones go. A snapshot that is
-// gone, because the process restarted or the poll came after many others, is
-// reported as a gap rather than guessed at.
-//
-// Each snapshot also holds the entity tags of the pages it was read from, when
-// it holds exactly what they returned. They are kept here rather than in the
-// cursor, which could carry only a few, so that every page of a quiet
-// repository is read for free.
+// labelSnapshotStore keeps the snapshots pollers compare against, evicting the
+// least recently used once the labels held pass a bound; a snapshot that is
+// gone is reported as a gap rather than guessed at. A snapshot that holds
+// exactly what its pages returned also keeps their entity tags, which the
+// cursor could carry only a few of, so every page of a quiet repository
+// revalidates for free.
 type labelSnapshotStore struct {
 	mu    sync.Mutex
 	order *list.List // of *storedLabels, least recently used first
@@ -253,8 +248,7 @@ func (s *labelSnapshotStore) put(repo string, snap *labelSnapshot, etags []strin
 }
 
 // restLabelPoller serves labels.lifecycle.changed from the labels list of the
-// GitHub REST API. Every page is read with a conditional request, so a poll in
-// which no label changed costs no rate limit.
+// GitHub REST API.
 type restLabelPoller struct {
 	client    eventsClientFunc
 	snapshots *labelSnapshotStore
@@ -333,7 +327,6 @@ func (p *restLabelPoller) poll(ctx context.Context, args LabelLifecycleChangedAr
 	return result, finish(reached, revision)
 }
 
-// labelChange is one difference between two snapshots.
 type labelChange struct {
 	eventID string
 	data    LabelLifecycleChangedData
@@ -417,7 +410,6 @@ func applyLabelChanges(before *labelSnapshot, changes []labelChange) *labelSnaps
 	return newLabelSnapshot(out)
 }
 
-// labelRead is the outcome of reading every page of a repository's labels.
 type labelRead struct {
 	items []labelItem
 	// etags are the entity tags of the pages, set only when every page has one.

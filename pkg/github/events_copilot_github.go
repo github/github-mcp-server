@@ -34,8 +34,6 @@ const (
 	copilotAgentAppSlug = "copilot-swe-agent"
 )
 
-// restCopilotGitHubPollers serve the events about Copilot work on issues and
-// pull requests from the ordinary GitHub REST API.
 type restCopilotGitHubPollers struct {
 	client eventsClientFunc
 	http   *conditionalGetter

@@ -11,9 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// Copilot event types offered by the events extension. As with the other
-// events, the definitions, payloads and event identifiers here are the
-// client-facing contract that any backend must honour.
+// Copilot event types offered by the events extension.
 //
 // The task and session events describe one Copilot cloud agent task, which is
 // not the same thing as its sessions: a session can end, or wait for a user,

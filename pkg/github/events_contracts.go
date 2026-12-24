@@ -8,7 +8,9 @@ import (
 
 // This file holds what every area's event contracts share. Each area defines
 // its own event names, arguments, payloads, identifiers and contracts in its
-// own files.
+// own files. Those are the client-facing contract: any backend, polling here or
+// delivering webhooks elsewhere, must produce occurrences exactly as the area's
+// constructors do.
 
 func validateEventRepository(owner, repo string) error {
 	if owner == "" || repo == "" {

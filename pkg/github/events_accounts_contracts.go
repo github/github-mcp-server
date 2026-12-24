@@ -83,7 +83,6 @@ func (s accountFeedState) valid() bool {
 	return s.T >= 0 && s.S >= 0 && s.S <= s.T && len(s.IDs) <= maxAccountFeedTies
 }
 
-// fresh reports whether an item has not been consumed.
 func (s accountFeedState) fresh(id string, at time.Time) bool {
 	unix := at.Unix()
 	if unix != s.T {
@@ -92,7 +91,6 @@ func (s accountFeedState) fresh(id string, at time.Time) bool {
 	return !slices.Contains(s.IDs, id) && (s.W == "" || compareAccountFeedIDs(id, s.W) > 0)
 }
 
-// consume records an item as consumed.
 func (s *accountFeedState) consume(id string, at time.Time) {
 	switch unix := at.Unix(); {
 	case unix > s.T:

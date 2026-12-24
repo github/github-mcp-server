@@ -69,7 +69,6 @@ func decodeCopilotTaskSnapshot(taskID string, body []byte) (*copilotTaskSnapshot
 	return &snapshot, nil
 }
 
-// updatedAt is when the task last changed, falling back to its creation.
 func (s *copilotTaskSnapshot) updatedAt() time.Time {
 	if s.UpdatedAt != nil && !s.UpdatedAt.IsZero() {
 		return s.UpdatedAt.UTC()
@@ -113,14 +112,10 @@ func (s *copilotTaskSnapshot) pullRequests() []copilotTaskArtifact {
 	return out
 }
 
-// copilotTaskReader reads tasks from the agent tasks API. Every task event
-// about the same task shares one read: concurrent and near-simultaneous polls
-// are answered from a single request. The API sends no validators, so there is
-// nothing for a conditional request to use; the shared read is what keeps
-// several interests in one task from each spending a request. A read is shared
-// only between polls made with the same client: what a caller may read is
-// decided by GitHub for that caller, so one caller's read never answers
-// another's.
+// copilotTaskReader reads tasks from the agent tasks API. The API sends no
+// validators, so polls about the same task share one read instead. A read is
+// shared only between polls made with the same client, so one caller's read
+// never answers another's.
 type copilotTaskReader struct {
 	client eventsClientFunc
 	http   *conditionalGetter
@@ -244,13 +239,10 @@ func (r *copilotTaskReader) fetch(ctx context.Context, client *gogithub.Client, 
 	read.snapshot, read.err = decodeCopilotTaskSnapshot(key.taskID, page.Body)
 }
 
-// conditionalGetter issues GET requests that revalidate what an earlier
-// response said with its ETag, so an unchanged resource answers 304, which
-// GitHub does not count against the rate limit. Only responses that carry an
-// ETag are remembered, so an endpoint without validators is simply read each
-// time. A response is remembered for the client that read it and is only
-// revalidated for that client, so callers that share a getter never see each
-// other's responses.
+// conditionalGetter revalidates GETs with the ETag of an earlier response, so
+// an unchanged resource answers 304, which GitHub does not count against the
+// rate limit. A response is remembered and revalidated only for the client
+// that read it, so callers that share a getter never see each other's.
 type conditionalGetter struct {
 	mu      sync.Mutex
 	entries map[conditionalKey]conditionalEntry
@@ -411,7 +403,6 @@ func taskPollInterval(state string) time.Duration {
 // is an occurrence, and what it reports.
 type copilotTaskChange func(taskID string, task *copilotTaskSnapshot, previous copilotStateCursor) (occurrence copilotTaskOccurrence, ok bool)
 
-// copilotTaskOccurrence is what a task event reports for one change.
 type copilotTaskOccurrence struct {
 	id   string
 	at   time.Time

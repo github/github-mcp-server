@@ -139,10 +139,7 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 	}, nil
 }
 
-// projectsCredentialOf identifies who a poll is made as, without keeping a
-// token. A request that carries one is identified by a digest of it. Those that
-// do not, stdio and embedders, read with one fixed client, which identifies
-// them: two such clients never share what they read.
+// projectsCredentialOf identifies who a poll is made as; see projectsCredential.
 func projectsCredentialOf(ctx context.Context, reader projectsReader) projectsCredential {
 	if info, ok := ghcontext.GetTokenInfo(ctx); ok && info != nil && info.Token != "" {
 		return projectsCredential{token: eventsDigest(info.Token)}

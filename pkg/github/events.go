@@ -99,10 +99,9 @@ func listsRepository(arguments any) bool {
 }
 
 // eventArea is one area's contribution to the events extension: its event
-// types and the OSS pollers that read them. Each area registers its own with
-// registerEventArea from an init function in its own files, so areas are
-// added and extended without editing shared lists. How an area's events are
-// woken by webhooks is registered separately, with registerEventForwarding.
+// types and the OSS pollers that read them, registered from the area's own
+// init with registerEventArea. Webhook wake-ups are registered separately,
+// with registerEventForwarding.
 type eventArea struct {
 	definitions []eventDefinition
 	// rest returns the area's REST pollers, keyed by event name.
@@ -111,7 +110,6 @@ type eventArea struct {
 	graphQL func(client func(ctx context.Context) (*githubv4.Client, error)) EventBackends
 }
 
-// eventCatalog is what the areas have registered.
 type eventCatalog struct {
 	// definitions are sorted by event name, so events are listed in the same
 	// order whatever order the areas register in.
@@ -242,15 +240,9 @@ func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenc
 }
 
 // eventsPublisher returns the events extension for this connection, or nil when
-// the feature is off or no event can be served.
-//
-// An event is offered only when the tool that reads the same data is
-// configured, read with ConfiguredTools because discovery requests narrow the
-// inventory they register. Toolset selection, tool allowlists, exclusions,
-// read-only mode and token-scope filtering therefore all apply. Events whose
-// reads are restricted in lockdown mode are withheld there. Polls then run
-// with the caller's own client, so what a caller can receive is what the token
-// can read.
+// the feature is off or no event can be served. An event is offered only when
+// the tool that reads the same data is configured, read with ConfiguredTools
+// because discovery requests narrow the inventory they register.
 func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) (*events.Publisher, error) {
 	if !deps.IsFeatureEnabled(ctx, FeatureFlagEvents) {
 		return nil, nil

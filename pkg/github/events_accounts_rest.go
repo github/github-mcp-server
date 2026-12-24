@@ -35,7 +35,6 @@ const (
 	accountsCacheMaxEntryBytes = 4 << 20
 )
 
-// accountsCachedResponse is a response remembered for revalidation.
 type accountsCachedResponse struct {
 	key          string
 	etag         string
@@ -109,7 +108,6 @@ func (c *accountsConditionalCache) forget(key string) {
 	}
 }
 
-// accountsPage describes one response, whether it was read or revalidated.
 type accountsPage struct {
 	// NextPage is the next page of a list, or zero on the last.
 	NextPage int

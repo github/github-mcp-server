@@ -56,7 +56,6 @@ type copilotAutomationCreatedCursor struct {
 	ID      string `json:"i,omitempty"`
 }
 
-// after reports whether the automation is later than the position.
 func (c copilotAutomationCreatedCursor) after(item copilotAutomationItem) bool {
 	return cmp.Or(cmp.Compare(item.CreatedAt.UnixNano(), c.Created), cmp.Compare(item.ID, c.ID)) > 0
 }
@@ -83,7 +82,6 @@ func (p *restCopilotAutomationPollers) get(ctx context.Context, request agentAut
 	return p.http.get(client, httpRequest, automationResponseLimit)
 }
 
-// listPage reads one page of a repository's automations.
 func (p *restCopilotAutomationPollers) listPage(ctx context.Context, owner, repo string, page, perPage int) ([]copilotAutomationItem, error) {
 	query := url.Values{"per_page": {strconv.Itoa(perPage)}, "page": {strconv.Itoa(page)}}
 	result, resp, err := p.get(ctx, agentAutomationRequest{method: http.MethodGet, path: automationPath(owner, repo, ""), query: query})

@@ -21,8 +21,6 @@ func init() {
 	})
 }
 
-// forwardedRepositoryLabels is the subject of a subscription to the labels of a
-// repository.
 const forwardedRepositoryLabels = "labels"
 
 var labelWebhookActions = []string{"created", "edited", "deleted"}

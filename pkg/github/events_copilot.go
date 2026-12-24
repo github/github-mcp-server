@@ -8,10 +8,6 @@ import "time"
 // polled from the REST endpoints the Copilot tools already call.
 func init() {
 	registerEventArea(eventArea{
-		// Each event is gated by a read tool of the data it reports, so the
-		// events follow the same toolset, read-only, allowlist, exclusion and
-		// scope rules as the tools that read it, and are offered to read-only
-		// connections.
 		definitions: []eventDefinition{
 			{contract: CopilotTaskUpdatedContract, reader: "get_copilot_task_status"},
 			{contract: CopilotTaskCompletedContract, reader: "get_copilot_task_status"},
@@ -33,10 +29,6 @@ func init() {
 	})
 }
 
-// restCopilotEventBackends are the REST backends of the Copilot events. The
-// agent tasks API, the automations API and the GitHub REST API each have their
-// own poller; the task events share one read of a task, and all of them
-// revalidate with ETags where the API supplies them.
 func restCopilotEventBackends(client eventsClientFunc) EventBackends {
 	return buildCopilotEventBackends(client, copilotTaskReadTTL)
 }

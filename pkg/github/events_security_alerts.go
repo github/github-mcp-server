@@ -59,7 +59,6 @@ func timeOr(t *time.Time, fallback time.Time) time.Time {
 	return fallback
 }
 
-// restCodeScanningAlert is the part of a code scanning alert the event reads.
 type restCodeScanningAlert struct {
 	Number          int        `json:"number"`
 	State           string     `json:"state"`
@@ -253,7 +252,6 @@ func secretScanningAlertItem(args SecurityAlertArgs, a restSecretScanningAlert) 
 	}, true
 }
 
-// restDependabotAlert is the part of a Dependabot alert the event reads.
 type restDependabotAlert struct {
 	Number          int        `json:"number"`
 	State           string     `json:"state"`

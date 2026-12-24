@@ -122,7 +122,6 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 	return feed
 }
 
-// issueIDWire is an object of which only the identifier is read.
 type issueIDWire struct {
 	ID int64 `json:"id"`
 }

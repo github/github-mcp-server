@@ -75,9 +75,8 @@ type PollResultBody struct {
 // nothing when the registry has no pollable event, which keeps a server from
 // advertising an extension it cannot serve.
 //
-// The extension exists from protocol version 2026-07-28. Connections that
-// negotiate an earlier version are not offered it: the capability is removed
-// from their initialize result and the methods are unknown to them.
+// Connections that negotiate a protocol version before 2026-07-28 are not
+// offered it.
 type Publisher struct {
 	registry *Registry
 }

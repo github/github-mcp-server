@@ -16,10 +16,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// Event types for the authenticated user's notifications. The notifications
-// API is built for polling: it names a pace to keep (X-Poll-Interval) and
-// answers a repeated request with 304 Not Modified while nothing changed, so
-// these pollers honour both.
+// Event types for the authenticated user's notifications.
 const (
 	EventNotificationsInboxUpdated                  = "notifications.inbox.updated"
 	EventNotificationsInboxRead                     = "notifications.inbox.read"
@@ -281,12 +278,9 @@ func notificationsListPath(owner, repo string) string {
 	return fmt.Sprintf("repos/%s/%s/notifications", accountsSegments(owner, repo)...)
 }
 
-// restNotificationInboxPoller serves notifications.inbox.updated.
-//
-// Notifications come back in no order a cursor can rely on, so the position is
-// a timestamp: the newest update consumed, with the threads consumed within
-// that second. Each poll asks for everything updated since then, which for a
-// quiet inbox is an unchanged request the API answers with 304.
+// restNotificationInboxPoller serves notifications.inbox.updated. Notifications
+// come back in no order a cursor can rely on, so the position is the newest
+// update consumed, with the threads consumed within that second.
 type restNotificationInboxPoller struct {
 	client eventsClientFunc
 }
@@ -476,7 +470,6 @@ const (
 	subscriptionIgnored    uint32 = 2
 )
 
-// subscriptionBody is the part of a subscription response the pollers read.
 type subscriptionBody struct {
 	Subscribed bool `json:"subscribed"`
 	Ignored    bool `json:"ignored"`

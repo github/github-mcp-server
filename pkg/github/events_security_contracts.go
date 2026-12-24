@@ -13,15 +13,10 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// Security event types offered by the events extension. As with the other
-// events, their definitions, payloads and event identifiers are the
-// client-facing contract: any backend, polling the REST API here or
-// delivering webhooks elsewhere, must produce occurrences exactly as the
-// constructors in this file do.
-//
-// Each alert family has one event whose payload names the transition in
-// action, as issues.lifecycle.changed does for issues, so a subscription can
-// follow every transition of a repository's alerts or only some of them.
+// Security event types offered by the events extension. Each alert family has
+// one event whose payload names the transition in action, as
+// issues.lifecycle.changed does for issues, so a subscription can follow every
+// transition of a repository's alerts or only some of them.
 const (
 	EventCodeScanningAlertChanged          = "code_scanning.alert.changed"
 	EventCodeScanningAlertAppearedInBranch = "code_scanning.alert.appeared_in_branch"
@@ -132,13 +127,10 @@ type CodeQualityFindingArgs struct {
 	Repo  string `json:"repo"`
 }
 
-// Payloads. Like the payloads of the other events they carry identifiers and
-// enumerated outcomes only: never rule messages, file paths, advisory text,
-// actors, and above all never the value of a secret. Free text from a
-// repository or an advisory is untrusted input to a consumer, and everything
-// else is a read away using the alert number or advisory ID. The few
-// identifier-like strings that are included (package names, secret types) are
-// checked against a conservative pattern and left out when they do not match.
+// Payloads carry identifiers and enumerated outcomes only: never rule messages,
+// file paths, advisory text, actors, and above all never the value of a secret.
+// Free text is untrusted input to a consumer, and everything else is a read
+// away using the alert number or advisory ID.
 
 // CodeScanningAlertChangedData is the payload of code_scanning.alert.changed.
 // Severity is the alert's security severity level, or the rule's severity when

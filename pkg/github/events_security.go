@@ -20,10 +20,7 @@ func init() {
 }
 
 // restSecurityEventBackends polls the GitHub REST API for the security events.
-// The backends share one fetcher, so subscriptions that read the same list,
-// such as one per action of the same repository, are answered by one request
-// while it is in flight, and quiet lists are revalidated with conditional
-// requests.
+// The backends share one feedFetcher.
 func restSecurityEventBackends(client eventsClientFunc) EventBackends {
 	return securityEventBackends(client, newFeedFetcher())
 }
@@ -57,10 +54,8 @@ func (p withheldUnderIFC) Poll(ctx context.Context, sub events.Subscription, req
 }
 
 // securityEventDefinitions tie each security event to the tool that reads the
-// same data, which is the toolset the event belongs to: code_security,
-// secret_protection, dependabot, security_advisories and code_quality. Those
-// tools carry the token scopes the data needs, so an event is offered only to
-// a token that could list the same alerts.
+// same data, so an event is offered only to a token that could list the same
+// alerts.
 var securityEventDefinitions = []eventDefinition{
 	{contract: CodeScanningAlertChangedContract, reader: "list_code_scanning_alerts"},
 	{contract: CodeScanningAlertAppearedInBranchContract, reader: "list_code_scanning_alerts"},

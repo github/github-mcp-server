@@ -552,7 +552,6 @@ func (r *issueRun) commentsFeed(st *issueLifecycleState) (issueFeed, error) {
 	return feed, nil
 }
 
-// advanceComments moves a comment position past one comment.
 func advanceComments(pos *commentPosition, c *commentWire) *commentPosition {
 	next := &commentPosition{At: pos.At, New: pos.New, IDs: slices.Clone(pos.IDs), Floor: pos.Floor}
 	if c.UpdatedAt.After(next.At) {

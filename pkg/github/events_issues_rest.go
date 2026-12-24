@@ -10,11 +10,10 @@ import (
 	gogithub "github.com/google/go-github/v92/github"
 )
 
-// issueRESTPage is one page of a REST list read with a conditional request.
 type issueRESTPage[T any] struct {
 	Items []T
 	// NotModified reports that the page is unchanged since the entity tag it
-	// was read with. GitHub answers such a request without spending rate limit.
+	// was read with.
 	NotModified bool
 	// ETag is the entity tag of the page, in the compact form of etagToken.
 	ETag     string
@@ -71,7 +70,6 @@ func listIssueRESTPage[T any](ctx context.Context, client *gogithub.Client, path
 	return page, resp, nil
 }
 
-// issueRESTObject is one object read with a conditional request.
 type issueRESTObject[T any] struct {
 	Value       T
 	NotModified bool
@@ -125,7 +123,6 @@ func issueRESTPath(owner, repo string, segments ...string) string {
 	return strings.Join(parts, "/")
 }
 
-// issueServerNow is the time on GitHub's clock when known, otherwise the local one.
 func issueServerNow(t time.Time) time.Time {
 	if t.IsZero() {
 		return time.Now().UTC()

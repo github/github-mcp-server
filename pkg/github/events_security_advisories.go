@@ -9,8 +9,6 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/events"
 )
 
-// restRepositoryAdvisory is the part of a repository security advisory the
-// event reads.
 type restRepositoryAdvisory struct {
 	GHSAID      string     `json:"ghsa_id"`
 	State       string     `json:"state"`
@@ -91,7 +89,6 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
-// restGlobalAdvisory is the part of a global security advisory the event reads.
 type restGlobalAdvisory struct {
 	GHSAID          string     `json:"ghsa_id"`
 	CVEID           string     `json:"cve_id"`
@@ -130,9 +127,6 @@ func newGlobalAdvisoriesPoller(client eventsClientFunc, fetcher *feedFetcher) ev
 			page.apply(query)
 			return "advisories?" + query.Encode()
 		},
-		// The API filters by update time, so a poll asks only for what changed
-		// since the position, which keeps the response small and, while nothing
-		// changes, the same URL to revalidate.
 		listSince: func(args GlobalAdvisoryArgs, _ string, since time.Time, page feedPage) string {
 			query := globalAdvisoryListQuery(args)
 			query.Set("updated", ">="+since.Format(time.RFC3339))
@@ -214,8 +208,6 @@ func globalAdvisoryItem(a restGlobalAdvisory) (feedItem, bool) {
 	}, true
 }
 
-// restCodeQualityFinding is the part of a code quality finding the event
-// reads.
 type restCodeQualityFinding struct {
 	Number    int        `json:"number"`
 	State     string     `json:"state"`

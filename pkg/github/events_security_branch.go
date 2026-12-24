@@ -38,7 +38,6 @@ func (s branchState) valid() bool {
 		s.Generation >= 0 && s.Epoch >= 0
 }
 
-// restBranchAlert is the part of an alert listed for a ref the event reads.
 type restBranchAlert struct {
 	Number         int `json:"number"`
 	MostRecentInst struct {
@@ -47,12 +46,9 @@ type restBranchAlert struct {
 }
 
 // codeScanningBranchPoller serves code_scanning.alert.appeared_in_branch.
-//
-// GitHub does not date the moment an alert appears on a ref: an alert's own
-// timestamps are those of the alert, and its instances carry none. What the
-// API does show is which alerts are open on a ref, so an appearance is an alert
-// that is on the ref now and was not at the last poll. That needs the set of
-// open alerts on the ref in the cursor, which bounds what can be followed.
+// GitHub does not date an alert's appearance on a ref, so an appearance is an
+// alert open on the ref now that was not at the last poll. The cursor holds the
+// set of open alerts on the ref, which bounds what can be followed.
 type codeScanningBranchPoller struct {
 	client  eventsClientFunc
 	fetcher *feedFetcher

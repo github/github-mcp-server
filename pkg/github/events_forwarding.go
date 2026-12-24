@@ -44,9 +44,8 @@ var ForwardedOrgWebhookEvents []string
 
 // forwardedArea is one area's contribution to webhook forwarding: which
 // deliveries can change its events, and how a subscription and a delivery name
-// what they concern. An area registers it with registerEventForwarding from an
-// init function in its own files. Forwarding only decides when a poll reads
-// the API, so an area's contracts and pollers do not depend on it.
+// what they concern. Forwarding only decides when a poll reads the API, so an
+// area's contracts and pollers do not depend on it.
 type forwardedArea struct {
 	// webhooks are the repository webhook events that can change the area's
 	// events.
@@ -62,7 +61,6 @@ type forwardedArea struct {
 	subjects func(webhookforward.Delivery) []string
 }
 
-// forwardingCatalog is what the areas have registered for forwarding.
 type forwardingCatalog struct {
 	webhooks    []string
 	orgWebhooks []string
@@ -110,7 +108,6 @@ func (c *forwardingCatalog) deliverySubjects(d webhookforward.Delivery) []string
 	return subjects
 }
 
-// eventWatcher reports the state of a repository's webhook forwarding link.
 type eventWatcher interface {
 	Watch(owner, repo string) webhookforward.Status
 }
@@ -118,41 +115,27 @@ type eventWatcher interface {
 // EventForwarding lets webhook forwarding decide when a poll needs to read the
 // GitHub API, so quiet subscriptions cost nothing and changes are seen quickly.
 //
-// A delivery is only a hint that a subscription's source may have changed. It
-// is never turned into an occurrence: payloads, and issue event IDs in
-// particular, which webhook payloads do not carry, always come from the
-// wrapped REST poller. Occurrences, event IDs and cursors are therefore
-// identical to polling's, there is nothing to deduplicate between the two
-// sources, and a missed or spoofed delivery can only cause a needless read or
-// a late one.
+// A delivery is only a hint that a subscription's source may have changed; it
+// is never turned into an occurrence. Occurrences, event IDs and cursors come
+// from the wrapped REST poller, so they match polling's exactly, and a missed
+// or spoofed delivery can only cause a needless or late read.
 //
-// A subscription is answered without a read only while all of these hold, and
-// is read from the API otherwise:
+// A subscription is answered without a read only while all of these hold:
 //
-//   - the repository's link is up, and under the same connection (epoch) as at
-//     the subscription's last read, so no delivery can have been lost to a
-//     reconnect;
-//   - what that read saw still stands. When the source's upstream asked for an
-//     interval with it (a positive NextPoll that is not Paced, such as
-//     GitHub's X-Poll-Interval), that is until the interval passes, deliveries
-//     or not: a sooner read could not see more, and the upstream may lag
-//     behind the deliveries announcing a change, so it is read again then.
-//     Otherwise it is until a relevant delivery arrives after the read began,
-//     or forwardedReconcileInterval passes;
+//   - the repository's link is up under the same epoch as at the last read, so
+//     no delivery can have been lost to a reconnect;
+//   - that read still stands: until the interval its upstream asked for (a
+//     positive, non-Paced NextPoll such as X-Poll-Interval) passes, deliveries
+//     or not, as the upstream may lag behind them; otherwise until a relevant
+//     delivery arrives after the read began, or forwardedReconcileInterval
+//     passes;
 //   - that read reached the newest events;
-//   - the client's cursor is the one that read returned, so no other position
-//     needs serving.
+//   - the client's cursor is the one that read returned.
 //
-// Every poll under a link, read or not, recommends the longer of
-// forwardedPollInterval and that upstream interval.
-//
-// What a read saw is kept per credential, so a poll is only answered from it
-// under the credential that made the read, never another caller's or an
-// earlier token's.
-//
-// Reads of one subscription may overlap. Only the outcome of the one that
-// began last is kept, so a slow read cannot replace a newer one's position or
-// vouch for deliveries it began before.
+// What a read saw is kept per credential and never answers another caller or
+// an earlier token. Of overlapping reads of one subscription, only the one
+// that began last is kept, so a slow read cannot vouch for deliveries it
+// began before.
 type EventForwarding struct {
 	watcher eventWatcher
 	stop    func(context.Context) error
@@ -165,7 +148,6 @@ type EventForwarding struct {
 	subs map[string]*forwardedSub
 }
 
-// forwardedSub tracks what a poll last read for one subscription.
 type forwardedSub struct {
 	repo    string // lower-case owner/repo, or owner/ for an organization
 	subject string // what the subscription watches, as its area's target names it
@@ -188,7 +170,6 @@ type forwardedSub struct {
 	usedAt   time.Time
 }
 
-// fresh reports whether what the last kept read saw still stands.
 func (sub *forwardedSub) fresh(now time.Time) bool {
 	age := now.Sub(sub.readAt)
 	if sub.upstream > 0 {
@@ -235,7 +216,6 @@ func newEventForwarding(watcher eventWatcher) *EventForwarding {
 	return &EventForwarding{watcher: watcher, now: time.Now, areas: &registeredForwarding, credential: requestToken, subs: map[string]*forwardedSub{}}
 }
 
-// requestToken is the token a request authenticated with, if it carries one.
 func requestToken(ctx context.Context) string {
 	if info, ok := ghcontext.GetTokenInfo(ctx); ok && info != nil {
 		return info.Token

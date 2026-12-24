@@ -324,7 +324,6 @@ func rulesetsPath(args RulesetChangedArgs) string {
 	return rulesetsBasePath(args)
 }
 
-// rulesetSummary is the part of a listed ruleset the pollers read.
 type rulesetSummary struct {
 	ID          int64     `json:"id"`
 	Enforcement string    `json:"enforcement"`
@@ -493,7 +492,6 @@ const (
 	ruleSuiteSettling = 10 * time.Minute
 )
 
-// ruleSuite is a listed rule suite.
 type ruleSuite struct {
 	ID               int64     `json:"id"`
 	ActorID          int64     `json:"actor_id"`

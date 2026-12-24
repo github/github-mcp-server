@@ -47,11 +47,8 @@ func issueSubject(issueNumber int) string {
 }
 
 // issueDeliverySubjects names what a delivery of an issue webhook may have
-// changed: each issue it concerns, which an issue-scoped subscription watches,
-// and the repository's issues, which a repository-scoped one does. A delivery
-// only wakes a poll, so naming too much costs a read and naming too little
-// delays an event until the periodic reconciliation. A delivery that concerns
-// no issue, or a pull request, names nothing.
+// changed: each issue it concerns, and the repository's issues. A delivery that
+// concerns no issue, or a pull request, names nothing.
 func issueDeliverySubjects(d webhookforward.Delivery) []string {
 	switch d.Event {
 	case "issues", "issue_comment", "sub_issues", "issue_dependencies":

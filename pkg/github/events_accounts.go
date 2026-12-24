@@ -2,11 +2,7 @@ package github
 
 // This file registers the events for notifications, organizations, teams,
 // users and governance: which tool gates each and which pollers serve them.
-// Which webhook deliveries can wake the pollers is registered in
-// events_accounts_forwarding.go.
 
-// accountEventDefinitions gate each event on the tool that reads the same data,
-// so a connection that cannot read it is never offered the event.
 var accountEventDefinitions = []eventDefinition{
 	{contract: NotificationsInboxUpdatedContract, reader: "list_notifications"},
 	{contract: NotificationsInboxReadContract, reader: "list_notifications"},
@@ -34,7 +30,6 @@ func init() {
 	})
 }
 
-// accountRESTBackends are the REST pollers for these events.
 func accountRESTBackends(client eventsClientFunc) EventBackends {
 	return EventBackends{
 		EventNotificationsInboxUpdated:                  {Poller: newRESTNotificationInboxPoller(client)},

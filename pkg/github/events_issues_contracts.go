@@ -10,9 +10,7 @@ import (
 )
 
 // EventIssueLifecycleChange is the name of the event an issue's lifecycle
-// transitions are reported as. Like every event's definition, payload and event
-// identifier, it is client-facing contract: any backend must produce its
-// occurrences exactly as the constructors in this file do.
+// transitions are reported as.
 const EventIssueLifecycleChange = "issues.lifecycle.changed"
 
 // Issue lifecycle actions reported by issues.lifecycle.changed.

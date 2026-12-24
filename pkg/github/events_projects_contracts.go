@@ -11,9 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// Event type names for Projects v2. Like the other events, their definitions,
-// payloads and event identifiers are the client-facing contract that any
-// backend must honour.
+// Event type names for Projects v2.
 const (
 	// EventProjectsV2LifecycleChanged reports project, item and field changes
 	// of one project. Its definition is shared with other deployments of the

@@ -61,7 +61,6 @@ func (p feedPage) apply(query url.Values) {
 	}
 }
 
-// feedEvent is a transition read from a snapshot.
 type feedEvent struct {
 	action string
 	at     time.Time
@@ -85,7 +84,6 @@ type feedItem struct {
 	derive func(prior string, known bool) []feedEvent
 }
 
-// feedRead is one page of a list.
 type feedRead struct {
 	items []feedItem
 	// date is the API's clock when it answered.
@@ -161,7 +159,6 @@ func (f *feedFetcher) entry(key feedKey) *feedEntry {
 	return e
 }
 
-// read returns the page at uri, decoded by decode.
 func (f *feedFetcher) read(ctx context.Context, client *gogithub.Client, uri, target string, decode func([]byte) ([]feedItem, error)) (feedRead, error) {
 	e := f.entry(feedKey{client: client, uri: uri})
 	arrived := e.started.Load()
@@ -339,7 +336,6 @@ func (l feedLedger) with(rec ledgerRecord) feedLedger {
 	return out
 }
 
-// without drops the record of the object with key.
 func (l feedLedger) without(key string) feedLedger {
 	out := make(feedLedger, 0, len(l))
 	for _, record := range l {
@@ -565,7 +561,6 @@ walk:
 	return result, nil
 }
 
-// feedScan is what one poll read of a feed.
 type feedScan struct {
 	items []feedItem
 	// more reports that the budget ran out before the position was reached.

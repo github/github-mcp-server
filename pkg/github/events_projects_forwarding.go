@@ -29,10 +29,7 @@ const projectsSubject = "projects"
 
 // projectsForwardingTarget watches an owner's projects as an organization, with
 // no repository. A poll the trackers would answer from memory is left out of
-// forwarding, so that it is polled as it is: forwarding counts every successful
-// poll as a read of GitHub, and would otherwise take a delivery as handled by a
-// poll that read nothing, and then not poll the tracker again until it
-// reconciles.
+// forwarding, which would otherwise take it for a read of GitHub.
 func projectsForwardingTarget(trackers *projectTrackers, now func() time.Time) forwardedTarget {
 	return func(sub events.Subscription) (string, string, string, bool) {
 		args, ok := sub.Arguments.(ProjectsV2Args)

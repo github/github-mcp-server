@@ -46,7 +46,6 @@ import (
 )
 
 const (
-	// hookName is the hook name that selects the forwarder.
 	hookName = "cli"
 
 	// DefaultIdleTimeout is how long a repository is forwarded after the last
@@ -184,9 +183,9 @@ func New(ctx context.Context, cfg Config, handle Handler) *Forwarder {
 
 // Watch asks for the repository to be forwarded, which needs Config.Events,
 // and reports the link's status. With an empty repo it asks for the
-// organization to be forwarded instead, which needs Config.OrgEvents. It never blocks on the network: the
-// first call starts connecting in the background and reports a link that is
-// not up. Calling it again keeps the repository from going idle.
+// organization instead, which needs Config.OrgEvents. It never blocks on the
+// network: the first call starts connecting in the background and reports a
+// link that is not up. Calling it again keeps the repository from going idle.
 func (f *Forwarder) Watch(owner, repo string) Status {
 	if (repo == "" && len(f.cfg.OrgEvents) == 0) || (repo != "" && len(f.cfg.Events) == 0) {
 		return Status{}
@@ -307,7 +306,6 @@ func (f *Forwarder) expireIfIdle(l *link) bool {
 	return true
 }
 
-// link forwards one repository.
 type link struct {
 	f      *Forwarder
 	key    string
@@ -332,8 +330,6 @@ func (l *link) touch() Status {
 	return Status{Up: l.up, Epoch: l.epoch}
 }
 
-// retireIfIdle marks the link retiring, and so down, when it has not been
-// watched for idle.
 func (l *link) retireIfIdle(idle time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -407,7 +403,6 @@ func (l *link) retireWhenIdle(ctx context.Context) {
 	}
 }
 
-// unavailableError reports why a repository cannot be forwarded now.
 type unavailableError struct {
 	reason string
 	// permanent marks causes that waiting will not cure, such as missing
@@ -489,7 +484,6 @@ func (l *link) keepAlive(ctx context.Context, conn *websocket.Conn) {
 	}
 }
 
-// frame is a delivery as the forwarder sends it.
 type frame struct {
 	Header http.Header
 	Body   []byte
@@ -517,7 +511,6 @@ func (l *link) deliver(ctx context.Context, conn *websocket.Conn, raw []byte) {
 	}
 }
 
-// hook is the part of a repository webhook this package reads.
 type hook struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
@@ -526,8 +519,6 @@ type hook struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// name identifies what the link forwards in logs: owner/repo, or the
-// organization's login.
 func (l *link) name() string {
 	if l.repo == "" {
 		return l.owner
@@ -535,7 +526,6 @@ func (l *link) name() string {
 	return l.owner + "/" + l.repo
 }
 
-// events are the webhook events the link's hook subscribes to.
 func (l *link) events() []string {
 	if l.repo == "" {
 		return l.f.cfg.OrgEvents

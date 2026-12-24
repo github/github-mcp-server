@@ -50,7 +50,6 @@ type projectStatusUpdate struct {
 	UpdatedAt time.Time
 }
 
-// projectItemInfo is what a walk of a project's items reads of each item.
 type projectItemInfo struct {
 	NodeID    string
 	ID        uint64
@@ -77,7 +76,6 @@ type projectFieldValue struct {
 	IsStatus  bool
 }
 
-// projectItemDetail is an item read by ID.
 type projectItemDetail struct {
 	projectItemInfo
 	Archived bool

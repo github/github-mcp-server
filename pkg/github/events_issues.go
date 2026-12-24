@@ -54,11 +54,7 @@ type issueLifecycleState struct {
 // restIssueLifecyclePoller serves issues.lifecycle.changed from the GitHub REST
 // API. For one issue it reads the issue's events, comments and representation;
 // for a repository it reads the repository's issue events, comments and issues.
-//
-// Every list is read with a conditional request, so a poll in which nothing
-// changed costs no rate limit, and the position says what was last read. The
-// issue events and the comments are lists of issues and pull requests alike,
-// and pull requests are never reported.
+// Those lists hold pull requests too, which are never reported.
 type restIssueLifecyclePoller struct {
 	client eventsClientFunc
 	kinds  *issueKindCache
@@ -94,7 +90,6 @@ func (p *restIssueLifecyclePoller) poll(ctx context.Context, args IssueLifecycle
 	return run.pollRepository(state)
 }
 
-// issueRun is one poll.
 type issueRun struct {
 	ctx    context.Context
 	client *gogithub.Client
@@ -133,7 +128,6 @@ func (r *issueRun) orNow(t time.Time) time.Time {
 	return t
 }
 
-// pollIssue serves a subscription to one issue.
 func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, error) {
 	start := r.req.State == nil
 	if state.Issue != nil && state.Issue.Moved {
@@ -194,12 +188,11 @@ func (r *issueRun) pollIssue(state issueLifecycleState) (events.PollResult, erro
 	return r.finish(&st, feeds), nil
 }
 
-// sentToAnotherRepository tells whether the read of the issue was answered from
-// another place than its number in the repository, because it was transferred,
-// as opposed to the repository having been renamed or moved, which redirects
-// the same way. A transferred issue is not told from the one it replaced by
-// its ID or number alone, so it is the repository, still answering under its
-// own name, that shows the issue left it.
+// sentToAnotherRepository tells whether the read of the issue was redirected
+// because the issue was transferred, rather than because the repository was
+// renamed or moved, which redirects the same way. A transferred issue is not
+// told from its replacement by ID or number, so the repository's own answer
+// shows that the issue left it.
 func (r *issueRun) sentToAnotherRepository(resp *gogithub.Response) (bool, error) {
 	if !redirectedFrom(resp, issueRESTPath(r.args.Owner, r.args.Repo, "issues", strconv.Itoa(r.args.IssueNumber))) {
 		return false, nil
@@ -236,7 +229,6 @@ func (r *issueRun) transferredOut(state issueLifecycleState) events.PollResult {
 	}
 }
 
-// pollRepository serves a subscription to every issue of a repository.
 func (r *issueRun) pollRepository(state issueLifecycleState) (events.PollResult, error) {
 	start := r.req.State == nil
 	st := state
