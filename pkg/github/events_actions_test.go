@@ -36,7 +36,7 @@ func TestWorkflowRunCompletedSubscriptionArguments(t *testing.T) {
 	assertSubscriptionArguments(t, WorkflowRunCompletedContract, []subscriptionArgumentsCase{
 		{"run", `{"owner":"o","repo":"r","run_id":1}`, true},
 		{"run with a large ID", `{"owner":"o","repo":"r","run_id":9007199254740993}`, true},
-		{"run without id", `{"owner":"o","repo":"r"}`, false},
+		{"repository runs", `{"owner":"o","repo":"r"}`, true},
 		{"run id zero", `{"owner":"o","repo":"r","run_id":0}`, false},
 		{"run id as string", `{"owner":"o","repo":"r","run_id":"1"}`, false},
 		{"run unknown argument", `{"owner":"o","repo":"r","run_id":1,"branch":"main"}`, false},
@@ -169,7 +169,7 @@ func TestWorkflowRunCompletedRejectsAForeignPosition(t *testing.T) {
 	api, client := newFakeGitHub(t)
 	api.setRun(1, workflowRun(1, 1, "completed", "success"))
 
-	poller := newRESTWorkflowRunPoller(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	poller := restActionsEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })[EventWorkflowRunCompleted].Poller
 	sub, err := WorkflowRunCompletedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","run_id":1}`))
 	require.NoError(t, err)
 

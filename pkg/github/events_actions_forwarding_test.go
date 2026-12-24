@@ -37,16 +37,41 @@ func TestForwardedWorkflowRunCompletionsMatchPolling(t *testing.T) {
 	assert.JSONEq(t, occurrencesJSON(t, polled.poll(0, 0)), occurrencesJSON(t, out))
 }
 
-func TestWorkflowRunDeliveriesNameTheRunTheyComplete(t *testing.T) {
+func TestWorkflowRunDeliveriesWakeEarlierMilestonesAndRepositoryWatches(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"run:5"}, workflowRunDeliverySubjects(runDelivery("completed", 5)))
+	want := []string{"actions.workflow_run.requested:0", "actions.workflow_run.requested:5"}
+	assert.ElementsMatch(t, want, actionsDeliverySubjects(runDelivery("requested", 5)))
+	want = append(want, "actions.workflow_run.in_progress:0", "actions.workflow_run.in_progress:5")
+	assert.ElementsMatch(t, want, actionsDeliverySubjects(runDelivery("in_progress", 5)))
+	want = append(want, "actions.workflow_run.completed:0", "actions.workflow_run.completed:5",
+		"actions.workflow_dispatch.completed:0", "actions.workflow_dispatch.completed:5")
+	assert.ElementsMatch(t, want, actionsDeliverySubjects(runDelivery("completed", 5)))
 	for _, d := range []webhookforward.Delivery{
-		runDelivery("requested", 5),
-		runDelivery("in_progress", 5),
+		runDelivery("unknown", 5),
 		runDelivery("completed", 0),
-		issueDelivery("closed", 5),
+		{Event: "ping", Body: runDelivery("completed", 5).Body},
 		{Event: "workflow_run", Body: []byte(`not json`)},
 	} {
-		assert.Empty(t, workflowRunDeliverySubjects(d), "%s %s", d.Event, d.Body)
+		assert.Empty(t, actionsDeliverySubjects(d), "%s %s", d.Event, d.Body)
+	}
+}
+
+func TestForwardedJobTracksIntermediateStates(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	const path = "/repos/fixture/widgets/actions/jobs/7"
+	api.fail(path, actionsResponse(`{"id":7,"status":"queued"}`))
+	link := &fakeLink{}
+	link.set(true, 1)
+	reg, ef := newForwardedRegistry(t, client, link)
+	sub := subscribe(t, reg, EventWorkflowJobQueued, actionsArgs("job_id"))
+	api.fail(path, actionsResponse(`{"id":7,"status":"waiting"}`))
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "workflow_job", Body: []byte(`{"action":"waiting","workflow_job":{"id":7}}`)})
+	assert.Empty(t, sub.poll(0, 0).Events)
+	api.fail(path, actionsResponse(`{"id":7,"status":"queued"}`))
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "workflow_job", Body: []byte(`{"action":"queued","workflow_job":{"id":7}}`)})
+	out := sub.poll(0, 0)
+	if assert.Len(t, out.Events, 1) {
+		assert.Equal(t, "waiting", out.Events[0].Data.(ActionsStatusData).PreviousStatus)
 	}
 }
