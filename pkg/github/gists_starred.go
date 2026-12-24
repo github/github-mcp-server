@@ -12,6 +12,7 @@ import (
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
 	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/sanitize"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/github/github-mcp-server/v2/pkg/utils"
@@ -41,14 +42,14 @@ type MinimalGist struct {
 func convertToMinimalGist(gist *github.Gist) MinimalGist {
 	minimal := MinimalGist{
 		ID:          gist.GetID(),
-		Description: gist.GetDescription(),
+		Description: sanitize.Content(gist.GetDescription()),
 		HTMLURL:     gist.GetHTMLURL(),
 		Owner:       gist.GetOwner().GetLogin(),
 		Comments:    gist.GetComments(),
 		Public:      gist.GetPublic(),
 	}
 	for name := range gist.Files {
-		minimal.Files = append(minimal.Files, string(name))
+		minimal.Files = append(minimal.Files, sanitize.Content(string(name)))
 	}
 	slices.Sort(minimal.Files)
 	if gist.CreatedAt != nil {

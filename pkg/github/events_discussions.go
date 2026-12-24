@@ -74,7 +74,7 @@ var discussionEventDefinitions = []eventDefinition{
 	discussionDefinition(EventDiscussionUnlabeled, "One or more labels removed from a discussion", "get_discussion"),
 	discussionDefinition(EventDiscussionLocked, "Discussion locked", "get_discussion"),
 	discussionDefinition(EventDiscussionUnlocked, "Discussion unlocked", "get_discussion"),
-	discussionDefinition(EventDiscussionTransferred, "Discussion node moved to another accessible repository", "get_discussion"),
+	discussionDefinition(EventDiscussionTransferred, "Discussion moved to another repository while still reachable by its original number", "get_discussion"),
 	discussionDefinition(EventDiscussionCommentCreated, "Discussion comment or reply created", "get_discussion_comments"),
 	discussionDefinition(EventDiscussionCommentEdited, "Discussion comment or reply edited", "get_discussion_comments"),
 	discussionDefinition(EventDiscussionCommentDeleted, "Discussion comment with replies marked deleted", "get_discussion_comments"),
@@ -122,9 +122,7 @@ func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, err
 			if c == nil {
 				return events.PollResult{}, fmt.Errorf("no discussion client is available")
 			}
-			if name == EventDiscussionTransferred && req.State != nil {
-				return pollDiscussionTransfer(ctx, c, a, req)
-			}
+			started := time.Now().Unix()
 			// A webhook can wake a poll while an older read is still in flight.
 			snapshot, err := readDiscussionSnapshot(ctx, c, a, def.reader)
 			if err != nil {
@@ -148,6 +146,11 @@ func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, err
 			// conservative; reply windows are checked against the cursor.
 			partial = partial || req.State != nil && snapshot.repliesOmitted(name, pos.At)
 			result := pos.consume(records, req)
+			if req.State == nil && started > pos.At {
+				// Activity outside the first snapshot, such as an earlier edit to
+				// a comment that later enters the window, predates the subscription.
+				pos.At, pos.Seen = started, nil
+			}
 			result.State = encodeEventState(pos)
 			result.Truncated = result.Truncated || partial
 			return result, nil
@@ -166,8 +169,6 @@ type discussionState struct {
 	Closed     bool     `json:"d"`
 	Locked     bool     `json:"l"`
 	Labels     []uint32 `json:"s,omitempty"`
-	// Seal binds a transfer cursor's node ID to its subscription.
-	Seal string `json:"m,omitempty"`
 }
 
 // Keep only the state that defines this transition. In particular an edit
@@ -243,7 +244,7 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 		return events.PollResult{}, events.ResourceExhausted("too many discussion labels", "discussionLabels", 100)
 	}
 	if req.State == nil {
-		return events.PollResult{State: encodeDiscussionState(name, args, now)}, nil
+		return events.PollResult{State: encodeEventState(now)}, nil
 	}
 	var old discussionState
 	if json.Unmarshal(req.State, &old) != nil || old.ID != now.ID || old.Repository == "" {
@@ -278,7 +279,7 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 		changed = now.Repository != old.Repository
 	}
 	if !changed {
-		return events.PollResult{State: encodeDiscussionState(name, args, now)}, nil
+		return events.PollResult{State: encodeEventState(now)}, nil
 	}
 	// Each observed transition advances the cursor's sequence. The ID uses the
 	// before/after state, so two transitions in one second stay distinct while
@@ -287,7 +288,7 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 	if at.IsZero() {
 		at = s.updated
 	}
-	result := events.PollResult{State: encodeDiscussionState(name, args, now)}
+	result := events.PollResult{State: encodeEventState(now)}
 	if req.MaxAge > 0 && at.Before(time.Now().Add(-req.MaxAge)) {
 		result.Truncated = true
 		return result, nil

@@ -38,12 +38,16 @@ omitted, and for new comments when a thread's omitted replies may be as new as
 the cursor. Edits and deletions can touch any omitted reply. Only comments
 retained with a `deletedAt` timestamp (deleted parents with replies) report
 deletion. Disappearing discussions, comments and replies are not proof of
-deletion: access can change.
-`transferred` requires the same readable discussion node in a different
-repository; the number is the original one. Its cursor carries that node ID,
-sealed by the server process that issued it. A cursor from another process,
-for example after a restart, is re-bound only while the number still finds
-the same discussion, so a move during that gap is reported as not found.
+deletion: access can change. `get_discussion_comments` returns the first 100
+replies per thread, so a reply an event names beyond those cannot be read
+with it. Activity cursors start at the subscription's first poll, so older
+activity that later enters a window is not reported.
+Every discussion poll reads by the subscribed repository and number.
+`transferred` is reported when that lookup finds the same discussion node in
+a different repository; the number is the original one. A move that the
+lookup no longer resolves ends the subscription as not found. Cursors hold
+only fingerprints of related node IDs (repository, category, answer and
+labels), never the IDs.
 
 With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional),
 a `discussion` creation wakes the repository's creation poll. Other `discussion`
@@ -67,10 +71,12 @@ a new revision, not a change to `updated_at`. Each batch is oldest first,
 but the cursor follows revision order even if commit dates run backwards.
 `starred` is the authenticated user's observed transition from unstarred
 to starred, timestamped locally at observation. It reads
-`GET /gists/{gist_id}/star`, confirming visibility before recording a 404 as
-unstarred, and is gated by `list_starred_gists` because `get_gist` does not
-expose the caller's stars. Each other gist event is gated by the tool that
-lists the same revisions, forks or comments, so an occurrence can be re-read. REST does not provide other users' star history.
+`GET /gists/{gist_id}/star` alone, whose 404 an unstarred and an inaccessible
+gist share, so an inaccessible gist counts as unstarred. It is gated by
+`list_starred_gists` because `get_gist` does not expose the caller's stars.
+Each other gist event is gated by the tool that lists the same revisions,
+forks or comments, so an occurrence can be re-read. REST does not provide
+other users' star history.
 Deduplicate observed transitions within a cursor history, not across
 independently started subscriptions.
 

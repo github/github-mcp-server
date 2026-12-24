@@ -200,19 +200,10 @@ func (s *gistEventState) pollStar(ctx context.Context, c *gogithub.Client, id st
 	if err != nil {
 		return events.PollResult{}, eventsAPIError("checking gist star", "gist", resp, err)
 	}
+	// The star endpoint returns 404 for both an unstarred and an inaccessible
+	// gist; both count as unstarred, so a poll reveals no more than the star.
 	result := events.PollResult{NextPoll: gistPollInterval(resp)}
-	if !starred {
-		// The star endpoint returns 404 for both an unstarred and an
-		// inaccessible gist. Confirm visibility before recording a transition.
-		check, err := s.get(ctx, c, "gists/"+id, 1, nil)
-		if err != nil {
-			return events.PollResult{}, err
-		}
-		result.NextPoll = max(result.NextPoll, gistPollInterval(check))
-		if check.StatusCode != http.StatusNotModified {
-			s.remember(check, 1)
-		}
-	} else if req.State != nil && !s.Starred {
+	if starred && req.State != nil && !s.Starred {
 		// This is a new observation, not a timestamped item of REST history.
 		s.Stars++
 		result.Events = []events.Occurrence{NewGistStarOccurrence(id, s.Stars, time.Now())}

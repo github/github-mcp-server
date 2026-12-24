@@ -89,29 +89,19 @@ func TestGistActivity(t *testing.T) {
 	}
 }
 
-func TestGistStarChecksVisibility(t *testing.T) {
+// TestGistStarTreatsInaccessibleAsUnstarred covers the star endpoint's 404,
+// which an unstarred and an inaccessible gist share: no other read tells them
+// apart, so a subscription reveals nothing about the gist beyond its star.
+func TestGistStarTreatsInaccessibleAsUnstarred(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v3/gists/ab/star" {
-			switch calls.Add(1) {
-			case 1, 2, 5:
-				w.WriteHeader(http.StatusNotFound)
-			default:
-				w.WriteHeader(http.StatusNoContent)
-			}
-			return
-		}
-		assert.Equal(t, "/api/v3/gists/ab", r.URL.Path)
-		switch calls.Load() {
-		case 1:
-			w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
-			_, _ = fmt.Fprint(w, `{"id":"ab"}`)
-		case 2:
-			assert.Equal(t, "Mon, 02 Jan 2006 15:04:05 GMT", r.Header.Get("If-Modified-Since"))
-			w.WriteHeader(http.StatusNotModified)
-		default:
+		assert.Equal(t, "/api/v3/gists/ab/star", r.URL.Path, "only the star is read")
+		switch calls.Add(1) {
+		case 1, 2, 4:
 			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNoContent)
 		}
 	})
 	sub := subscribe(t, reg, EventGistStarred, map[string]any{"gist_id": "ab"})
@@ -120,9 +110,7 @@ func TestGistStarChecksVisibility(t *testing.T) {
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, GistEventData{GistID: "ab"}, out.Events[0].Data)
 	assert.Empty(t, sub.poll(0, 0).Events)
-	_, err := sub.pollErr(0, 0)
-	code, _ := rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
+	assert.Len(t, sub.poll(0, 0).Events, 1)
 }
 
 func TestGistCommentTail(t *testing.T) {

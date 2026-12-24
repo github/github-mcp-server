@@ -2,12 +2,9 @@ package github
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -130,8 +127,8 @@ func readDiscussionSnapshot(ctx context.Context, c *githubv4.Client, a Discussio
 	}
 	s.updated, s.closed, s.answered = d.UpdatedAt.Time, d.ClosedAt.Time, d.AnswerChosenAt.Time
 	s.state = discussionState{
-		ID: d.ID, Repository: d.Repository.ID, Category: d.Category.ID,
-		Answer: d.Answer.ID, Closed: d.Closed, Locked: d.Locked, Edited: d.LastEditedAt.Unix(),
+		ID: d.ID, Repository: discussionNodeHash(d.Repository.ID), Category: discussionNodeHash(d.Category.ID),
+		Answer: discussionNodeHash(d.Answer.ID), Closed: d.Closed, Locked: d.Locked, Edited: d.LastEditedAt.Unix(),
 	}
 	s.labelsIncomplete = d.Labels.TotalCount > len(d.Labels.Nodes)
 	for _, label := range d.Labels.Nodes {
@@ -141,67 +138,14 @@ func readDiscussionSnapshot(ctx context.Context, c *githubv4.Client, a Discussio
 	return s, nil
 }
 
-// A lookup by number can fail after a transfer. Only a readable node with
-// the same ID and a different repository ID establishes that it moved.
-func pollDiscussionTransfer(ctx context.Context, c *githubv4.Client, a DiscussionEventArgs, req events.PollRequest) (events.PollResult, error) {
-	var old discussionState
-	if json.Unmarshal(req.State, &old) != nil || old.ID == "" || old.Repository == "" {
-		return events.PollResult{}, events.InvalidParams("invalid discussion transfer cursor")
+// discussionNodeHash fingerprints a related node ID that get_discussion does
+// not return, so a cursor can tell changes apart without exposing the ID.
+func discussionNodeHash(id string) string {
+	if id == "" {
+		return ""
 	}
-	if !hmac.Equal([]byte(old.Seal), []byte(discussionTransferSeal(a, old))) {
-		// Unsealed, only the lookup by number binds the node ID to this
-		// subscription, so a discussion that has moved is not found.
-		snapshot, err := readDiscussionSnapshot(ctx, c, a, "get_discussion")
-		if err != nil {
-			return events.PollResult{}, err
-		}
-		if snapshot.state.ID != old.ID || snapshot.state.Repository != old.Repository {
-			return events.PollResult{}, events.InvalidParams("cursor does not match this discussion")
-		}
-		return snapshot.transition(EventDiscussionTransferred, a, req)
-	}
-	var q struct {
-		Node struct {
-			Discussion struct {
-				ID         string
-				Repository discussionNodeID
-				UpdatedAt  githubv4.DateTime
-			} `graphql:"... on Discussion"`
-		} `graphql:"node(id: $id)"`
-	}
-	if err := c.Query(ctx, &q, map[string]any{"id": githubv4.ID(old.ID)}); err != nil {
-		return events.PollResult{}, discussionQueryError(err)
-	}
-	d := q.Node.Discussion
-	if d.ID != old.ID || d.Repository.ID == "" {
-		return events.PollResult{}, events.NotFound("subscription", "discussion not found or not accessible")
-	}
-	s := discussionSnapshot{state: discussionState{ID: d.ID, Repository: d.Repository.ID}, updated: d.UpdatedAt.Time}
-	return s.transition(EventDiscussionTransferred, a, req)
-}
-
-// Cursors are client-editable, but a transfer poll reads the discussion by the
-// node ID its cursor carries. This process seals that state to the
-// subscription; a cursor from another process is re-bound by number.
-var discussionTransferKey = func() []byte {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	return key
-}()
-
-func discussionTransferSeal(args DiscussionEventArgs, state discussionState) string {
-	state.Seal = ""
-	mac := hmac.New(sha256.New, discussionTransferKey)
-	_, _ = fmt.Fprintf(mac, "%s/%s#%d\x00", strings.ToLower(args.Owner), strings.ToLower(args.Repo), args.DiscussionNumber)
-	_, _ = mac.Write(encodeEventState(state))
-	return hex.EncodeToString(mac.Sum(nil)[:16])
-}
-
-func encodeDiscussionState(name string, args DiscussionEventArgs, state discussionState) json.RawMessage {
-	if name == EventDiscussionTransferred {
-		state.Seal = discussionTransferSeal(args, state)
-	}
-	return encodeEventState(state)
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:8])
 }
 
 func discussionQueryError(err error) error {

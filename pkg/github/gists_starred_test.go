@@ -31,11 +31,11 @@ func Test_ListStarredGists(t *testing.T) {
 
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	gists := []*github.Gist{{
-		ID: new("abc"), Description: new("notes"), HTMLURL: new("https://gist.github.com/octo/abc"),
+		ID: new("abc"), Description: new("no\u200btes\U000E0041"), HTMLURL: new("https://gist.github.com/octo/abc"),
 		Public: new(false), Comments: new(2), Owner: &github.User{Login: new("octo")}, CreatedAt: &github.Timestamp{Time: created},
 		Files: map[github.GistFilename]github.GistFile{
-			"b.go": {Filename: new("b.go"), Content: new("untrusted contents")},
-			"a.md": {Filename: new("a.md")},
+			"b.go":       {Filename: new("b.go"), Content: new("untrusted contents")},
+			"a\u202e.md": {Filename: new("a\u202e.md")},
 		},
 	}}
 

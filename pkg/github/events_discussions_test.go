@@ -136,7 +136,7 @@ func discussionRegistry(t *testing.T, forwarding *EventForwarding, response func
 func TestDiscussionTransitions(t *testing.T) {
 	t.Parallel()
 	const open = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"R"},"updatedAt":"2026-01-01T00:00:01Z","answer":null,"answerChosenAt":null,"closedAt":null,"lastEditedAt":null,"closed":false,"locked":false,"category":{"id":"A"},"labels":{"totalCount":0,"nodes":[]}}}}}`
-	const closed = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"R"},"updatedAt":"2026-01-01T00:00:05Z","answer":{"id":"C"},"answerChosenAt":"2026-01-01T00:00:04Z","closedAt":"2026-01-01T00:00:03Z","lastEditedAt":"2026-01-01T00:00:02Z","closed":true,"locked":true,"category":{"id":"B"},"labels":{"totalCount":1,"nodes":[{"id":"L"}]}}}}}`
+	const closed = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"R2"},"updatedAt":"2026-01-01T00:00:05Z","answer":{"id":"C"},"answerChosenAt":"2026-01-01T00:00:04Z","closedAt":"2026-01-01T00:00:03Z","lastEditedAt":"2026-01-01T00:00:02Z","closed":true,"locked":true,"category":{"id":"B"},"labels":{"totalCount":1,"nodes":[{"id":"L"}]}}}}}`
 	for _, tc := range []struct {
 		name    string
 		reverse bool
@@ -152,18 +152,15 @@ func TestDiscussionTransitions(t *testing.T) {
 		{EventDiscussionUnlabeled, true, 1},
 		{EventDiscussionLocked, false, 5},
 		{EventDiscussionUnlocked, true, 1},
-		{EventDiscussionTransferred, false, 6},
+		{EventDiscussionTransferred, false, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			link := &fakeLink{}
 			link.set(true, 1)
 			ef := newEventForwarding(link)
-			reg := discussionRegistry(t, ef, func(query string) string {
+			reg := discussionRegistry(t, ef, func(string) string {
 				initial := calls.Add(1) == 1
-				if strings.Contains(query, "node(id:") {
-					return `{"data":{"node":{"id":"D","repository":{"id":"R2"},"updatedAt":"2026-01-01T00:00:06Z"}}}`
-				}
 				if initial != tc.reverse {
 					return open
 				}
@@ -197,14 +194,14 @@ func TestDiscussionActivity(t *testing.T) {
 				if strings.Contains(query, "discussions(") {
 					nodes := `[]`
 					if !initial {
-						nodes = `[{"number":7,"id":"D","createdAt":"2026-01-01T00:00:01Z"}]`
+						nodes = `[{"number":7,"id":"D","createdAt":"2099-01-01T00:00:01Z"}]`
 					}
 					return `{"data":{"repository":{"id":"R","discussions":{"nodes":` + nodes + `}}}}`
 				}
 				assert.Contains(t, query, "deletedAt")
 				nodes := `[]`
 				if !initial {
-					nodes = `[{"id":"C","createdAt":"2026-01-01T00:00:01Z","lastEditedAt":"2026-01-01T00:00:02Z","deletedAt":"2026-01-01T00:00:03Z","replies":{"nodes":[{"id":"reply","createdAt":"2026-01-01T00:00:01Z","lastEditedAt":null,"deletedAt":null}]}}]`
+					nodes = `[{"id":"C","createdAt":"2099-01-01T00:00:01Z","lastEditedAt":"2099-01-01T00:00:02Z","deletedAt":"2099-01-01T00:00:03Z","replies":{"nodes":[{"id":"reply","createdAt":"2099-01-01T00:00:01Z","lastEditedAt":null,"deletedAt":null}]}}]`
 				}
 				return `{"data":{"repository":{"discussion":{"id":"D","comments":{"nodes":` + nodes + `}}}}}`
 			})
@@ -345,45 +342,54 @@ func editDiscussionCursor(t *testing.T, cursor string, edit func(state map[strin
 	return &out
 }
 
-func TestDiscussionTransferCursorBinding(t *testing.T) {
+// TestDiscussionTransferReadsOnlyByNumber covers a transfer poll: it reads the
+// discussion only by its number in the subscribed repository, so no cursor can
+// direct a read elsewhere, and cursors hold no related node ID in the clear.
+func TestDiscussionTransferReadsOnlyByNumber(t *testing.T) {
 	t.Parallel()
-	const found = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"R"},"updatedAt":"2026-01-01T00:00:01Z","answer":null,"answerChosenAt":null,"closedAt":null,"lastEditedAt":null,"closed":false,"locked":false,"category":{"id":"A"},"labels":{"totalCount":0,"nodes":[]}}}}}`
+	const found = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"SOURCE"},"updatedAt":"2026-01-01T00:00:01Z","answer":{"id":"ANSWER"},"answerChosenAt":"2026-01-01T00:00:01Z","closedAt":null,"lastEditedAt":null,"closed":false,"locked":false,"category":{"id":"CATEGORY"},"labels":{"totalCount":0,"nodes":[]}}}}}`
 	const missing = `{"data":{"repository":{"discussion":null}},"errors":[{"message":"Could not resolve to a Discussion with the number of 7."}]}`
-	var moved atomic.Bool
-	var nodeReads atomic.Int32
+	var moved, gone atomic.Bool
 	reg := discussionRegistry(t, nil, func(query string) string {
-		if strings.Contains(query, "node(id:") {
-			nodeReads.Add(1)
-			return `{"data":{"node":{"id":"D","repository":{"id":"R2"},"updatedAt":"2026-01-01T00:00:06Z"}}}`
-		}
-		if moved.Load() {
+		assert.NotContains(t, query, "node(", "only the lookup by number is read")
+		switch {
+		case gone.Load():
 			return missing
+		case moved.Load():
+			return strings.Replace(found, `"id":"SOURCE"`, `"id":"DESTINATION"`, 1)
 		}
 		return found
 	})
-	sub := subscribe(t, reg, EventDiscussionTransferred, map[string]any{"owner": "o", "repo": "r", "discussion_number": 7})
-	sealed := *sub.cursor
+	cursorText := func(cursor string) string {
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	args := map[string]any{"owner": "o", "repo": "r", "discussion_number": 7}
+	for _, name := range []string{EventDiscussionAnswered, EventDiscussionCategoryChanged} {
+		sub := subscribe(t, reg, name, args)
+		for _, id := range []string{"SOURCE", "ANSWER", "CATEGORY"} {
+			assert.NotContainsf(t, cursorText(*sub.cursor), id, "%s cursor", name)
+		}
+	}
 
-	sub.cursor = editDiscussionCursor(t, sealed, func(s map[string]any) { s["i"] = "OTHER" })
+	sub := subscribe(t, reg, EventDiscussionTransferred, args)
+	start := *sub.cursor
+	sub.cursor = editDiscussionCursor(t, start, func(s map[string]any) { s["i"] = "OTHER" })
 	_, err := sub.pollErr(0, 0)
 	code, _ := rpcCode(t, err)
 	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
 
-	moved.Store(true)
-	_, err = sub.pollErr(0, 0)
-	code, _ = rpcCode(t, err)
-	assert.Equal(t, int64(events.CodeNotFound), code)
-	assert.Zero(t, nodeReads.Load(), "a forged node ID must not be read")
-
-	// An unsealed cursor, as from another process, is re-bound by number.
-	moved.Store(false)
-	sub.cursor = editDiscussionCursor(t, sealed, func(s map[string]any) { delete(s, "m") })
-	assert.Empty(t, sub.poll(0, 0).Events)
-	assert.Zero(t, nodeReads.Load())
+	sub.cursor = &start
 	moved.Store(true)
 	out := sub.poll(0, 0)
 	require.Len(t, out.Events, 1)
-	assert.Equal(t, int32(1), nodeReads.Load())
+	assert.NotContains(t, cursorText(out.Cursor), "DESTINATION")
+
+	gone.Store(true)
+	_, err = sub.pollErr(0, 0)
+	code, _ = rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeNotFound), code)
 }
 
 func TestDiscussionSameSecondTransitions(t *testing.T) {
@@ -421,10 +427,10 @@ func TestDiscussionSameSecondTransitions(t *testing.T) {
 func TestDiscussionReplyWindowTruncation(t *testing.T) {
 	t.Parallel()
 	reply := func(id string, second int) string {
-		return fmt.Sprintf(`{"id":%q,"createdAt":"2026-01-01T00:00:0%dZ","lastEditedAt":null,"deletedAt":null}`, id, second)
+		return fmt.Sprintf(`{"id":%q,"createdAt":"2099-01-01T00:00:0%dZ","lastEditedAt":null,"deletedAt":null}`, id, second)
 	}
 	response := func(replies []string, topPartial bool) string {
-		return fmt.Sprintf(`{"data":{"repository":{"discussion":{"id":"D","comments":{"pageInfo":{"hasPreviousPage":%t},"nodes":[{"id":"C","createdAt":"2026-01-01T00:00:01Z","lastEditedAt":null,"deletedAt":null,"replies":{"pageInfo":{"hasPreviousPage":true},"nodes":[%s]}}]}}}}}`,
+		return fmt.Sprintf(`{"data":{"repository":{"discussion":{"id":"D","comments":{"pageInfo":{"hasPreviousPage":%t},"nodes":[{"id":"C","createdAt":"2099-01-01T00:00:01Z","lastEditedAt":null,"deletedAt":null,"replies":{"pageInfo":{"hasPreviousPage":true},"nodes":[%s]}}]}}}}}`,
 			topPartial, strings.Join(replies, ","))
 	}
 	baseline := response([]string{reply("r1", 2), reply("r2", 3)}, false)
@@ -451,4 +457,33 @@ func TestDiscussionReplyWindowTruncation(t *testing.T) {
 			assert.Equal(t, tc.want, sub.poll(0, 0).Truncated)
 		})
 	}
+}
+
+// TestDiscussionActivityStartsAtSubscription covers activity outside the first
+// snapshot: an old comment entering the window, as when a newer one is deleted,
+// carries edits made before the subscription, which are not new.
+func TestDiscussionActivityStartsAtSubscription(t *testing.T) {
+	t.Parallel()
+	comment := func(id, edited string) string {
+		return fmt.Sprintf(`{"id":%q,"createdAt":"2026-01-01T00:00:01Z","lastEditedAt":%q,"deletedAt":null,"replies":{"nodes":[]}}`, id, edited)
+	}
+	var calls atomic.Int32
+	reg := discussionRegistry(t, nil, func(string) string {
+		nodes := ""
+		switch calls.Add(1) {
+		case 1:
+		case 2:
+			nodes = comment("old", "2026-01-01T00:00:02Z")
+		default:
+			nodes = comment("old", "2026-01-01T00:00:02Z") + "," + comment("new", "2099-01-01T00:00:02Z")
+		}
+		return `{"data":{"repository":{"discussion":{"id":"D","comments":{"nodes":[` + nodes + `]}}}}}`
+	})
+	sub := subscribe(t, reg, EventDiscussionCommentEdited, map[string]any{"owner": "o", "repo": "r", "discussion_number": 7})
+	out := sub.poll(0, 0)
+	assert.Empty(t, out.Events)
+	assert.False(t, out.Truncated)
+	next := sub.poll(0, 0).Events
+	require.Len(t, next, 1)
+	assert.Equal(t, "new", next[0].Data.(DiscussionEventData).CommentID)
 }
