@@ -68,8 +68,15 @@ model-visible output in any repository: directory listings omit `download_url`
 from every entry (including when selected through `fields`), and a file of 1 MiB
 or more for which no download target can be issued returns a message and a
 resource link, without the URL, so it can still be read through
-`resources/read`. Without the flag or the capability, directory listings and the
-large-file message are unchanged and still contain the temporary URL.
+`resources/read`. Without the flag or the capability, directory listings are
+unchanged and still contain `download_url`.
+
+Regardless of the flag, the message for a file of 1 MiB or more never contains a
+Contents API `download_url` that may carry a credential: it points to the
+resource link instead. Only an absolute http(s) URL with a host and no
+userinfo, query or fragment is shown (anonymous URLs in public repositories are
+unchanged); any query, fragment, userinfo, scheme-less or relative value or
+unparseable URL is treated as a credential and omitted.
 
 The private download URL is a bearer capability. GitHub checks the requester's
 access when the URL is issued and again when it is fetched, but anyone holding

@@ -1173,7 +1173,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					}
 					message := fmt.Sprintf("File %s is too large to display (%d bytes). Use the download URL to fetch the content: %s (SHA: %s)%s",
 						path, fileSize, fileContent.GetDownloadURL(), fileSHA, successNote)
-					if filesExtensionOptIn {
+					if filesExtensionOptIn || tokenBearingDownloadURL(fileContent.GetDownloadURL()) {
 						message = fmt.Sprintf("File %s is too large to display (%d bytes). Read it through the resource link (SHA: %s)%s",
 							path, fileSize, fileSHA, successNote)
 					}

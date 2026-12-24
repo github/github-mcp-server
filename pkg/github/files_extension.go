@@ -262,3 +262,24 @@ func signedFileDownload(repository, ref, path string, requestStart time.Time, fi
 	}}
 	return result
 }
+
+// tokenBearingDownloadURL reports whether a Contents API download_url may carry
+// a credential. It fails closed: only an absolute http(s) URL with a host and no
+// userinfo, query or fragment is considered safe to show. Everything else
+// (queries with any parameter name, fragments, userinfo, scheme-less or
+// relative values, parse errors) is treated as a bearer credential that must
+// never reach a client, the model, logs or telemetry.
+func tokenBearingDownloadURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	if strings.ContainsAny(rawURL, "?#") {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return true
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme != "https" && scheme != "http") || strings.Trim(u.Hostname(), ".") == ""
+}

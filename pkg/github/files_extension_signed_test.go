@@ -628,7 +628,8 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 				flagOff := signedMCPCall(t, newAPI(t, tc.visibility, ""), tc.baseURL, false, true, bigArgs)
 				noCapability := signedMCPCall(t, newAPI(t, tc.visibility, ""), tc.baseURL, true, false, bigArgs)
 				assert.Equal(t, flagOff, noCapability)
-				assert.Contains(t, flagOff, signedTestToken, "legacy behavior is intentionally unchanged")
+				assert.NotContains(t, flagOff, signedTestToken, "the large-file message never carries a token-bearing URL")
+				assert.Contains(t, flagOff, `"type":"resource_link"`)
 			})
 		}
 	})
@@ -651,4 +652,54 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 		assert.NotContains(t, opted, signedTestToken)
 		assert.Contains(t, opted, "available for download")
 	})
+}
+
+func TestLargeFileMessageRedactsTokenBearingURLsInEveryState(t *testing.T) {
+	const bigSize = 2 * 1024 * 1024
+	big := gitBlobSHA([]byte("big"))
+	anonymous := "https://raw.githubusercontent.com/owner/repo/" + signedTestCommit + "/big.bin"
+	args := map[string]any{"owner": "owner", "repo": "repo", "path": "big.bin", "sha": signedTestCommit}
+	for name, tc := range map[string]struct {
+		url       string
+		sensitive bool
+	}{
+		"raw token":         {signedTestURL("raw.githubusercontent.com"), true},
+		"LFS media token":   {signedTestURL("media.githubusercontent.com"), true},
+		"trailing dot host": {"https://raw.githubusercontent.com./o/r/c/p?sig=" + signedTestToken, true},
+		"schemeless":        {"raw.githubusercontent.com/o/r/c/p?sig=" + signedTestToken, true},
+		"semicolon query":   {"https://example.test/f?a=1;token=" + signedTestToken, true},
+		"fragment":          {"https://example.test/f#token=" + signedTestToken, true},
+		"userinfo":          {"https://user:" + signedTestToken + "@example.test/f", true},
+		"anonymous":         {anonymous, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/repos/owner/repo":
+					mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
+				case strings.Contains(r.URL.Path, "/git/trees/"):
+					mockResponse(t, http.StatusOK, `{"tree":[{"path":"big.bin","type":"blob","mode":"100644","sha":"`+big+`"}]}`)(w, r)
+				default:
+					mockResponse(t, http.StatusOK, &github.RepositoryContent{
+						Type: new("file"), Name: new("big.bin"), Path: new("big.bin"), SHA: &big, Size: new(bigSize),
+						Encoding: new("none"), DownloadURL: &tc.url,
+					})(w, r)
+				}
+			})
+			for _, state := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
+				out := signedMCPCall(t, api, "", state[0], state[1], args)
+				if !state[0] || !state[1] {
+					// Opted-in private requests fail closed instead when the target is unusable.
+					assert.Contains(t, out, `"type":"resource_link"`, "flag=%v capability=%v", state[0], state[1])
+				}
+				if tc.sensitive {
+					assert.NotContains(t, out, signedTestToken, "flag=%v capability=%v", state[0], state[1])
+					continue
+				}
+				if !state[0] || !state[1] {
+					assert.Contains(t, out, anonymous, "anonymous URLs are preserved outside the opted-in path")
+				}
+			}
+		})
+	}
 }
