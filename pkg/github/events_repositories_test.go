@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
+	"github.com/github/github-mcp-server/v2/pkg/http/transport"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -59,9 +60,10 @@ func TestRepositoryEventsFollowToolsets(t *testing.T) {
 	}{
 		{"stargazers", []string{EventStarCreated, EventStarRemoved}},
 		{"git", []string{EventRefChanged}},
+		{"pull_requests", []string{EventCommitStatusChanged}},
 		{"repos", []string{
 			EventBranchPushed, EventBranchCreated, EventBranchDeleted, EventTagCreated, EventTagDeleted,
-			EventCommitAdded, EventCommitStatusChanged, EventFileChanged, EventForkCreated,
+			EventCommitAdded, EventFileChanged, EventForkCreated,
 			EventReleaseCreated, EventReleasePublished, EventReleaseEdited, EventReleaseDeleted,
 			EventRepositoryCreated, EventRepositoryArchived, EventRepositoryUnarchived,
 			EventRepositoryRenamed, EventRepositoryTransferred, EventRepositoryVisibilityChanged,
@@ -98,9 +100,18 @@ func TestRepositoryEventInputValidation(t *testing.T) {
 	assert.Empty(t, api.takeRequests())
 }
 
+func repositoryFeedClient(t *testing.T, provider func() string) (*fakeGitHub, *gogithub.Client) {
+	t.Helper()
+	api, client := newFakeGitHub(t)
+	auth := &transport.BearerAuthTransport{Token: "static", TokenProvider: provider, Transport: client.Client().Transport}
+	client, err := gogithub.NewClient(gogithub.WithTransport(auth), gogithub.WithEnterpriseURLs(client.BaseURL(), client.UploadURL()))
+	require.NoError(t, err)
+	return api, client
+}
+
 func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 	t.Parallel()
-	api, client := newFakeGitHub(t)
+	api, client := repositoryFeedClient(t, nil)
 	now := eventsTestEpoch
 	backends := RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })
 	backends[EventBranchPushed].Poller.(*repositoryPoller).now = func() time.Time { return now }
@@ -125,7 +136,7 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 		{EventTagDeleted, "delete", RepositoryEventData{Ref: "refs/tags/v1"}},
 		{EventBranchPushed, "push", RepositoryEventData{Ref: "refs/heads/main", Before: "old", SHA: "new"}},
 		{EventForkCreated, "fork", RepositoryEventData{RepositoryID: 22}},
-		{EventStarCreated, "star", RepositoryEventData{UserID: 33}},
+		{EventStarCreated, "star", RepositoryEventData{Count: 1}},
 	}
 	subs := make(map[string]*eventsSubscription)
 	for _, tc := range tests {
@@ -164,21 +175,20 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 		assertRepoData(t, subs[tc.name].poll(0, 0), tc.name, tc.want)
 	}
 	assert.Len(t, api.takeRequests(), 1)
+	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "push"})
 	now = now.Add(2 * time.Minute)
 	api.fail(repoEventPath+"/events", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, `"b"`, r.Header.Get("If-None-Match"))
+		w.Header().Set("X-Poll-Interval", "60")
 		w.WriteHeader(http.StatusNotModified)
 	})
-	assert.Empty(t, subs[EventBranchPushed].poll(0, 0).Events)
-	assert.Empty(t, api.takeRequests(), "no hints after the previous read")
-	ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "push"})
 	assert.Empty(t, subs[EventBranchPushed].poll(0, 0).Events)
 	assert.Len(t, api.takeRequests(), 1)
 }
 
 func TestRepositoryFeedDrainsBacklogBeforeNextRefresh(t *testing.T) {
 	t.Parallel()
-	api, client := newFakeGitHub(t)
+	api, client := repositoryFeedClient(t, nil)
 	link := &fakeLink{}
 	link.set(true, 1)
 	reg, ef := newForwardedRegistry(t, client, link)
@@ -206,8 +216,8 @@ func TestRepositoryFeedDrainsBacklogBeforeNextRefresh(t *testing.T) {
 
 func TestRepositoryFeedDoesNotShareAcrossClients(t *testing.T) {
 	t.Parallel()
-	api, client := newFakeGitHub(t)
-	otherAPI, otherClient := newFakeGitHub(t)
+	api, client := repositoryFeedClient(t, nil)
+	otherAPI, otherClient := repositoryFeedClient(t, nil)
 	api.fail(repoEventPath+"/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Poll-Interval", "60")
 		repoJSON(`[{"id":"1"}]`)(w, r)
@@ -223,12 +233,66 @@ func TestRepositoryFeedDoesNotShareAcrossClients(t *testing.T) {
 	assert.Equal(t, int64(events.CodeNotFound), code)
 }
 
+func TestRepositoryFeedReauthorizesProviderClient(t *testing.T) {
+	t.Parallel()
+	token := "first"
+	api, client := repositoryFeedClient(t, func() string { return token })
+	api.fail(repoEventPath+"/events", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer first" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("X-Poll-Interval", "60")
+		repoJSON(`[{"id":"1"}]`)(w, r)
+	})
+	sub := subscribe(t, restRegistry(t, client), EventBranchCreated, repositoryEventTestArgs())
+	token = "second"
+	_, err := sub.pollErr(0, 0)
+	require.Error(t, err)
+	code, _ := rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeNotFound), code)
+}
+
+func TestRepositoryFeedPageBoundary(t *testing.T) {
+	t.Parallel()
+	api, client := repositoryFeedClient(t, nil)
+	now := eventsTestEpoch
+	backends := repositoryEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })
+	backends[EventBranchCreated].Poller.(*repositoryPoller).now = func() time.Time { return now }
+	reg, err := NewEventsRegistry(backends, EventAccess{ToolConfigured: func(string) bool { return true }})
+	require.NoError(t, err)
+	api.fail(repoEventPath+"/events", repoJSON(`[{"id":"1"}]`))
+	sub := subscribe(t, reg, EventBranchCreated, repositoryEventTestArgs())
+	baseline := sub.cursor
+	const branch = `{"id":"2","type":"CreateEvent","payload":{"ref_type":"branch","ref":"dev"},"created_at":"2026-05-01T12:00:02Z"}`
+	pages := func(first, second string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				w.Header().Set("X-Poll-Interval", "120")
+				repoJSON(second)(w, r)
+				return
+			}
+			w.Header().Set("X-Poll-Interval", "60")
+			w.Header().Set("Link", `<https://example.test/events?page=2>; rel="next"`)
+			repoJSON(first)(w, r)
+		}
+	}
+	api.fail(repoEventPath+"/events", pages(`[`+branch+`]`, `[{"id":"1"}]`))
+	first := sub.poll(0, 0)
+	require.Len(t, first.Events, 1)
+	now = now.Add(time.Minute)
+	api.fail(repoEventPath+"/events", pages(`[{"id":"4"},{"id":"3"}]`, `[`+branch+`,{"id":"1"}]`))
+	sub.cursor = baseline
+	assert.Equal(t, ids(first.Events), ids(sub.poll(0, 0).Events))
+}
+
 func TestRepositoryCommitAndPathHistory(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	reg := restRegistry(t, client)
 	args := repositoryEventTestArgs()
 	args["ref"] = "refs/heads/topic/x"
+	base, topic, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	for _, name := range []string{EventCommitAdded, EventFileChanged} {
 		if name == EventFileChanged {
 			args["path"] = "a #&/file.go"
@@ -236,12 +300,9 @@ func TestRepositoryCommitAndPathHistory(t *testing.T) {
 		api.fail(repoEventPath+"/commits", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			assert.Equal(t, args["ref"], q.Get("sha"))
-			assert.Equal(t, name == EventFileChanged, q.Has("path"))
-			if q.Has("path") {
-				assert.Equal(t, args["path"], q.Get("path"))
-			}
+			assert.False(t, q.Has("path"), "baseline the ref tip, not the newest path match")
 			w.Header().Set("Last-Modified", "Fri, 01 May 2026 12:00:00 GMT")
-			repoJSON(`[{"sha":"base"}]`)(w, r)
+			repoJSON(fmt.Sprintf(`[{"sha":%q}]`, base))(w, r)
 		})
 		sub := subscribe(t, reg, name, args)
 		api.fail(repoEventPath+"/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -253,25 +314,46 @@ func TestRepositoryCommitAndPathHistory(t *testing.T) {
 		assert.Empty(t, quiet.Events)
 		assert.Equal(t, 75*time.Second, quiet.NextPoll)
 		api.fail(repoEventPath+"/commits", func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("page") == "2" {
-				assert.Empty(t, r.Header.Get("If-Modified-Since"))
-				repoJSON(`[{"sha":"one","commit":{"committer":{"date":"2026-05-01T12:01:00Z"}}},{"sha":"base"}]`)(w, r)
+			q := r.URL.Query()
+			if q.Has("path") {
+				assert.Equal(t, args["path"], q.Get("path"))
+				assert.Equal(t, merge, q.Get("sha"))
+				repoJSON(fmt.Sprintf(`[{"sha":%q},{"sha":%q}]`, base, topic))(w, r)
 				return
 			}
-			w.Header().Set("Link", `<https://example.test/commits?page=2>; rel="next"`)
-			repoJSON(`[{"sha":"two","commit":{"committer":{"date":"2026-05-01T12:02:00Z"}}}]`)(w, r)
+			repoJSON(fmt.Sprintf(`[{"sha":%q},{"sha":%q},{"sha":%q}]`, merge, base, topic))(w, r)
+		})
+		api.fail(repoEventPath+"/compare/"+base+"..."+merge, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				repoJSON(fmt.Sprintf(`{"status":"ahead","commits":[{"sha":%q,"commit":{"committer":{"date":"2026-05-01T12:02:00Z"}}}]}`, merge))(w, r)
+				return
+			}
+			w.Header().Set("Link", `<https://example.test/compare?page=2>; rel="next"`)
+			repoJSON(fmt.Sprintf(`{"status":"ahead","commits":[{"sha":%q,"commit":{"committer":{"date":"2026-05-01T12:01:00Z"}}}]}`, topic))(w, r)
 		})
 		first := sub.poll(1, 0)
-		assertRepoData(t, first, name, RepositoryEventData{SHA: "one"})
-		assert.True(t, first.HasMore)
-		second := sub.poll(1, 0)
-		assertRepoData(t, second, name, RepositoryEventData{SHA: "two"})
-		assert.False(t, second.HasMore)
+		assertRepoData(t, first, name, RepositoryEventData{SHA: topic})
+		assert.False(t, first.Truncated)
+		if name == EventCommitAdded {
+			require.True(t, first.HasMore)
+			api.fail(repoEventPath+"/commits", status(500)) // draining must not re-resolve the moving ref
+			second := sub.poll(1, 0)
+			assertRepoData(t, second, name, RepositoryEventData{SHA: merge})
+			assert.False(t, second.HasMore)
+			api.fail(repoEventPath+"/commits", repoJSON(fmt.Sprintf(`[{"sha":%q}]`, merge)))
+		} else {
+			assert.False(t, first.HasMore, "the merge itself did not touch this path")
+		}
 		assert.Empty(t, sub.poll(0, 0).Events)
-		api.fail(repoEventPath+"/commits", repoJSON(`[{"sha":"rewritten","commit":{"committer":{"date":"2026-05-01T12:03:00Z"}}},{"sha":"old"}]`))
+		api.fail(repoEventPath+"/commits", repoJSON(fmt.Sprintf(`[{"sha":%q}]`, base)))
+		api.fail(repoEventPath+"/compare/"+merge+"..."+base, repoJSON(`{"status":"behind","commits":[]}`))
 		rewritten := sub.poll(0, 0)
 		assert.True(t, rewritten.Truncated)
-		assertRepoData(t, rewritten, name, RepositoryEventData{SHA: "rewritten"})
+		assert.Empty(t, rewritten.Events, "resetting to an ancestor adds no commits")
+		api.fail(repoEventPath+"/commits", repoJSON(fmt.Sprintf(`[{"sha":%q}]`, topic)))
+		api.fail(repoEventPath+"/compare/"+base+"..."+topic, status(404))
+		assert.True(t, sub.poll(0, 0).Truncated, "no common ancestor")
+		assert.False(t, sub.poll(0, 0).Truncated, "resume from the observed ref")
 	}
 }
 
@@ -359,11 +441,17 @@ func TestRepositoryCreationRequiresNewIdentityAndCreationTime(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	reg := restRegistry(t, client)
-	api.fail(repoEventPath, status(404))
+	api.fail(repoEventPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", "Fri, 01 May 2026 12:00:00 GMT")
+		w.WriteHeader(http.StatusNotFound)
+	})
 	sub := subscribe(t, reg, EventRepositoryCreated, repositoryEventTestArgs())
-	api.fail(repoEventPath, repoJSON(`{"id":1,"created_at":"2000-01-01T12:00:00Z"}`))
-	assert.Empty(t, sub.poll(0, 0).Events, "gaining access isn't creation")
-	api.fail(repoEventPath, repoJSON(fmt.Sprintf(`{"id":2,"created_at":%q}`, time.Now().UTC().Format(time.RFC3339))))
+	api.fail(repoEventPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", "Fri, 01 May 2026 12:00:01 GMT")
+		repoJSON(`{"id":1,"created_at":"2026-05-01T12:00:00Z"}`)(w, r)
+	})
+	assert.Empty(t, sub.poll(0, 0).Events, "same-second access is ambiguous")
+	api.fail(repoEventPath, repoJSON(`{"id":2,"created_at":"2026-05-01T12:00:02Z"}`))
 	assertRepoData(t, sub.poll(0, 0), EventRepositoryCreated, RepositoryEventData{RepositoryID: 2})
 	assert.Empty(t, sub.poll(0, 0).Events)
 	api.fail(repoEventPath, status(403))

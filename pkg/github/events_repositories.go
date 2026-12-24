@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
+	"github.com/github/github-mcp-server/v2/pkg/http/transport"
 	gogithub "github.com/google/go-github/v92/github"
 )
 
@@ -55,7 +56,9 @@ func (p *repositoryPoller) Poll(ctx context.Context, sub events.Subscription, re
 	switch sub.Event {
 	case EventBranchCreated, EventBranchDeleted, EventTagCreated, EventTagDeleted, EventBranchPushed, EventForkCreated, EventStarCreated:
 		return poll.history(ctx, p.feed)
-	case EventCommitAdded, EventFileChanged, EventCommitStatusChanged:
+	case EventCommitAdded, EventFileChanged:
+		return poll.commits(ctx)
+	case EventCommitStatusChanged:
 		return poll.history(ctx, readRepoHistory)
 	default:
 		return poll.snapshot(ctx)
@@ -132,10 +135,7 @@ type repoHistoryItem struct {
 	ID        json.Number `json:"id"`
 	Type      string      `json:"type"`
 	CreatedAt time.Time   `json:"created_at"`
-	Actor     struct {
-		ID int64 `json:"id"`
-	} `json:"actor"`
-	Payload struct {
+	Payload   struct {
 		Action  string `json:"action"`
 		Ref     string `json:"ref"`
 		RefType string `json:"ref_type"`
@@ -145,32 +145,20 @@ type repoHistoryItem struct {
 			ID int64 `json:"id"`
 		} `json:"forkee"`
 	} `json:"payload"`
-	SHA    string `json:"sha"`
-	Commit struct {
-		Committer struct {
-			Date time.Time `json:"date"`
-		} `json:"committer"`
-	} `json:"commit"`
 	Context string `json:"context"`
 	State   string `json:"state"`
 }
 
 type repoHistoryPage struct {
 	repoResponse
-	items []repoHistoryItem
+	items      []repoHistoryItem
+	replayable bool
 }
 
 func readRepoHistory(ctx context.Context, p repoPoll, page int, v repoValidator) (repoHistoryPage, error) {
 	params := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
 	endpoint := "/events"
-	switch p.event {
-	case EventCommitAdded, EventFileChanged:
-		endpoint = "/commits"
-		params.Set("sha", p.args.Ref)
-		if p.args.Path != "" {
-			params.Set("path", p.args.Path)
-		}
-	case EventCommitStatusChanged:
+	if p.event == EventCommitStatusChanged {
 		endpoint = "/commits/" + p.args.SHA + "/statuses"
 	}
 	var items []repoHistoryItem
@@ -181,7 +169,6 @@ func readRepoHistory(ctx context.Context, p repoPoll, page int, v repoValidator)
 type repoFeedKey struct {
 	client *gogithub.Client
 	base   string
-	page   int
 }
 
 type repoFeedPage struct {
@@ -190,10 +177,14 @@ type repoFeedPage struct {
 	page    repoHistoryPage
 }
 
-// Feed interests on one connection share the same GitHub read for the
-// advertised poll interval. Never share responses between REST clients.
+// Only reuse the first page on a client with fixed credentials. Later pages
+// shift when new items arrive and must not survive a first-page refresh.
 func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v repoValidator) (repoHistoryPage, error) {
-	key := repoFeedKey{poll.client, poll.base, page}
+	auth, ok := poll.client.Client().Transport.(*transport.BearerAuthTransport)
+	if page != 1 || !ok || auth.TokenProvider != nil || auth.Token == "" {
+		return readRepoHistory(ctx, poll, page, v)
+	}
+	key := repoFeedKey{poll.client, poll.base}
 	p.mu.Lock()
 	entry := p.feeds[key]
 	if entry == nil {
@@ -232,6 +223,7 @@ func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v 
 		}
 	}
 	if got.status == http.StatusOK {
+		got.replayable = got.interval > 0
 		entry.page = got
 		entry.expires = poll.now.Add(got.interval)
 	}
@@ -258,7 +250,7 @@ func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPo
 	}
 	next := repoHistoryState{repoValidator: first.repoValidator}
 	if len(first.items) > 0 {
-		next.Anchor = first.items[0].key()
+		next.Anchor = first.items[0].ID.String()
 		if next.Anchor == "" {
 			return events.PollResult{}, fmt.Errorf("repository history item has no identifier")
 		}
@@ -268,7 +260,7 @@ func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPo
 		return out, nil
 	}
 
-	// All three endpoints return newest first. Find the previous anchor
+	// Both endpoints return newest first. Find the previous anchor
 	// before reversing; page numbers shift as items arrive.
 	const maxPages = 3
 	var pending []repoHistoryItem
@@ -277,7 +269,7 @@ func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPo
 scan:
 	for page := 1; ; page++ {
 		for _, item := range batch.items {
-			key := item.key()
+			key := item.ID.String()
 			if key == "" {
 				return events.PollResult{}, fmt.Errorf("repository history item has no identifier")
 			}
@@ -291,11 +283,6 @@ scan:
 		}
 		if batch.nextPage == 0 || page == maxPages {
 			out.Truncated = state.Anchor != "" || batch.nextPage != 0
-			// A rewrite can remove the commit anchor. Do not replay the
-			// entire old history as new commits in that case.
-			if out.Truncated && (p.event == EventCommitAdded || p.event == EventFileChanged) {
-				pending = pending[:min(1, len(pending))]
-			}
 			break
 		}
 		batch, err = read(ctx, p, batch.nextPage, repoValidator{})
@@ -311,35 +298,27 @@ scan:
 				out.Truncated = true
 			case len(out.Events) == p.request.MaxEvents:
 				out.HasMore = true
+				if batch.replayable {
+					out.NextPoll = 0
+				}
 				out.State = encodeEventState(repoHistoryState{Anchor: last})
 				return out, nil
 			default:
 				out.Events = append(out.Events, event)
 			}
 		}
-		last = item.key()
+		last = item.ID.String()
 	}
 	return out, nil
 }
 
-func (i repoHistoryItem) key() string {
-	if i.ID != "" {
-		return i.ID.String()
-	}
-	return i.SHA
-}
-
 func (p repoPoll) occurrence(i repoHistoryItem) (events.Occurrence, bool) {
-	at := i.CreatedAt
 	data := RepositoryEventData{}
 	name := ""
-	switch p.event {
-	case EventCommitAdded, EventFileChanged:
-		name, data.SHA, at = p.event, i.SHA, i.Commit.Committer.Date
-	case EventCommitStatusChanged:
+	if p.event == EventCommitStatusChanged {
 		name, data.SHA, data.Context, data.State = p.event, p.args.SHA, i.Context, i.State
 		data.StatusID, _ = i.ID.Int64()
-	default:
+	} else {
 		switch i.Type {
 		case "CreateEvent", "DeleteEvent":
 			switch i.Payload.RefType {
@@ -363,12 +342,12 @@ func (p repoPoll) occurrence(i repoHistoryItem) (events.Occurrence, bool) {
 			name, data.RepositoryID = EventForkCreated, i.Payload.Forkee.ID
 		case "WatchEvent":
 			if i.Payload.Action == "started" {
-				name, data.UserID = EventStarCreated, i.Actor.ID
+				name, data.Count = EventStarCreated, 1
 			}
 		}
 		if p.args.Ref != "" && p.args.Ref != data.Ref {
 			return events.Occurrence{}, false
 		}
 	}
-	return events.Occurrence{EventID: name + ":" + i.key(), Name: name, Timestamp: at.UTC(), Data: data}, name == p.event
+	return events.Occurrence{EventID: name + ":" + i.ID.String(), Name: name, Timestamp: i.CreatedAt.UTC(), Data: data}, name == p.event
 }

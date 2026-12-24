@@ -163,7 +163,7 @@ func (p repoPoll) resourceChange(ctx context.Context, prev repoSnapshot, next *r
 	next.ID = repo.ID
 	data := &RepositoryEventData{RepositoryID: repo.ID}
 	if p.event == EventRepositoryCreated {
-		if repo.ID != prev.ID && repo.CreatedAt.Unix() >= time.Unix(0, prev.Observed).Unix() {
+		if repo.ID != prev.ID && repo.CreatedAt.Unix() > time.Unix(0, prev.Observed).Unix() {
 			return resp, data, nil
 		}
 		return resp, nil, nil

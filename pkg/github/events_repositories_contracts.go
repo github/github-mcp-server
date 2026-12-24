@@ -1,7 +1,6 @@
 package github
 
 import (
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"unicode"
@@ -74,10 +73,10 @@ var repositoryEventDefinitions = []eventDefinition{
 	repositoryEvent(EventTagDeleted, "list_tags", "A tag was deleted.", "ref"),
 	repositoryEvent(EventRefChanged, "get_repository_tree", "The object at an existing branch or tag changed, including force pushes.", "ref", "before", "sha"),
 	repositoryEvent(EventCommitAdded, "list_commits", "A commit appeared in the watched ref's history.", "sha"),
-	repositoryEvent(EventCommitStatusChanged, "get_commit", "A commit status was posted for the watched commit.", "sha", "status_id", "context", "state"),
+	repositoryEvent(EventCommitStatusChanged, "pull_request_read", "A commit status was posted for the watched commit.", "sha", "status_id", "context", "state"),
 	repositoryEvent(EventFileChanged, "get_file_contents", "A commit touched the watched path on a ref, including creation or deletion.", "sha"),
 	repositoryEvent(EventForkCreated, "search_repositories", "A repository was forked.", "repository_id"),
-	repositoryEvent(EventStarCreated, "list_starred_repositories", "A user starred the repository.", "user_id"),
+	repositoryEvent(EventStarCreated, "list_starred_repositories", "A star was added. Each occurrence counts one star without identifying the user.", "count"),
 	repositoryEvent(EventStarRemoved, "list_starred_repositories", "The star count decreased. Count is the net loss, not individual users.", "count"),
 	repositoryEvent(EventReleaseCreated, "list_releases", "A new release appeared, including a draft visible to the caller.", "release_id"),
 	repositoryEvent(EventReleasePublished, "list_releases", "A published release appeared or a draft was published.", "release_id"),
@@ -132,7 +131,7 @@ func repositoryEvent(name, reader, description string, fields ...string) eventDe
 			return a, err
 		}
 		if name == EventCommitStatusChanged {
-			if _, err := hex.DecodeString(a.SHA); err != nil || len(a.SHA) != 40 {
+			if len(a.SHA) != 40 || !looksLikeSHA(a.SHA) {
 				return a, fmt.Errorf("sha must be a full commit SHA")
 			}
 			a.SHA = strings.ToLower(a.SHA)
