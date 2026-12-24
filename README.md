@@ -225,7 +225,8 @@ To keep your GitHub PAT secure and reusable across different MCP hosts:
 3. **Reference the token in configurations**
 
    ```bash
-   # CLI usage (single quotes keep ${GITHUB_PAT} literal so the token stays out of argv; Claude Code expands it from its environment)
+   # CLI usage (GITHUB_PAT must be exported in the environment Claude Code starts from, e.g. loaded from your .env;
+   # single quotes keep ${GITHUB_PAT} literal so the token stays out of argv)
    claude mcp add github -e 'GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PAT}' -- docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server
 
    # In config files (where supported)
