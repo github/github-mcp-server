@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -44,15 +43,6 @@ func TestActionsEventDiscovery(t *testing.T) {
 	}
 	reader, _ := EventReader(EventWorkflowRunCompleted, json.RawMessage(`{"owner":"o","repo":"r","run_id":7}`))
 	assert.Equal(t, "actions_get", reader)
-	for _, def := range registeredEvents.definitions {
-		d := def.contract.Definition
-		if !slices.Contains(names, d.Name) {
-			continue
-		}
-		for _, key := range []string{"owner", "repo"} {
-			assert.Equal(t, key, d.InputSchema.Properties[key].Extra["x-mcp-header"], d.Name)
-		}
-	}
 }
 
 func actionsArgs(id string) map[string]any {

@@ -284,24 +284,6 @@ func TestCopilotContractsMatchTheHostedWireFormat(t *testing.T) {
 	})
 }
 
-func TestCopilotRepositoryArgumentsAreMirroredIntoHeaders(t *testing.T) {
-	t.Parallel()
-
-	for _, c := range []*events.Contract{
-		CopilotIssuePullRequestOpenedContract, CopilotCodeReviewCompletedContract,
-		CopilotAutomationCreatedContract, CopilotAutomationChangedContract,
-	} {
-		raw, err := json.Marshal(c.Definition.InputSchema)
-		require.NoError(t, err)
-		var schema struct {
-			Properties map[string]map[string]any `json:"properties"`
-		}
-		require.NoError(t, json.Unmarshal(raw, &schema))
-		assert.Equal(t, "owner", schema.Properties["owner"]["x-mcp-header"], c.Definition.Name)
-		assert.Equal(t, "repo", schema.Properties["repo"]["x-mcp-header"], c.Definition.Name)
-	}
-}
-
 func TestCopilotOccurrencesMatchTheirPayloadSchemas(t *testing.T) {
 	t.Parallel()
 

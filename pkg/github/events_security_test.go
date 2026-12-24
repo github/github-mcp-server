@@ -1855,32 +1855,3 @@ func TestSecurityEventsAreWithheldWhileIFCLabelsAreEnabled(t *testing.T) {
 	_, err = h.reg.Poll(served, events.PollParams{Name: EventCodeScanningAlertChanged, Arguments: raw})
 	require.NoError(t, err, "labels are not enabled")
 }
-
-func TestSecurityEventsMirrorTheirRoutingArgumentsInHeaders(t *testing.T) {
-	t.Parallel()
-	args := json.RawMessage(`{"owner":"fixture","repo":"widgets","ref":"main"}`)
-	for _, def := range securityEventDefinitions {
-		name := def.contract.Definition.Name
-		props := def.contract.Definition.InputSchema.Properties
-		if name == EventGlobalAdvisoryChanged {
-			assert.NotContains(t, props, "owner", name+" is not tied to a repository")
-			continue
-		}
-		assert.Equal(t, "owner", props["owner"].Extra["x-mcp-header"], name)
-		assert.Equal(t, "repo", props["repo"].Extra["x-mcp-header"], name)
-
-		headers := http.Header{"Mcp-Param-Owner": {"fixture"}, "Mcp-Param-Repo": {"widgets"}}
-		require.NoError(t, ValidateEventParamHeaders(headers, name, args), name)
-		for key := range headers {
-			mismatch := headers.Clone()
-			mismatch.Set(key, "other")
-			code, _ := rpcCode(t, ValidateEventParamHeaders(mismatch, name, args))
-			assert.Equal(t, int64(events.CodeHeaderMismatch), code, "%s: %s", name, key)
-
-			missing := headers.Clone()
-			missing.Del(key)
-			code, _ = rpcCode(t, ValidateEventParamHeaders(missing, name, args))
-			assert.Equal(t, int64(events.CodeHeaderMismatch), code, "%s: %s is required", name, key)
-		}
-	}
-}

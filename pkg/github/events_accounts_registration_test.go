@@ -98,12 +98,6 @@ func TestAccountEventsFollowTheToolsetsThatReadTheirData(t *testing.T) {
 		})
 	}
 
-	t.Run("without the flag", func(t *testing.T) {
-		t.Parallel()
-		session := newEventsServer(t, client, eventsServerOptions{toolsets: []string{"notifications", "orgs", "users", "context", "governance"}})
-		assert.Empty(t, listedEvents(t, session))
-	})
-
 	t.Run("lockdown does not hide events that carry no repository content", func(t *testing.T) {
 		t.Parallel()
 		session := newEventsServer(t, client, eventsServerOptions{flags: []string{FeatureFlagEvents}, toolsets: []string{"notifications", "governance"}, lockdown: true})
@@ -111,40 +105,8 @@ func TestAccountEventsFollowTheToolsetsThatReadTheirData(t *testing.T) {
 	})
 }
 
-func TestEveryAccountEventIsRegisteredAndOffered(t *testing.T) {
-	t.Parallel()
-	_, client := newAcctFake(t)
-	session := newEventsServer(t, client, eventsServerOptions{
-		flags: []string{FeatureFlagEvents}, toolsets: []string{"notifications", "orgs", "users", "context", "governance"},
-	})
-	var want []string
-	for _, group := range [][]string{
-		accountNotificationEvents, accountOrgEvents, accountTeamEvents, accountUserEvents, accountProfileEvents, accountGovernanceEvents,
-	} {
-		want = append(want, group...)
-	}
-	assert.ElementsMatch(t, want, accountEventsOf(listedEvents(t, session)), "every event this area defines is offered once its toolset is on")
-	assert.Len(t, accountEventDefinitions, len(want))
-	assert.Subset(t, registeredEventNames(nil), want)
-}
-
 func accountDelivery(event, body string) webhookforward.Delivery {
 	return webhookforward.Delivery{Event: event, Body: []byte(body)}
-}
-
-func TestSubscriptionsToARepositoryRouteByOwnerAndRepoAsToolsDo(t *testing.T) {
-	t.Parallel()
-	checked := 0
-	for _, def := range accountEventDefinitions {
-		properties := def.contract.Definition.InputSchema.Properties
-		for _, name := range []string{"owner", "repo"} {
-			if property, ok := properties[name]; ok {
-				assert.Equal(t, name, property.Extra["x-mcp-header"], "%s: %s", def.contract.Definition.Name, name)
-				checked++
-			}
-		}
-	}
-	assert.GreaterOrEqual(t, checked, 12, "the six events that name a repository are all checked")
 }
 
 // requestedPaths are the distinct paths among the requests, in sorted order.

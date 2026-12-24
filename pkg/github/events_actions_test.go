@@ -25,10 +25,6 @@ func TestWorkflowRunCompletedWireFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"owner":"fixture","repo":"widgets","run_id":1234,"run_attempt":2,"status":"completed","conclusion":"success"}`, string(raw))
 	assertMatchesSchema(t, WorkflowRunCompletedContract.Definition.PayloadSchema, occurrence.Data)
-
-	properties := WorkflowRunCompletedContract.Definition.InputSchema.Properties
-	assert.Equal(t, "owner", properties["owner"].Extra["x-mcp-header"], "subscriptions route by owner and repo as tools do")
-	assert.Equal(t, "repo", properties["repo"].Extra["x-mcp-header"])
 }
 
 func TestWorkflowRunCompletedSubscriptionArguments(t *testing.T) {

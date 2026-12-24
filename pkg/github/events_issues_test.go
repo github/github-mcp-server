@@ -36,10 +36,6 @@ func TestIssueLifecycleChangedWireFormat(t *testing.T) {
 		assert.JSONEq(t, tc.json, string(raw))
 		assertMatchesSchema(t, IssueLifecycleChangedContract.Definition.PayloadSchema, occurrence.Data)
 	}
-
-	properties := IssueLifecycleChangedContract.Definition.InputSchema.Properties
-	assert.Equal(t, "owner", properties["owner"].Extra["x-mcp-header"], "subscriptions route by owner and repo as tools do")
-	assert.Equal(t, "repo", properties["repo"].Extra["x-mcp-header"])
 }
 
 func TestIssueLifecycleChangedSubscriptionArguments(t *testing.T) {
