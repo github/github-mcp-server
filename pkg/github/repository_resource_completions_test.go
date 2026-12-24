@@ -213,6 +213,41 @@ func TestCompleteTag_MissingDependencies(t *testing.T) {
 	assert.Nil(t, result)
 }
 
+func TestCompleteRefs_ReturnAPIErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		argument string
+		endpoint EndpointPattern
+	}{
+		{name: "branch", argument: "branch", endpoint: GetReposBranchesByOwnerByRepo},
+		{name: "commit SHA", argument: "sha", endpoint: GetReposCommitsByOwnerByRepo},
+		{name: "tag", argument: "tag", endpoint: GetReposTagsByOwnerByRepo},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := mustNewGHClient(t, NewMockedHTTPClient(WithRequestMatchHandler(
+				tt.endpoint,
+				mockResponse(t, http.StatusForbidden, map[string]string{"message": "Resource not accessible by personal access token"}),
+			)))
+			handler := RepositoryResourceCompletionHandler(func(context.Context) (*github.Client, error) {
+				return client, nil
+			})
+
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{
+					Ref:      &mcp.CompleteReference{Type: "ref/resource", URI: "repo://{owner}/{repo}/contents{/path*}"},
+					Context:  &mcp.CompleteContext{Arguments: map[string]string{"owner": "owner", "repo": "repo"}},
+					Argument: mcp.CompleteParamsArgument{Name: tt.argument, Value: ""},
+				},
+			})
+
+			require.ErrorContains(t, err, "Resource not accessible by personal access token")
+			assert.Nil(t, result)
+		})
+	}
+}
+
 func TestCompletePRNumber_MissingDependencies(t *testing.T) {
 	ctx := t.Context()
 
