@@ -2,11 +2,11 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
@@ -111,7 +111,6 @@ func discussionDefinition(name, description, reader string) eventDefinition {
 
 // DiscussionEventBackends uses the same GraphQL client as the discussion tools.
 func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, error)) EventBackends {
-	var reads sync.Map
 	backends := EventBackends{}
 	for _, def := range discussionEventDefinitions {
 		name := def.contract.Definition.Name
@@ -126,18 +125,8 @@ func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, err
 			if name == EventDiscussionTransferred && req.State != nil {
 				return pollDiscussionTransfer(ctx, c, a, req)
 			}
-			// Concurrent interests share only the in-flight read, never a cached
-			// snapshot across callers or a later poll following a webhook.
-			key := struct {
-				Client *githubv4.Client
-				Args   DiscussionEventArgs
-				Reader string
-			}{c, a, def.reader}
-			read, _ := reads.LoadOrStore(key, sync.OnceValues(func() (*discussionSnapshot, error) {
-				defer reads.Delete(key)
-				return readDiscussionSnapshot(ctx, c, a, def.reader)
-			}))
-			snapshot, err := read.(func() (*discussionSnapshot, error))()
+			// A webhook can wake a poll while an older read is still in flight.
+			snapshot, err := readDiscussionSnapshot(ctx, c, a, def.reader)
 			if err != nil {
 				return events.PollResult{}, err
 			}
@@ -165,6 +154,7 @@ func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, err
 }
 
 type discussionState struct {
+	Sequence   uint64   `json:"q,omitempty"`
 	ID         string   `json:"i"`
 	Repository string   `json:"r"`
 	Edited     int64    `json:"e"`
@@ -173,6 +163,28 @@ type discussionState struct {
 	Closed     bool     `json:"d"`
 	Locked     bool     `json:"l"`
 	Labels     []uint32 `json:"s,omitempty"`
+}
+
+// Keep only the state that defines this transition. In particular an edit
+// unrelated to the subscription must not change the ID on a cursor replay.
+func (s discussionState) forEvent(name string) discussionState {
+	state := discussionState{ID: s.ID, Repository: s.Repository, Sequence: s.Sequence}
+	switch name {
+	case EventDiscussionEdited:
+		state.Edited = s.Edited
+	case EventDiscussionAnswered, EventDiscussionUnanswered:
+		state.Answer = s.Answer
+	case EventDiscussionClosed, EventDiscussionReopened:
+		state.Closed = s.Closed
+	case EventDiscussionCategoryChanged:
+		state.Category = s.Category
+	case EventDiscussionLabeled, EventDiscussionUnlabeled:
+		state.Labels = slices.Clone(s.Labels)
+		slices.Sort(state.Labels)
+	case EventDiscussionLocked, EventDiscussionUnlocked:
+		state.Locked = s.Locked
+	}
+	return state
 }
 
 type discussionSnapshot struct {
@@ -206,21 +218,20 @@ func (s *discussionSnapshot) records(name string) []events.Occurrence {
 }
 
 func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, req events.PollRequest) (events.PollResult, error) {
-	now := s.state
-	if name != EventDiscussionLabeled && name != EventDiscussionUnlabeled {
-		now.Labels = nil
-	} else if s.labelsIncomplete {
+	now := s.state.forEvent(name)
+	if (name == EventDiscussionLabeled || name == EventDiscussionUnlabeled) && s.labelsIncomplete {
 		return events.PollResult{}, events.ResourceExhausted("too many discussion labels", "discussionLabels", 100)
 	}
-	result := events.PollResult{State: encodeEventState(now)}
 	if req.State == nil {
-		return result, nil
+		return events.PollResult{State: encodeEventState(now)}, nil
 	}
 	var old discussionState
 	if json.Unmarshal(req.State, &old) != nil || old.ID != now.ID || old.Repository == "" {
 		return events.PollResult{}, events.InvalidParams("cursor does not match this discussion")
 	}
-	at := s.updated
+	old = old.forEvent(name)
+	now.Sequence = old.Sequence
+	var at time.Time
 	var changed bool
 	switch name {
 	case EventDiscussionEdited:
@@ -247,16 +258,24 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 		changed = now.Repository != old.Repository
 	}
 	if !changed {
-		return result, nil
+		return events.PollResult{State: encodeEventState(now)}, nil
 	}
-	if at.IsZero() {
+	snapshotOnly := at.IsZero()
+	if snapshotOnly {
+		now.Sequence++
 		at = s.updated
 	}
+	result := events.PollResult{State: encodeEventState(now)}
 	if req.MaxAge > 0 && at.Before(time.Now().Add(-req.MaxAge)) {
 		result.Truncated = true
 		return result, nil
 	}
 	data := DiscussionEventData{DiscussionNumber: args.DiscussionNumber, DiscussionID: now.ID}
-	result.Events = []events.Occurrence{NewDiscussionOccurrence(name, data, at)}
+	occurrence := NewDiscussionOccurrence(name, data, at)
+	if snapshotOnly {
+		key := sha256.Sum256(encodeEventState([2]discussionState{old, now}))
+		occurrence.EventID = fmt.Sprintf("%s:%s:%x", name, now.ID, key[:12])
+	}
+	result.Events = []events.Occurrence{occurrence}
 	return result, nil
 }

@@ -19,13 +19,15 @@ To wait for a new comment or reply:
 {"name":"discussions.comment.created","arguments":{"owner":"octo","repo":"widgets","discussion_number":42},"cursor":null}
 ```
 
-`eventId` combines the event name, discussion node ID, comment node ID when
-applicable, and Unix timestamp, separated by colons. Edits use `lastEditedAt`,
-answers use `answerChosenAt`, and closures use `closedAt`. Other discussion
-state changes use `updatedAt`. Multiple changes between GraphQL snapshots
-can collapse, including label changes (one event per direction, up to 100
-labels). The same transition on the same object within one second can share
-an ID.
+`eventId` includes the event name, discussion node ID and, for comments,
+comment node ID. Timestamped events use the Unix second of the event:
+edits use `lastEditedAt`, answers use `answerChosenAt`, and closures use
+`closedAt`. Repeated edits in the same second can share an ID. For changes
+without a dedicated timestamp, `updatedAt` supplies the time but not the
+identity. The ID uses the relevant before/after state and a sequence carried
+in the cursor, so replay after an unrelated edit preserves the ID. Multiple
+changes between GraphQL snapshots can collapse, including label changes
+(one event per direction, up to 100 labels).
 
 Creation watches the newest 100 discussions. Comment polls inspect the last
 100 top-level comments and the last 100 replies per thread. `truncated` warns
@@ -48,11 +50,14 @@ comment polls. Deliveries are hints only; GraphQL supplies every occurrence.
 | `gists.gist.` + `updated`, `forked`, `commented` or `starred` | `gist_id` | `gist_id` plus `revision`, `fork_id` or `comment_id` where applicable | `get_gist` |
 
 `eventId` combines the event name and gist ID with the revision, fork ID,
-comment ID or star observation time when applicable, separated by colons.
+comment ID or cursor's star sequence when applicable, separated by colons.
 Gist polls use REST lists of gists, commits, forks and comments. An update is
-a new revision, not a change to `updated_at`. `starred` is the authenticated
-user's observed transition from unstarred to starred, timestamped at observation;
-REST does not provide other users' star history.
+a new revision, not a change to `updated_at`. Each batch is oldest first,
+but the cursor follows revision order even if commit dates run backwards.
+`starred` is the authenticated user's observed transition from unstarred
+to starred, timestamped locally at observation. REST does not provide other
+users' star history. Deduplicate observed transitions within a cursor history,
+not across independently started subscriptions.
 
 Gists have no repository webhook. List polls use conditional requests where
 available, honor `X-Poll-Interval`, and read at most five pages per poll.

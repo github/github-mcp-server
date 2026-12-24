@@ -35,7 +35,11 @@ func (p *activityPosition) consume(records []events.Occurrence, req events.PollR
 		at := record.Timestamp.Unix()
 		hash := sha256.Sum256([]byte(record.EventID))
 		id := binary.BigEndian.Uint64(hash[:8])
-		if at < p.At || at == p.At && (len(p.Seen) > maxActivityTies || slices.Contains(p.Seen, id)) {
+		if at < p.At || at == p.At && slices.Contains(p.Seen, id) {
+			continue
+		}
+		if at == p.At && len(p.Seen) > maxActivityTies {
+			result.Truncated = true
 			continue
 		}
 		if req.State != nil && !record.Timestamp.Before(floor) && len(result.Events) == req.MaxEvents {

@@ -43,6 +43,7 @@ type GistEventData struct {
 	CommentID int64  `json:"comment_id,omitempty"`
 }
 
+// NewGistOccurrence constructs an occurrence from a gist activity list.
 func NewGistOccurrence(name string, data GistEventData, at time.Time) events.Occurrence {
 	id := name + ":" + data.GistID
 	switch name {
@@ -52,10 +53,16 @@ func NewGistOccurrence(name string, data GistEventData, at time.Time) events.Occ
 		id += ":" + data.ForkID
 	case EventGistCommented:
 		id += ":" + strconv.FormatInt(data.CommentID, 10)
-	case EventGistStarred:
-		id += ":" + strconv.FormatInt(at.Unix(), 10)
 	}
 	return events.Occurrence{EventID: id, Name: name, Timestamp: at.UTC(), Data: data}
+}
+
+// NewGistStarOccurrence identifies an observed star within a cursor history.
+func NewGistStarOccurrence(id string, sequence uint64, at time.Time) events.Occurrence {
+	return events.Occurrence{
+		EventID: EventGistStarred + ":" + id + ":" + strconv.FormatUint(sequence, 10),
+		Name:    EventGistStarred, Timestamp: at.UTC(), Data: GistEventData{GistID: id},
+	}
 }
 
 var gistEventDefinitions = []eventDefinition{
@@ -130,6 +137,7 @@ type gistEventState struct {
 	Modified string `json:"m,omitempty"`
 	Revision string `json:"r,omitempty"`
 	Starred  bool   `json:"b,omitempty"`
+	Stars    uint64 `json:"q,omitempty"`
 }
 
 // get revalidates only the page whose entire contents the cursor consumed.
@@ -198,16 +206,9 @@ func (s *gistEventState) pollStar(ctx context.Context, c *gogithub.Client, id st
 			s.remember(check, 1)
 		}
 	} else if req.State != nil && !s.Starred {
-		// REST supplies no star timestamp; report when we first observed it.
-		at, err := http.ParseTime(resp.Header.Get("Date"))
-		if err != nil {
-			at = time.Now().UTC()
-		}
-		if req.MaxAge > 0 && at.Before(time.Now().Add(-req.MaxAge)) {
-			result.Truncated = true
-		} else {
-			result.Events = []events.Occurrence{NewGistOccurrence(EventGistStarred, GistEventData{GistID: id}, at)}
-		}
+		// This is a new observation, not a timestamped item of REST history.
+		s.Stars++
+		result.Events = []events.Occurrence{NewGistStarOccurrence(id, s.Stars, time.Now())}
 	}
 	s.Page, s.Starred = 1, starred
 	result.State = encodeEventState(s)
@@ -287,11 +288,12 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 		if resp.StatusCode == http.StatusNotModified {
 			return events.PollResult{State: req.State, NextPoll: next}, nil
 		}
-		if ascending && req.State == nil && resp.LastPage > page && i == 0 {
-			page = resp.LastPage
+		if ascending && req.State == nil && resp.LastPage > 2 && i == 0 {
+			// Include the preceding page in the baseline for same-second ties.
+			page = resp.LastPage - 1
 			continue
 		}
-		if ascending && page > 1 && len(records) == 0 && (len(rows) == 0 || s.At > 0 && rows[0].CreatedAt.Unix() > s.At) {
+		if ascending && page > 1 && len(records) == 0 && (len(rows) == 0 || s.At > 0 && rows[0].CreatedAt.Unix() >= s.At) {
 			// Deletions can shift new records onto the previous page.
 			if i == maxPages-1 {
 				truncated = true
@@ -377,5 +379,8 @@ func (s *gistEventState) consumeRevisions(records []events.Occurrence, req event
 		}
 		result.Events = append(result.Events, record)
 	}
+	slices.SortStableFunc(result.Events, func(a, b events.Occurrence) int {
+		return a.Timestamp.Compare(b.Timestamp)
+	})
 	return result
 }

@@ -214,3 +214,77 @@ func TestDiscussionMissingIsNotDeletion(t *testing.T) {
 	code, _ := rpcCode(t, err)
 	assert.Equal(t, int64(events.CodeNotFound), code)
 }
+
+func TestDiscussionAuthenticationFailures(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{"401 Unauthorized", "Bad credentials"} {
+		reg := discussionRegistry(t, nil, func(string) string {
+			return fmt.Sprintf(`{"errors":[{"message":%q}]}`, message)
+		})
+		sub := eventsSubscription{t: t, reg: reg, name: EventDiscussionCreated, args: map[string]any{"owner": "o", "repo": "r"}}
+		_, err := sub.pollErr(1, 0)
+		code, _ := rpcCode(t, err)
+		assert.Equal(t, int64(events.CodeForbidden), code)
+	}
+}
+
+func TestDiscussionConcurrentPollsReadIndependently(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	reg := discussionRegistry(t, nil, func(string) string {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return `{"data":{"repository":{"id":"R","discussions":{"nodes":[]}}}}`
+		}
+		return `{"data":{"repository":{"id":"R","discussions":{"nodes":[{"number":7,"id":"D","createdAt":"2026-01-01T00:00:01Z"}]}}}}`
+	})
+	defer close(release)
+	params := events.PollParams{Name: EventDiscussionCreated, Arguments: json.RawMessage(`{"owner":"o","repo":"r"}`)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := reg.Poll(ctx, params)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("first poll ended before the read: %v", err)
+	}
+	out, err := reg.Poll(t.Context(), params)
+	require.NoError(t, err)
+	cancel()
+	require.Error(t, <-done)
+	assert.Equal(t, int32(2), calls.Load())
+	params.Cursor = &out.Cursor
+	next, err := reg.Poll(t.Context(), params)
+	require.NoError(t, err)
+	assert.Empty(t, next.Events)
+}
+
+func TestDiscussionTransitionReplay(t *testing.T) {
+	t.Parallel()
+	args := DiscussionEventArgs{DiscussionNumber: 7}
+	s := discussionSnapshot{state: discussionState{ID: "D", Repository: "R", Category: "A"}, updated: eventsTestEpoch}
+	poll := func(state json.RawMessage) events.PollResult {
+		out, err := s.transition(EventDiscussionCategoryChanged, args, events.PollRequest{State: state})
+		require.NoError(t, err)
+		return out
+	}
+	start := poll(nil)
+	s.state.Category = "B"
+	first := poll(start.State)
+	require.Len(t, first.Events, 1)
+	s.updated = s.updated.Add(time.Hour)
+	s.state.Locked = true
+	assert.Equal(t, ids(first.Events), ids(poll(start.State).Events))
+	s.state.Category = "C"
+	assert.NotEqual(t, ids(first.Events), ids(poll(start.State).Events))
+	s.state.Category = "A"
+	back := poll(first.State)
+	s.state.Category = "B"
+	assert.NotEqual(t, ids(first.Events), ids(poll(back.State).Events))
+}

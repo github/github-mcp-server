@@ -163,7 +163,8 @@ func discussionQueryError(err error) error {
 		return events.NotFound("subscription", "discussion or repository not found or not accessible")
 	case strings.Contains(message, "rate limit"):
 		return events.ResourceExhausted("GitHub GraphQL rate limit exceeded", "github_api_rate_limit", 0)
-	case strings.Contains(message, "not accessible"), strings.Contains(message, "forbidden"):
+	case strings.Contains(message, "not accessible"), strings.Contains(message, "forbidden"),
+		strings.Contains(message, "401 unauthorized"), strings.Contains(message, "bad credentials"):
 		return events.Forbidden("access to discussions was denied")
 	default:
 		return fmt.Errorf("reading discussions: %w", err)

@@ -124,28 +124,133 @@ func TestGistStarChecksVisibility(t *testing.T) {
 
 func TestGistCommentTail(t *testing.T) {
 	t.Parallel()
-	var calls atomic.Int32
+	var changed atomic.Bool
 	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
 		const comment = `{"id":1,"created_at":"2026-01-01T00:00:01Z"}`
-		switch calls.Add(1) {
-		case 1:
+		switch r.URL.Query().Get("page") {
+		case "1":
 			w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=2>; rel="next", <https://api.github.com/gists/ab/comments?page=12>; rel="last"`)
 			_, _ = fmt.Fprint(w, `[]`)
-		case 2:
-			assert.Equal(t, "12", r.URL.Query().Get("page"))
-			_, _ = fmt.Fprint(w, `[`+comment+`]`)
-		case 3:
-			assert.Equal(t, "12", r.URL.Query().Get("page"))
-			w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=13>; rel="next"`)
+		case "11":
+			w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=12>; rel="next"`)
+			_, _ = fmt.Fprint(w, `[{"id":3,"created_at":"2026-01-01T00:00:00Z"}]`)
+		case "12":
+			if changed.Load() {
+				w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=13>; rel="next"`)
+			}
 			_, _ = fmt.Fprint(w, `[`+comment+`]`)
 		default:
 			assert.Equal(t, "13", r.URL.Query().Get("page"))
+			if r.Header.Get("If-None-Match") != "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"tail"`)
 			_, _ = fmt.Fprint(w, `[{"id":2,"created_at":"2026-01-01T00:00:02Z"}]`)
 		}
 	})
 	sub := subscribe(t, reg, EventGistCommented, map[string]any{"gist_id": "ab"})
+	changed.Store(true)
 	out := sub.poll(1, time.Second)
 	assert.Empty(t, out.Events)
 	assert.True(t, out.Truncated)
 	assert.Empty(t, sub.poll(1, 0).Events)
+}
+
+func TestGistSameSecondPageShift(t *testing.T) {
+	t.Parallel()
+	var changed atomic.Bool
+	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "1" {
+			w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=2>; rel="next", <https://api.github.com/gists/ab/comments?page=2>; rel="last"`)
+			if changed.Load() {
+				_, _ = fmt.Fprint(w, `[{"id":2,"created_at":"2026-01-01T00:00:01Z"},{"id":3,"created_at":"2026-01-01T00:00:01Z"}]`)
+			} else {
+				_, _ = fmt.Fprint(w, `[{"id":1,"created_at":"2026-01-01T00:00:00Z"}]`)
+			}
+			return
+		}
+		if changed.Load() {
+			assert.Empty(t, r.Header.Get("If-None-Match"), "the preceding page may have changed even if this page has not")
+			_, _ = fmt.Fprint(w, `[{"id":4,"created_at":"2026-01-01T00:00:01Z"}]`)
+		} else {
+			_, _ = fmt.Fprint(w, `[{"id":2,"created_at":"2026-01-01T00:00:01Z"}]`)
+		}
+	})
+	sub := subscribe(t, reg, EventGistCommented, map[string]any{"gist_id": "ab"})
+	changed.Store(true)
+	assert.Equal(t, []string{"gists.gist.commented:ab:3"}, ids(sub.poll(1, 0).Events))
+	assert.Equal(t, []string{"gists.gist.commented:ab:4"}, ids(sub.poll(1, 0).Events))
+}
+
+func TestGistActivityOverflow(t *testing.T) {
+	t.Parallel()
+	var count atomic.Int32
+	count.Store(maxActivityTies + 1)
+	reg := gistRegistry(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `[`)
+		for i := range count.Load() {
+			if i > 0 {
+				_, _ = fmt.Fprint(w, `,`)
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%d,"created_at":"2026-01-01T00:00:01Z"}`, i+1)
+		}
+		_, _ = fmt.Fprint(w, `]`)
+	})
+	sub := subscribe(t, reg, EventGistCommented, map[string]any{"gist_id": "ab"})
+	assert.False(t, sub.poll(0, 0).Truncated)
+	count.Add(1)
+	assert.True(t, sub.poll(0, 0).Truncated)
+}
+
+func TestGistRevisionBatchOrder(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	reg := gistRegistry(t, func(w http.ResponseWriter, _ *http.Request) {
+		const initial = `{"version":"a","committed_at":"2026-01-01T00:00:02Z"}`
+		if calls.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, `[`+initial+`]`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `[{"version":"c","committed_at":"2026-01-01T00:00:01Z"},{"version":"b","committed_at":"2026-01-01T00:00:03Z"},`+initial+`]`)
+	})
+	sub := subscribe(t, reg, EventGistUpdated, map[string]any{"gist_id": "ab"})
+	assert.Equal(t, []string{"gists.gist.updated:ab:c", "gists.gist.updated:ab:b"}, ids(sub.poll(2, 0).Events))
+	assert.Empty(t, sub.poll(2, 0).Events)
+}
+
+func TestGistStarReplay(t *testing.T) {
+	t.Parallel()
+	var starred atomic.Bool
+	var later atomic.Bool
+	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/gists/ab" {
+			_, _ = fmt.Fprint(w, `{"id":"ab"}`)
+			return
+		}
+		if !starred.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		date := "Mon, 02 Jan 2006 15:04:05 GMT"
+		if later.Load() {
+			date = "Mon, 02 Jan 2006 15:04:06 GMT"
+		}
+		w.Header().Set("Date", date)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	sub := subscribe(t, reg, EventGistStarred, map[string]any{"gist_id": "ab"})
+	start := sub.cursor
+	starred.Store(true)
+	first := sub.poll(0, 0)
+	require.Len(t, first.Events, 1)
+	later.Store(true)
+	sub.cursor = start
+	assert.Equal(t, ids(first.Events), ids(sub.poll(0, 0).Events))
+	starred.Store(false)
+	assert.Empty(t, sub.poll(0, 0).Events)
+	starred.Store(true)
+	next := sub.poll(0, time.Millisecond)
+	require.Len(t, next.Events, 1)
+	assert.NotEqual(t, ids(first.Events), ids(next.Events))
 }
