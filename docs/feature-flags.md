@@ -244,10 +244,11 @@ can call `events.ValidateNameHeader` and `github.ValidateEventParamHeaders`
 before routing to return `400`.
 Subscription arguments naming a repository's `owner` and `repo` carry the same
 `x-mcp-header` annotation as tool arguments, so a front end can route polls by
-repository. `Mcp-Param-owner` and `Mcp-Param-repo` headers that a client sends
-are checked against those arguments the same way, so a header cannot name one
-repository while the body polls another; a client that sends none is still
-served.
+repository. Over Streamable HTTP a poll must mirror each of them that has a
+value in `Mcp-Param-owner` and `Mcp-Param-repo` headers, as for tools; a
+missing, repeated or different header is a `-32020` header mismatch, so a
+header cannot name one repository while the body polls another. Other
+transports ignore the annotation.
 
 Polling the GitHub API is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events`, and each

@@ -132,12 +132,18 @@ func pollRunParams() map[string]any {
 	}
 }
 
+// runPollHeaders are the routing headers a client sends with pollRunParams,
+// naming the event as name.
+func runPollHeaders(name string) map[string]string {
+	return map[string]string{headers.MCPNameHeader: name, "Mcp-Param-owner": "fixture", "Mcp-Param-repo": "widgets"}
+}
+
 func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 	router := newEventsRouter(t, eventsRouterOptions{eventsEnabled: true, toolsets: []string{"actions", "issues"}})
 	wrapped := "=?base64?" + base64.StdEncoding.EncodeToString([]byte(github.EventWorkflowRunCompleted)) + "?="
 
 	t.Run("a modern poll with the matching name is served", func(t *testing.T) {
-		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), map[string]string{headers.MCPNameHeader: github.EventWorkflowRunCompleted})
+		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), runPollHeaders(github.EventWorkflowRunCompleted))
 		require.Equal(t, http.StatusOK, status)
 		require.Nil(t, res.Error)
 		var body events.PollResultBody
@@ -147,7 +153,7 @@ func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 	})
 
 	t.Run("a wrapped name is unwrapped", func(t *testing.T) {
-		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), map[string]string{headers.MCPNameHeader: wrapped})
+		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), runPollHeaders(wrapped))
 		require.Equal(t, http.StatusOK, status)
 		assert.Nil(t, res.Error)
 	})
@@ -166,12 +172,13 @@ func TestEventsPollRequiresMatchingMcpNameOverHTTP(t *testing.T) {
 		})
 	}
 
-	t.Run("mirrored arguments are served", func(t *testing.T) {
+	t.Run("an argument that is not mirrored is a header mismatch", func(t *testing.T) {
 		status, res := rpc(t, router, events.ProtocolVersion, events.MethodPoll, pollRunParams(), map[string]string{
-			headers.MCPNameHeader: github.EventWorkflowRunCompleted, "Mcp-Param-owner": "fixture", "Mcp-Param-repo": "widgets",
+			headers.MCPNameHeader: github.EventWorkflowRunCompleted, "Mcp-Param-owner": "fixture",
 		})
-		require.Equal(t, http.StatusOK, status)
-		assert.Nil(t, res.Error)
+		assert.Equal(t, http.StatusBadRequest, status)
+		require.NotNil(t, res.Error)
+		assert.Equal(t, int64(events.CodeHeaderMismatch), res.Error.Code)
 	})
 
 	t.Run("a mirrored argument that differs from the body is a header mismatch", func(t *testing.T) {

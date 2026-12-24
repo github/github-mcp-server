@@ -780,35 +780,46 @@ func TestValidateParamHeaders(t *testing.T) {
 	}}
 	args := `{"owner":"octo","repo":"hello","run_id":42,"draft":false,"scope":{"team":"core"},"note":"n"}`
 	all := [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-repo", "hello"}, {"Mcp-Param-Run", "42"}, {"Mcp-Param-Draft", "false"}, {"Mcp-Param-Team", "core"}}
+	// mirrors returns every mirror of args, adjusted by edit.
+	mirrors := func(edit func(http.Header)) http.Header {
+		header := http.Header{}
+		for _, h := range all {
+			header.Set(h[0], h[1])
+		}
+		if edit != nil {
+			edit(header)
+		}
+		return header
+	}
+	set := func(name, value string) func(http.Header) { return func(h http.Header) { h.Set(name, value) } }
 
 	tests := []struct {
 		name    string
 		args    string
-		headers [][2]string
+		header  http.Header
 		wantErr bool
 	}{
-		{name: "nothing mirrored", args: args},
-		{name: "everything mirrored", args: args, headers: all},
-		{name: "a header name in any case", args: args, headers: [][2]string{{"MCP-PARAM-OWNER", "octo"}}},
-		{name: "a Base64 value", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?" + base64.StdEncoding.EncodeToString([]byte("octo")) + "?="}}},
-		{name: "another owner", args: args, headers: [][2]string{{"Mcp-Param-owner", "other"}}, wantErr: true},
-		{name: "a value in another case", args: args, headers: [][2]string{{"Mcp-Param-owner", "Octo"}}, wantErr: true},
-		{name: "another integer", args: args, headers: [][2]string{{"Mcp-Param-Run", "43"}}, wantErr: true},
-		{name: "another boolean", args: args, headers: [][2]string{{"Mcp-Param-Draft", "true"}}, wantErr: true},
-		{name: "another nested value", args: args, headers: [][2]string{{"Mcp-Param-Team", "other"}}, wantErr: true},
-		{name: "a repeated header", args: args, headers: [][2]string{{"Mcp-Param-owner", "octo"}, {"Mcp-Param-owner", "octo"}}, wantErr: true},
-		{name: "an absent argument", args: `{"owner":"octo"}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
-		{name: "a null argument", args: `{"owner":"octo","repo":null}`, headers: [][2]string{{"Mcp-Param-repo", "hello"}}, wantErr: true},
-		{name: "invalid Base64", args: args, headers: [][2]string{{"Mcp-Param-owner", "=?base64?!!!?="}}, wantErr: true},
+		{name: "everything mirrored", args: args, header: mirrors(nil)},
+		{name: "only present arguments are mirrored", args: `{"owner":"octo"}`, header: http.Header{"Mcp-Param-Owner": {"octo"}}},
+		{name: "a header name in any case", args: args, header: mirrors(func(h http.Header) { h.Del("Mcp-Param-owner"); h.Add("MCP-PARAM-OWNER", "octo") })},
+		{name: "a Base64 value", args: args, header: mirrors(set("Mcp-Param-owner", "=?base64?"+base64.StdEncoding.EncodeToString([]byte("octo"))+"?="))},
+		{name: "nothing mirrored", args: args, header: http.Header{}, wantErr: true},
+		{name: "a missing mirror", args: args, header: mirrors(func(h http.Header) { h.Del("Mcp-Param-Run") }), wantErr: true},
+		{name: "a missing nested mirror", args: args, header: mirrors(func(h http.Header) { h.Del("Mcp-Param-Team") }), wantErr: true},
+		{name: "another owner", args: args, header: mirrors(set("Mcp-Param-owner", "other")), wantErr: true},
+		{name: "a value in another case", args: args, header: mirrors(set("Mcp-Param-owner", "Octo")), wantErr: true},
+		{name: "another integer", args: args, header: mirrors(set("Mcp-Param-Run", "43")), wantErr: true},
+		{name: "another boolean", args: args, header: mirrors(set("Mcp-Param-Draft", "true")), wantErr: true},
+		{name: "another nested value", args: args, header: mirrors(set("Mcp-Param-Team", "other")), wantErr: true},
+		{name: "a repeated header", args: args, header: mirrors(func(h http.Header) { h.Add("Mcp-Param-owner", "octo") }), wantErr: true},
+		{name: "an absent argument", args: `{"owner":"octo"}`, header: http.Header{"Mcp-Param-Owner": {"octo"}, "Mcp-Param-Repo": {"hello"}}, wantErr: true},
+		{name: "a null argument", args: `{"owner":"octo","repo":null}`, header: http.Header{"Mcp-Param-Owner": {"octo"}, "Mcp-Param-Repo": {"hello"}}, wantErr: true},
+		{name: "invalid Base64", args: args, header: mirrors(set("Mcp-Param-owner", "=?base64?!!!?=")), wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			header := http.Header{}
-			for _, h := range tc.headers {
-				header.Add(h[0], h[1])
-			}
-			err := events.ValidateParamHeaders(header, schema, json.RawMessage(tc.args))
+			err := events.ValidateParamHeaders(tc.header, schema, json.RawMessage(tc.args))
 			if !tc.wantErr {
 				assert.NoError(t, err)
 				return
@@ -838,7 +849,8 @@ func TestHTTPChecksMirroredArgumentHeaders(t *testing.T) {
 	poll := &events.PollRequestParams{Name: "toy.routed", Arguments: mustJSON(map[string]string{"topic": "a"})}
 
 	_, err := conn.poll(t, poll)
-	require.NoError(t, err, "a client that does not mirror arguments is served")
+	require.Error(t, err, "a present argument must be mirrored")
+	assert.Equal(t, int64(events.CodeHeaderMismatch), recorder.lastError(t).Code)
 
 	recorder.params = map[string]string{"Mcp-Param-Topic": "a"}
 	_, err = conn.poll(t, poll)

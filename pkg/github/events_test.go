@@ -658,6 +658,41 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 	assert.Empty(t, listedEvents(t, onlyNonPolling))
 }
 
+// TestEventOwnerAndRepoAreMirroredLikeTools covers every registered event whose
+// arguments name a repository: owner and repo carry the headers tools use, and
+// a poll's mirrors of them must match the arguments.
+func TestEventOwnerAndRepoAreMirroredLikeTools(t *testing.T) {
+	t.Parallel()
+	args := json.RawMessage(`{"owner":"octo","repo":"hello"}`)
+	mirrors := func(values map[string]string) http.Header {
+		header := http.Header{}
+		for prop, value := range values {
+			header.Set("Mcp-Param-"+inventory.HeaderParams[prop], value)
+		}
+		return header
+	}
+	checked := 0
+	for _, def := range registeredEvents.definitions {
+		name, schema := def.contract.Definition.Name, def.contract.Definition.InputSchema
+		if schema.Properties["owner"] == nil || schema.Properties["repo"] == nil {
+			continue
+		}
+		for prop, header := range inventory.HeaderParams {
+			assert.Equalf(t, header, schema.Properties[prop].Extra["x-mcp-header"], "event %q argument %q", name, prop)
+		}
+		assert.NoErrorf(t, ValidateEventParamHeaders(mirrors(map[string]string{"owner": "octo", "repo": "hello"}), name, args), "event %q", name)
+		for _, header := range []http.Header{
+			mirrors(map[string]string{"owner": "octo", "repo": "other"}),
+			mirrors(map[string]string{"owner": "octo"}),
+		} {
+			code, _ := rpcCode(t, ValidateEventParamHeaders(header, name, args))
+			assert.Equalf(t, int64(events.CodeHeaderMismatch), code, "event %q with %v", name, header)
+		}
+		checked++
+	}
+	require.Positive(t, checked, "some event names a repository")
+}
+
 func TestEventsAPIErrorReportsAnUnavailableTargetAsNotFound(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
