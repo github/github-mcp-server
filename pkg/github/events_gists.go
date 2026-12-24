@@ -73,10 +73,12 @@ var gistEventDefinitions = []eventDefinition{
 	gistDefinition(EventGistCommented, "New comment on a gist"),
 }
 
-var gistEventIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
+var gistIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
 
 func gistDefinition(name, description string) eventDefinition {
-	reader := "get_gist"
+	// Each event is offered only with the tool that reads the same list, so a
+	// subscriber can always re-read what an occurrence names.
+	var reader string
 	input := objectSchema(map[string]*jsonschema.Schema{"gist_id": stringSchema("Gist ID to watch")}, "gist_id")
 	output := objectSchema(map[string]*jsonschema.Schema{"gist_id": stringSchema("Gist ID")}, "gist_id")
 	switch name {
@@ -84,15 +86,17 @@ func gistDefinition(name, description string) eventDefinition {
 		reader = "list_gists"
 		input = objectSchema(map[string]*jsonschema.Schema{"username": stringSchema("GitHub login; omit for the authenticated user")})
 	case EventGistStarred:
-		// Star status is the caller's own activity, which get_gist does not expose.
 		reader = "list_starred_gists"
 	case EventGistUpdated:
+		reader = "list_gist_commits"
 		output.Properties["revision"] = stringSchema("Revision SHA")
 		output.Required = append(output.Required, "revision")
 	case EventGistForked:
+		reader = "list_gist_forks"
 		output.Properties["fork_id"] = stringSchema("ID of the fork")
 		output.Required = append(output.Required, "fork_id")
 	case EventGistCommented:
+		reader = "list_gist_comments"
 		output.Properties["comment_id"] = integerSchema("ID of the new comment")
 		output.Required = append(output.Required, "comment_id")
 	}
@@ -102,7 +106,7 @@ func gistDefinition(name, description string) eventDefinition {
 		if name == EventGistCreated {
 			return a, ValidateRepositoryIdentifier(a.Username)
 		}
-		if !gistEventIDPattern.MatchString(a.GistID) {
+		if !gistIDPattern.MatchString(a.GistID) {
 			return a, fmt.Errorf("gist_id must be a hexadecimal gist ID")
 		}
 		a.GistID = strings.ToLower(a.GistID)

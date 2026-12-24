@@ -55,7 +55,9 @@ comment polls. Deliveries are hints only; GraphQL supplies every occurrence.
 | Event | Subscription arguments | Occurrence `data` | Needs tool |
 |-------|------------------------|-------------------|------------|
 | `gists.gist.created` | optional `username` (default: authenticated user) | `gist_id` | `list_gists` |
-| `gists.gist.` + `updated`, `forked` or `commented` | `gist_id` | `gist_id` plus `revision`, `fork_id` or `comment_id` | `get_gist` |
+| `gists.gist.updated` | `gist_id` | `gist_id`, `revision` | `list_gist_commits` |
+| `gists.gist.forked` | `gist_id` | `gist_id`, `fork_id` | `list_gist_forks` |
+| `gists.gist.commented` | `gist_id` | `gist_id`, `comment_id` | `list_gist_comments` |
 | `gists.gist.starred` | `gist_id` | `gist_id` | `list_starred_gists` (`stargazers` toolset) |
 
 `eventId` combines the event name and gist ID with the revision, fork ID,
@@ -67,12 +69,17 @@ but the cursor follows revision order even if commit dates run backwards.
 to starred, timestamped locally at observation. It reads
 `GET /gists/{gist_id}/star`, confirming visibility before recording a 404 as
 unstarred, and is gated by `list_starred_gists` because `get_gist` does not
-expose the caller's stars. REST does not provide other users' star history.
+expose the caller's stars. Each other gist event is gated by the tool that
+lists the same revisions, forks or comments, so an occurrence can be re-read. REST does not provide other users' star history.
 Deduplicate observed transitions within a cursor history, not across
 independently started subscriptions.
 
 Gists have no repository webhook. List polls use conditional requests where
-available, honor `X-Poll-Interval`, and read at most five pages per poll.
+available, honor `X-Poll-Interval`, and read at most five pages per poll. A
+comment or fork page holding a full 100 rows is re-read unconditionally, since
+a `304` for it carries no `Link` header and would hide a new next page. While
+`X-Poll-Interval` is in force, a backlog that needs another request is reported
+with `hasMore: false` and that interval.
 For both gists and discussions, time-based list cursors track up to 48 IDs at
 a timestamp and flag overflow with `truncated`. Comment and fork polls do not
 step back over rows tied at an overflowed second, so a backlog keeps draining

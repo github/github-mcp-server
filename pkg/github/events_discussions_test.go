@@ -38,9 +38,29 @@ func TestDiscussionAndGistEventReaders(t *testing.T) {
 	assert.ElementsMatch(t, []string{EventDiscussionCreated, EventDiscussionCommentCreated, EventDiscussionCommentEdited, EventDiscussionCommentDeleted,
 		EventGistUpdated, EventGistStarred, EventGistForked, EventGistCommented}, listedEvents(t, on))
 	withoutStars := newEventsServer(t, client, eventsServerOptions{toolsets: []string{"gists"}, flags: []string{FeatureFlagEvents}, tune: onlyEvents(client, nil, names...)})
-	listed := listedEvents(t, withoutStars)
-	assert.Contains(t, listed, EventGistUpdated)
-	assert.NotContains(t, listed, EventGistStarred, "get_gist does not expose star status")
+	assert.ElementsMatch(t, []string{EventGistCreated, EventGistUpdated, EventGistForked, EventGistCommented}, listedEvents(t, withoutStars),
+		"star status needs list_starred_gists from the stargazers toolset")
+
+	allowing := func(tools ...string) []string {
+		return listedEvents(t, newEventsServer(t, client, eventsServerOptions{toolsets: []string{}, flags: []string{FeatureFlagEvents}, tune: onlyEvents(client, func(_ *MCPServerConfig, b *inventory.Builder) {
+			b.WithTools(tools)
+		}, names...)}))
+	}
+	assert.Empty(t, allowing("get_gist"), "get_gist reads no revision, fork, comment or star list")
+	for reader, event := range map[string]string{
+		"list_gist_commits":  EventGistUpdated,
+		"list_gist_forks":    EventGistForked,
+		"list_gist_comments": EventGistCommented,
+		"list_starred_gists": EventGistStarred,
+	} {
+		assert.Equalf(t, []string{event}, allowing("get_gist", reader), "allowing %s", reader)
+		withoutReader := newEventsServer(t, client, eventsServerOptions{toolsets: []string{"gists", "stargazers"}, flags: []string{FeatureFlagEvents}, tune: onlyEvents(client, func(_ *MCPServerConfig, b *inventory.Builder) {
+			b.WithExcludeTools([]string{reader})
+		}, names...)})
+		listed := listedEvents(t, withoutReader)
+		assert.NotContainsf(t, listed, event, "excluding %s", reader)
+		assert.Lenf(t, listed, len(gistEventDefinitions)-1, "excluding %s withholds only %s", reader, event)
+	}
 }
 
 func TestDiscussionAndGistEventArguments(t *testing.T) {

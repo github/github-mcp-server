@@ -948,6 +948,21 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 - **get_gist** - Get Gist Content
   - `gist_id`: The ID of the gist (string, required)
 
+- **list_gist_comments** - List gist comments
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_commits** - List gist revisions
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_forks** - List gist forks
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
 - **list_gists** - List Gists
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)

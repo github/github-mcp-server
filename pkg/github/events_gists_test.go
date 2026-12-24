@@ -77,8 +77,8 @@ func TestGistActivity(t *testing.T) {
 			assert.Equal(t, 63*time.Second, quiet.NextPoll)
 			first := sub.poll(1, 0)
 			require.Equal(t, []string{tc.first}, ids(first.Events))
-			assert.True(t, first.HasMore)
-			assert.Equal(t, 63*time.Second, first.NextPoll, "a backlog still honours X-Poll-Interval")
+			assert.False(t, first.HasMore, "draining the backlog needs another request, which X-Poll-Interval holds back")
+			assert.Equal(t, 63*time.Second, first.NextPoll)
 			assert.NotContains(t, occurrencesJSON(t, first), "untrusted")
 			second := sub.poll(1, 0)
 			assert.Equal(t, []string{tc.second}, ids(second.Events))
@@ -158,6 +158,40 @@ func TestGistCommentTail(t *testing.T) {
 	assert.Empty(t, out.Events)
 	assert.True(t, out.Truncated)
 	assert.Empty(t, sub.poll(1, 0).Events)
+}
+
+// TestGistFullTailPageIsReread covers a tail page that holds a full page of
+// rows: a 304 for it would carry no Link header, hiding a new next page, so it
+// is read unconditionally.
+func TestGistFullTailPageIsReread(t *testing.T) {
+	t.Parallel()
+	var grown atomic.Bool
+	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			assert.True(t, grown.Load())
+			_, _ = fmt.Fprint(w, `[{"id":101,"created_at":"2026-01-01T01:00:00Z"}]`)
+			return
+		}
+		assert.Equal(t, "1", r.URL.Query().Get("page"))
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"full"`)
+		if grown.Load() {
+			w.Header().Set("Link", `<https://api.github.com/gists/ab/comments?page=2>; rel="next", <https://api.github.com/gists/ab/comments?page=2>; rel="last"`)
+		}
+		rows := make([]string, 100)
+		for i := range rows {
+			at := time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339)
+			rows[i] = fmt.Sprintf(`{"id":%d,"created_at":%q}`, i+1, at)
+		}
+		_, _ = fmt.Fprint(w, "["+strings.Join(rows, ",")+"]")
+	})
+	sub := subscribe(t, reg, EventGistCommented, map[string]any{"gist_id": "ab"})
+	assert.Empty(t, sub.poll(10, 0).Events)
+	grown.Store(true)
+	assert.Equal(t, []string{"gists.gist.commented:ab:101"}, ids(sub.poll(10, 0).Events))
 }
 
 func TestGistSameSecondPageShift(t *testing.T) {
