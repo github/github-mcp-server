@@ -20,7 +20,7 @@ type mcpJSONRPCRequest struct {
 		// For tools/call
 		Name      string          `json:"name,omitempty"`
 		Arguments json.RawMessage `json:"arguments,omitempty"`
-		// For prompts/get
+		// For prompts/get and events/poll
 		// Name is shared with tools/call
 		// For resources/read
 		URI  string `json:"uri,omitempty"`
@@ -116,7 +116,7 @@ func parseMCPMethodInfo(body []byte) (*ghcontext.MCPMethodInfo, error) {
 		ClientCapabilities: mcpReq.Params.Meta.ClientCapabilities,
 	}
 	switch mcpReq.Method {
-	case "tools/call":
+	case "tools/call", "events/poll":
 		methodInfo.ItemName = mcpReq.Params.Name
 		methodInfo.RawArguments = mcpReq.Params.Arguments
 	case "prompts/get":

@@ -170,6 +170,175 @@ additional skill's `RequiredTools` (groups of alternative tool names) and
 catalog per request and removes instructions when its feature checker enables
 `github.FeatureFlagSkillsExtension`.
 
+## MCP events
+
+The `events` flag serves the [MCP Events
+extension](https://github.com/modelcontextprotocol/ext-events/blob/537c03d0815f422ce2b347651185164d53abbd32/specification/beta/events/events.mdx)
+(`io.modelcontextprotocol/events`) so a client can wait for GitHub activity by
+polling instead of repeatedly calling read tools. It is **off by default**,
+including in Insiders mode:
+
+```bash
+github-mcp-server stdio --features=events
+# Equivalent opt-in: GITHUB_FEATURES=events
+```
+
+The extension is defined for protocol 2026-07-28 and later, and is served only
+there. It is advertised in `server/discover` only when at least one event is
+available. On earlier protocol revisions the capability is left out of the
+`initialize` result (other capabilities are unchanged) and `events/list` and
+`events/poll` are unknown methods. Clients list events with `events/list` and
+read them with `events/poll`; only the `poll` delivery mode is offered.
+
+```json
+{"name":"actions.workflow_run.completed","arguments":{"owner":"octo","repo":"widgets","run_id":1234},"cursor":null,"maxEvents":50}
+```
+
+Each area documents its events, with their subscription arguments, payloads,
+`eventId`s and the tool that gates them, on its own page in
+[`docs/events/`](events/).
+
+An event is offered only when the tool that reads the same data is available to
+the connection. Toolset selection, tool allowlists and exclusions, read-only
+mode and token-scope filtering therefore apply as they do to tools; enabling
+another tool of the toolset does not offer the event. Where an event can also
+watch a whole repository, as its page says, such subscriptions also need the
+tool that lists that data; without it they are refused with `InvalidParams`,
+while subscriptions to single items work as before. Events whose reads
+lockdown mode restricts are withheld in lockdown, so a locked down connection
+never receives data a normal read would withhold. Only the caller's own token
+is used to read GitHub, so a caller can never receive more than it could read
+with the tools. Over HTTP, an OAuth token lacking the scopes of that tool (the
+listing tool, for a whole repository) gets the scope challenge a call of the
+tool would. Payloads carry identifiers and
+outcomes, not titles, bodies or actors.
+
+When the stdio server logs in with OAuth instead of a configured token, a poll
+before the session has a token starts authorization, as a tool call does.
+Polls report the sign-in instructions as `Forbidden` (`-32024`) and read
+nothing until the user has authorized; then poll again.
+
+Polling follows the extension's rules:
+
+- `cursor: null` (or absent) starts from now and replays nothing. Subscribe
+  first, then read current state with a tool, so a change between the two is
+  not missed.
+- Cursors are opaque, bound to their subscription, and limited to 2 KiB.
+  Persist the one returned by each poll, including empty ones.
+- `maxEvents` defaults to 50 and is capped at 100. When `hasMore` is true,
+  poll again at once; otherwise wait `nextPollMs`. A backlog that needs
+  another GitHub request before an interval GitHub asked for has passed is
+  reported with `hasMore: false` and that interval, since clients ignore
+  `nextPollMs` while `hasMore` is true.
+- `truncated: true` means events may have been skipped (for example, a
+  `maxAgeMs` window cut off older occurrences); re-read state with a tool.
+- A poll reads a bounded number of GitHub API pages and returns immediately; a
+  long backlog drains over successive polls. Each poll costs a few GitHub API
+  requests against the caller's rate limit, and rate limiting is reported as
+  `ResourceExhausted`. Where GitHub supplies an `ETag` or `Last-Modified`, REST
+  pages read before are revalidated with `If-None-Match` or
+  `If-Modified-Since`, so a quiet poll usually costs a `304 Not Modified`,
+  which GitHub does not count against the primary rate limit.
+
+Over Streamable HTTP, `events/poll` requires an `Mcp-Name` header equal to
+`params.name` (or its `=?base64?...?=` form). The HTTP server in `pkg/http`
+rejects a missing or different value with HTTP `400` and JSON-RPC error
+`-32020` (`HeaderMismatch`) before the request reaches the MCP server. This
+applies only to an enabled extension, so other methods, older protocol
+revisions and connections without events are unaffected. An embedder that
+serves `pkg/github` through its own HTTP front end still gets the `-32020`
+error from the method handler, but the SDK then answers with HTTP `200`; it
+can call `events.ValidateNameHeader` and `github.ValidateEventParamHeaders`
+before routing to return `400`.
+Subscription arguments naming a repository's `owner` and `repo` carry the same
+`x-mcp-header` annotation as tool arguments, so a front end can route polls by
+repository. Over Streamable HTTP a poll must mirror each of them that has a
+value in `Mcp-Param-owner` and `Mcp-Param-repo` headers, as for tools; a
+missing, repeated or different header is a `-32020` header mismatch, so a
+header cannot name one repository while the body polls another. Other
+transports ignore the annotation.
+
+Polling the GitHub API is the OSS source of occurrences. Event definitions,
+validation, identifiers and cursor handling live in `pkg/events`, and each
+area's contracts in its own `pkg/github/events_<area>_contracts.go`, separate
+from its pollers. An integrator can supply different backends for the same
+contracts through `MCPServerConfig.EventBackends`; a backend that cannot poll
+leaves its poller nil, is not listed, and does not change what clients see for
+the others.
+
+### Webhook forwarding (stdio, optional)
+
+Polling spends API requests even when nothing happens, and it only notices a
+change on the next poll. The separate `events_forwarding` flag, which also needs
+`events`, lets the stdio server hear about changes through a webhook instead and
+read the API only when something may have changed:
+
+```bash
+github-mcp-server stdio --features=events,events_forwarding --toolsets=actions,issues
+```
+
+It is **off by default, including in Insiders mode**, because it creates
+repository webhooks. For each repository you poll an event for, it creates one
+temporary webhook of the kind `gh webhook forward` uses (natively; the server
+never runs or needs the `gh` CLI), connects to GitHub's forwarding socket and
+activates the hook. It is used only where the token can do that: it needs admin
+rights on the repository and a token that may manage repository webhooks
+(`repo`, `admin:repo_hook` or `write:repo_hook`). Everywhere else, and in
+read-only mode (which must not create webhooks), events are polled exactly as
+without the flag. Organizations are forwarded the same way only for events that
+only organization webhooks deliver, where an area's page says so; that needs
+organization owner rights and a token with `admin:org_hook`. A token with
+`admin:org_hook` and none of the repository hook scopes forwards organizations
+only.
+
+A delivery is only a hint. Occurrences are always read from the API by the same
+pollers, so `eventId`s, payloads and cursors are identical with and without
+forwarding (webhook payloads do not carry every identifier, such as issue event
+IDs, so they could not be used directly), the two never disagree, and a client
+can switch between them mid-stream. What changes is when the API is read:
+
+- While a repository's link is up, a poll that no delivery has touched, whose
+  cursor is the one the last read with the same token returned, is answered
+  without any API request.
+  `nextPollMs` is 5 seconds, or the interval GitHub asked for with the last
+  read (such as `X-Poll-Interval`) when that is longer.
+- A delivery that may change a subscription makes that subscription's next
+  poll read the API. Each area's page lists the deliveries it reacts to.
+- Where GitHub asked for an interval, the subscription is read again each time
+  it passes, deliveries or not, and a delivery waits for it: a sooner read could
+  not see more, and such feeds can lag behind the deliveries.
+- Polling resumes at once, with its usual `nextPollMs`, while the link is down.
+  After a reconnect, the first poll of each subscription reads the API, so
+  nothing delivered during the gap is missed.
+- Each subscription is read from the API at least every 5 minutes whatever
+  forwarding reports, which bounds how long a delivery GitHub never sent can
+  hide a change.
+
+Things to know:
+
+- It relies on a beta GitHub mechanism that is not publicly documented: its
+  behavior can change, and it has been verified with OAuth tokens only, not with
+  classic or fine-grained personal access tokens. If it is refused, the
+  repository falls back to polling and forwarding is tried again after 10
+  minutes; a connection that fails or drops at once is retried with a growing
+  delay, which starts over once a connection has held.
+- Hooks are removed when the connection closes, on exit (the server waits up to
+  10 seconds for this) and, if the process is killed, by GitHub when the socket
+  drops. A hook that was created but never connected is not removed by GitHub;
+  the server deletes a hook it created when connecting fails or GitHub returns
+  no forwarding address for it. It reuses an inactive one at least two minutes
+  old, but does not delete one it could not connect to, since another process
+  may have picked it too. A repository allows one such hook, so a second
+  process, `gh webhook forward` included, on the same repository makes this
+  server fall back to polling there.
+- At most 10 repositories are forwarded at once, and a repository is released
+  after 10 minutes without polling.
+- The token is sent only to the forwarding address GitHub returns, and only if
+  it is a `wss` address on the API host or under it (under `github.com` or the
+  `ghe.com` tenant domain for those hosts). Redirects are not followed.
+- GitHub Enterprise Server and organization-owned forwarding have not been
+  tested.
+
 ## Declaring tool availability
 
 ### Agent automations

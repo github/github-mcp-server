@@ -62,6 +62,18 @@ const FeatureFlagSkillsExtension = "skills"
 // FeatureFlagFilesExtension enables experimental public file download targets.
 const FeatureFlagFilesExtension = "files_extension"
 
+// FeatureFlagEvents serves the MCP Events extension (events/list and
+// events/poll) for events whose toolset is enabled. It is an explicit opt-in
+// and is not part of insiders mode.
+const FeatureFlagEvents = "events"
+
+// FeatureFlagEventsForwarding lets the local stdio server create a webhook on
+// repositories whose events are polled, and receive its deliveries over
+// GitHub's websocket forwarder, to learn of changes without polling the API.
+// It acts only together with FeatureFlagEvents. It changes repository
+// settings, so it is an explicit opt-in and is not part of insiders mode.
+const FeatureFlagEventsForwarding = "events_forwarding"
+
 // FeatureFlagDisableEmbeddedResources makes get_file_contents return text and
 // image files as plain MCP content instead of embedded resources, for clients
 // that do not support embedded resources.
@@ -89,6 +101,8 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagDuplicateDetection,
 	FeatureFlagSkillsExtension,
 	FeatureFlagFilesExtension,
+	FeatureFlagEvents,
+	FeatureFlagEventsForwarding,
 	FeatureFlagDisableEmbeddedResources,
 }
 

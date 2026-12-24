@@ -232,6 +232,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetMe(t),
 		GetTeams(t),
 		GetTeamMembers(t),
+		ListTeamRepositories(t),
 
 		// Repository tools
 		SearchRepositories(t),
@@ -284,6 +285,8 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 
 		// Organization tools
 		SearchOrgs(t),
+		ListOrgMembers(t),
+		ListMyOrgMemberships(t),
 
 		// Governance tools
 		RepositoryRulesetRead(t),
@@ -380,6 +383,10 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetGist(t),
 		CreateGist(t),
 		UpdateGist(t),
+		ListStarredGists(t),
+		ListGistCommits(t),
+		ListGistForks(t),
+		ListGistComments(t),
 
 		// Project tools
 		ProjectsList(t),

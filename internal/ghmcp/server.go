@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/github/github-mcp-server/v2/pkg/utils"
+	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
@@ -166,20 +168,30 @@ func newRESTClient(cfg github.MCPServerConfig, uaTransport *transport.UserAgentT
 	)
 }
 
+// NewStdioMCPServer builds the stdio server. Webhook forwarding for events,
+// when enabled, stops with ctx; RunStdioServer also waits for its hooks to be
+// removed.
 func NewStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Server, error) {
+	server, _, err := newStdioMCPServer(ctx, cfg)
+	return server, err
+}
+
+// newStdioMCPServer also returns a function that releases what the server
+// holds beyond ctx: the webhooks forwarding created. It is never nil.
+func newStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Server, func(context.Context) error, error) {
 	apiHost, err := utils.NewAPIHost(cfg.Host)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse API host: %w", err)
+		return nil, nil, fmt.Errorf("failed to parse API host: %w", err)
 	}
 
 	hostType, err := utils.ParseHostType(cfg.Host)
 	if err != nil {
-		return nil, fmt.Errorf("failed to classify API host: %w", err)
+		return nil, nil, fmt.Errorf("failed to classify API host: %w", err)
 	}
 
 	clients, err := createGitHubClients(cfg, apiHost)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create GitHub clients: %w", err)
+		return nil, nil, fmt.Errorf("failed to create GitHub clients: %w", err)
 	}
 
 	// Create feature checker — resolves explicit features + insiders expansion
@@ -188,7 +200,7 @@ func NewStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Se
 	// Create dependencies for tool handlers
 	obs, err := observability.NewExporters(cfg.Logger, metrics.NewNoopMetrics())
 	if err != nil {
-		return nil, fmt.Errorf("failed to create observability exporters: %w", err)
+		return nil, nil, fmt.Errorf("failed to create observability exporters: %w", err)
 	}
 	deps := github.NewBaseDeps(
 		clients.rest,
@@ -205,7 +217,7 @@ func NewStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Se
 	)
 	deps.StateSealer, err = requeststate.NewRandom()
 	if err != nil {
-		return nil, fmt.Errorf("failed to configure request-state protection: %w", err)
+		return nil, nil, fmt.Errorf("failed to configure request-state protection: %w", err)
 	}
 	// Build and register the tool/resource/prompt inventory
 	inventoryBuilder := github.NewInventory(cfg.Translator, github.WithHost(hostType)).
@@ -226,17 +238,91 @@ func NewStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Se
 
 	inventory, err := inventoryBuilder.Build()
 	if err != nil {
-		return nil, fmt.Errorf("failed to build inventory: %w", err)
+		return nil, nil, fmt.Errorf("failed to build inventory: %w", err)
+	}
+
+	cleanup := func(context.Context) error { return nil }
+	if forwarding := newEventForwarding(ctx, cfg, deps, clients.rest); forwarding != nil {
+		cfg.EventForwarding = forwarding
+		cleanup = forwarding.Close
 	}
 
 	ghServer, err := github.NewMCPServer(ctx, &cfg, deps, inventory)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create GitHub MCP server: %w", err)
+		_ = cleanup(ctx)
+		return nil, nil, fmt.Errorf("failed to create GitHub MCP server: %w", err)
 	}
 
 	ghServer.AddReceivingMiddleware(addUserAgentsMiddleware(cfg))
 
-	return ghServer, nil
+	return ghServer, cleanup, nil
+}
+
+// hookScopes are the token scopes GitHub accepts for managing repository
+// webhooks.
+var hookScopes = []string{"repo", "admin:repo_hook", "write:repo_hook"}
+
+// orgHookScope is the token scope organization webhooks need. Some events,
+// such as those of Projects v2, are delivered only by organization webhooks.
+const orgHookScope = "admin:org_hook"
+
+// forwardableWebhookEvents returns the webhook events that repository and
+// organization hooks are to subscribe to, given the token's scopes: none for
+// a kind of hook the token is known not to be able to manage. Unknown scopes
+// (nil) allow both, and GitHub refuses what the token cannot do.
+func forwardableWebhookEvents(scopes, repoEvents, orgEvents []string) (repo, org []string) {
+	if scopes == nil || slices.ContainsFunc(scopes, func(scope string) bool { return slices.Contains(hookScopes, scope) }) {
+		repo = repoEvents
+	}
+	if scopes == nil || slices.Contains(scopes, orgHookScope) {
+		org = orgEvents
+	}
+	return repo, org
+}
+
+// newEventForwarding returns webhook forwarding for events, or nil when it is
+// not to be used. It is used only when explicitly enabled next to events, and
+// never where creating a webhook is not allowed: in read-only mode, with a
+// custom event source, or with a token known not to be able to manage any
+// hook that has events to forward. Without forwarding, events are polled.
+func newEventForwarding(ctx context.Context, cfg github.MCPServerConfig, deps github.ToolDependencies, client *gogithub.Client) *github.EventForwarding {
+	if !deps.IsFeatureEnabled(ctx, github.FeatureFlagEvents) || !deps.IsFeatureEnabled(ctx, github.FeatureFlagEventsForwarding) {
+		return nil
+	}
+	if cfg.EventBackends != nil || cfg.EventForwarding != nil {
+		return nil
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.ReadOnly {
+		logger.Warn("webhook forwarding for events is off in read-only mode, which must not create webhooks; events are polled")
+		return nil
+	}
+	// Organizations are forwarded too when an event area registers
+	// organization webhooks.
+	repoEvents, orgEvents := forwardableWebhookEvents(cfg.TokenScopes, github.ForwardedWebhookEvents, github.ForwardedOrgWebhookEvents)
+	if len(repoEvents) == 0 && len(orgEvents) == 0 {
+		logger.Warn("webhook forwarding for events is off: the token lacks a scope that can manage webhooks; events are polled",
+			"needs", append(slices.Clone(hookScopes), orgHookScope))
+		return nil
+	}
+	token := func() string {
+		if cfg.TokenProvider != nil {
+			return cfg.TokenProvider()
+		}
+		return cfg.Token
+	}
+	logger.Info("webhook forwarding for events is on: what is being polled gets a temporary webhook where the token has admin rights",
+		"repositories", len(repoEvents) > 0, "organizations", len(orgEvents) > 0)
+	return github.NewEventForwarding(ctx, webhookforward.Config{
+		Client:    client,
+		Token:     token,
+		Events:    repoEvents,
+		OrgEvents: orgEvents,
+		Logger:    logger,
+	})
 }
 
 type StdioServerConfig struct {
@@ -310,6 +396,10 @@ type StdioServerConfig struct {
 	TokenProvider func() string
 }
 
+// shutdownTimeout bounds how long RunStdioServer waits for what the server
+// holds, such as forwarding webhooks, to be released.
+const shutdownTimeout = 10 * time.Second
+
 // RunStdioServer is not concurrent safe.
 func RunStdioServer(cfg StdioServerConfig) error {
 	authModes := 0
@@ -367,12 +457,14 @@ func RunStdioServer(cfg StdioServerConfig) error {
 
 	tokenProvider := cfg.TokenProvider
 	var toolHandlerMiddleware []inventory.ToolHandlerMiddleware
+	var eventAuthorization func(context.Context) error
 	if cfg.OAuthManager != nil {
 		tokenProvider = cfg.OAuthManager.AccessToken
 		toolHandlerMiddleware = append(toolHandlerMiddleware, createOAuthToolMiddleware(cfg.OAuthManager, logger))
+		eventAuthorization = authorizeEventPolls(cfg.OAuthManager, logger)
 	}
 
-	ghServer, err := NewStdioMCPServer(ctx, github.MCPServerConfig{
+	ghServer, releaseServer, err := newStdioMCPServer(ctx, github.MCPServerConfig{
 		Version:               cfg.Version,
 		Host:                  cfg.Host,
 		Token:                 cfg.Token,
@@ -391,10 +483,20 @@ func RunStdioServer(cfg StdioServerConfig) error {
 		TokenProvider:         tokenProvider,
 		LogToolCalls:          cfg.LogToolCalls,
 		ToolHandlerMiddleware: toolHandlerMiddleware,
+		EventAuthorization:    eventAuthorization,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create MCP server: %w", err)
 	}
+	defer func() {
+		// The shutdown signal has already cancelled ctx, so the hooks get
+		// their own bounded time to be removed.
+		releaseCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := releaseServer(releaseCtx); err != nil {
+			logger.Warn("webhook forwarding did not stop cleanly", "error", err)
+		}
+	}()
 
 	if cfg.ExportTranslations {
 		// Once server is initialized, all translations are loaded
