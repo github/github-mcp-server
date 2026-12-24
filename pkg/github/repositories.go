@@ -1081,7 +1081,6 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 			// Opted-in requests must never carry a Contents API download_url, which
 			// can hold a temporary token, in model-visible output.
 			filesExtensionOptIn := deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req)
-			contentsRequestStart := time.Now()
 			// Always call GitHub Contents API first to get metadata including SHA and determine if it's a file or directory
 			fileContent, dirContent, respContents, err := client.Repositories.GetContents(ctx, owner, repo, path, opts)
 			if respContents != nil {
@@ -1130,7 +1129,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				}
 
 				if read.Metadata == nil && filesExtensionOptIn {
-					canonical, public, private := githubRepositoryVisibility(ctx, client, owner, repo)
+					canonical, public := githubRepositoryVisibility(ctx, client, owner, repo)
 					if public {
 						transport := fileDownloadTransport(ctx, deps)
 						if transport == nil {
@@ -1138,11 +1137,6 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						}
 						result := publicFileDownload(ctx, client, transport, canonical, path, rawOpts, fileContent, successNote)
 						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
-					}
-					if private {
-						if result := signedFileDownload(canonical, ref, path, contentsRequestStart, fileContent, successNote); result != nil {
-							return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(true)))
-						}
 					}
 				}
 

@@ -50,44 +50,27 @@ integrations may provide a separate credential-free transport for that
 anonymous request; it must not reuse the authenticated GitHub transport. The
 download rejects redirects.
 
-For private github.com repositories, `get_file_contents` can return GitHub's
-short-lived `download_url` from the Contents API as a download target with
-`credentials: "omit"`. The URL appears only in the extension's `_meta`, never in
-the tool's text or structured content or errors, and `--enable-command-logging`
-redacts URL query tokens from the logged copy of each message (the transmitted
-response is unchanged). Before it is
-handed out, the server requires the repository to be explicitly `private`
-(internal or unknown visibility keeps the existing behavior) and an `https` URL
-on `raw.githubusercontent.com` whose complete path is exactly
-`/<canonical owner>/<canonical repo>/<ref>/<file path>` for the repository's
-current name, with no empty or dot segments, userinfo or port, and a file of at
-most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
-fails these checks fall back to the existing behavior or an error; media (LFS)
-hosts are not supported.
+GitHub's own `download_url` from the Contents API (for private repositories,
+`raw.githubusercontent.com` or LFS media URLs with a temporary `?token=`) is a
+bearer credential. It is never given to the client as a download target, and
+no download target is issued for private, internal or unknown-visibility
+repositories: those requests keep returning content inline, or for files of
+1 MiB or more a message and a resource link readable through `resources/read`.
+A server-issued, user-bound, short-lived signed download URL for private files
+needs a proxy or staging endpoint that does not exist yet, so private
+downloads fail closed to inline content until it does.
 
 For requests that opted in (flag enabled and the client declared the download
-capability), `get_file_contents` never puts a Contents API `download_url` in
-model-visible output in any repository: directory listings omit `download_url`
-from every entry (including when selected through `fields`), and a file of 1 MiB
-or more for which no download target can be issued returns a message and a
-resource link, without the URL, so it can still be read through
-`resources/read`. Without the flag or the capability, directory listings and the
-large-file message are unchanged and still contain the temporary URL.
+capability), `get_file_contents` also never puts a Contents API `download_url`
+in model-visible output in any repository: directory listings omit
+`download_url` from every entry (including when selected through `fields`),
+and the 1 MiB-or-larger message carries no URL. Without the flag or the
+capability, directory listings and the large-file message are unchanged and
+still contain the temporary URL.
 
-The private download URL is a bearer capability. GitHub checks the requester's
-access when the URL is issued and again when it is fetched, but anyone holding
-the URL can fetch the file until it expires, and the server cannot verify who
-that is. The advertised `expiresAt` is derived from the time the server started
-the Contents API request (the token is issued during that call), not from when
-the response was processed: start plus 30 seconds, truncated to the second.
-That is a conservative bound, not a guarantee: GitHub does not document the
-token lifetime, about one minute from issue is only an unverified assumption,
-and 30 seconds is subtracted as a safety margin. If the user loses access
-before the URL is fetched, the fetch fails. A fresh URL is issued on every
-call, and clients must fetch it immediately, must not follow redirects, and
-must treat the URL as a secret (keep it out of model context, logs, and
-telemetry). The server does not fetch or probe the URL, so the target is not
-verified to be fetchable and carries no digest.
+`--enable-command-logging` redacts URL query strings of `githubusercontent.com`
+URLs and `token=` style values from the logged copy of each message; the
+transmitted response is unchanged.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
