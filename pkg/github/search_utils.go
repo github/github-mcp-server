@@ -15,52 +15,104 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// stripQuotedSpans replaces double-quoted spans with empty quotes so qualifiers
-// inside quoted search phrases are ignored while qualifier:"value" retains a
-// non-whitespace value token. Escaped characters (including \") are skipped
-// both outside and inside quotes.
-func stripQuotedSpans(query string) string {
-	var b strings.Builder
-	b.Grow(len(query))
-
-	inQuote := false
-	for i := 0; i < len(query); i++ {
-		if query[i] == '\\' && i+1 < len(query) {
-			if !inQuote {
-				b.WriteByte(query[i])
-				b.WriteByte(query[i+1])
-			}
-			i++
-			continue
-		}
-		if query[i] == '"' {
-			if !inQuote {
-				b.WriteString(`""`)
-			}
-			inQuote = !inQuote
-			continue
-		}
-		if !inQuote {
-			b.WriteByte(query[i])
-		}
-	}
-	return b.String()
-}
-
 func hasFilter(query, filterType string) bool {
-	// Match filter at start of string, after whitespace, or after '('; case-insensitive.
-	// Negated qualifiers (e.g. -repo:...) and quoted phrases (e.g. "repo:...") do not count.
-	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
-	return matched
+	return hasSearchFilter(query, filterType, "")
 }
 
 func hasSpecificFilter(query, filterType, filterValue string) bool {
-	// Match specific filter:value at start, after whitespace, or after '(',
-	// ending at end of string, whitespace, or ')'; case-insensitive.
-	pattern := fmt.Sprintf(`(?i)(?:^|\s|\()%s:%s(?:$|\s|\))`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, stripQuotedSpans(query))
-	return matched
+	return hasSearchFilter(query, filterType, filterValue)
+}
+
+func hasSearchFilter(query, filterType, filterValue string) bool {
+	for i := 0; i < len(query); i++ {
+		if query[i] == '"' {
+			if isSearchQuoteEscaped(query, i) {
+				continue
+			}
+			// A qualifier-looking string inside a quoted phrase is free text.
+			end := findSearchQuoteEnd(query, i)
+			if end < 0 {
+				return false
+			}
+			i = end
+			continue
+		}
+
+		if i > 0 && query[i-1] != '(' && !isSearchSpace(query[i-1]) {
+			continue
+		}
+		if len(query)-i <= len(filterType) || !strings.EqualFold(query[i:i+len(filterType)], filterType) || query[i+len(filterType)] != ':' {
+			continue
+		}
+
+		valueStart := i + len(filterType) + 1
+		if valueStart == len(query) {
+			continue
+		}
+		if query[valueStart] == '"' {
+			end := findSearchQuoteEnd(query, valueStart)
+			if end < 0 {
+				return false
+			}
+			if filterValue == "" && end > valueStart+1 {
+				return true
+			}
+			if filterValue != "" && strings.EqualFold(query[valueStart+1:end], filterValue) && isSearchFilterValueBoundary(query, end+1) {
+				return true
+			}
+			i = end
+			continue
+		}
+
+		if filterValue == "" {
+			if !isSearchSpace(query[valueStart]) {
+				return true
+			}
+			continue
+		}
+		valueEnd := valueStart + len(filterValue)
+		if valueEnd <= len(query) && strings.EqualFold(query[valueStart:valueEnd], filterValue) && isSearchFilterValueBoundary(query, valueEnd) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func findSearchQuoteEnd(query string, start int) int {
+	for i := start + 1; i < len(query); i++ {
+		if query[i] == '"' && !isSearchQuoteEscaped(query, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSearchQuoteEscaped(query string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && query[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
+}
+
+func isSearchFilterValueBoundary(query string, index int) bool {
+	if index == len(query) {
+		return true
+	}
+	char := query[index]
+	return !isSearchWordByte(char)
+}
+
+func isSearchSpace(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\v' || char == '\f'
+}
+
+func isSearchWordByte(char byte) bool {
+	return char == '_' ||
+		char >= 'a' && char <= 'z' ||
+		char >= 'A' && char <= 'Z' ||
+		char >= '0' && char <= '9'
 }
 
 func hasRepoFilter(query string) bool {

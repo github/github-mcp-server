@@ -74,8 +74,15 @@ type ServerConfig struct {
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
 
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	// Hosted integrations with existing MCP request logging should leave it off.
+	LogToolCalls bool
+
 	// Path to the log file if not stderr
 	LogFilePath string
+
+	// LogLevel sets the minimum level for HTTP server logs.
+	LogLevel string
 
 	// Content window size
 	ContentWindowSize int
@@ -130,6 +137,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 
 	t, dumpTranslations := translations.TranslationHelper()
 
+	logLevel, err := httpLogLevel(cfg.LogLevel, cfg.LogFilePath)
+	if err != nil {
+		return err
+	}
+
 	var slogHandler slog.Handler
 	var logOutput io.Writer
 	if cfg.LogFilePath != "" {
@@ -138,11 +150,10 @@ func RunHTTPServer(cfg ServerConfig) error {
 			return fmt.Errorf("failed to open log file: %w", err)
 		}
 		logOutput = file
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelDebug})
 	} else {
 		logOutput = os.Stderr
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelInfo})
 	}
+	slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: logLevel})
 	logger := slog.New(slogHandler)
 	logger.Info("starting server", "version", cfg.Version, "host", cfg.Host, "lockdownEnabled", cfg.LockdownMode, "readOnly", cfg.ReadOnly, "insidersMode", cfg.InsidersMode)
 
@@ -255,6 +266,28 @@ func RunHTTPServer(cfg ServerConfig) error {
 
 	logger.Info("server stopped gracefully")
 	return nil
+}
+
+func httpLogLevel(configuredLevel, logFilePath string) (slog.Level, error) {
+	if configuredLevel == "" {
+		if logFilePath != "" {
+			return slog.LevelDebug, nil
+		}
+		return slog.LevelInfo, nil
+	}
+
+	switch configuredLevel {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid log level %q: must be debug, info, warn, or error", configuredLevel)
+	}
 }
 
 func newHTTPRouter(registerMCPRoutes, registerPublicRoutes func(chi.Router)) chi.Router {
