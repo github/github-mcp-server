@@ -61,6 +61,17 @@ func TestOrganizationsAreNotForwardedWithoutOrganizationEvents(t *testing.T) {
 		"a hook with no events is not created")
 }
 
+func TestRepositoriesAreNotForwardedWithoutRepositoryEvents(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.cfg.Events, f.cfg.OrgEvents = nil, []string{"projects_v2_item"} })
+
+	assert.Equal(t, Status{}, fw.Watch("octo", "widgets"))
+	fw.Watch("octo", "")
+	gh.conn(t)
+	waitUp(t, fw, "")
+	assert.Equal(t, 0, gh.count("POST /repos/octo/widgets/hooks"), "a token that can manage only organization hooks forwards only organizations")
+}
+
 func TestOrganizationHooksNeedMoreThanRepositoryAdminRights(t *testing.T) {
 	gh, client := newFakeGitHub(t)
 	gh.forceError["POST"] = 404 // what GitHub answers when the token lacks admin:org_hook

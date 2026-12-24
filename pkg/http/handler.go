@@ -280,8 +280,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // rejectInvalidEventsRouting answers an events/poll whose Mcp-Name header is
-// missing or does not match params.name with HTTP 400 and error -32020, as the
-// Streamable HTTP transport requires. The SDK validates that header only for
+// missing or does not match params.name, or whose Mcp-Param-* headers do not
+// agree with its arguments, with HTTP 400 and error -32020, as the Streamable
+// HTTP transport requires. The SDK validates that header only for
 // the methods it defines, and an error returned by a custom method cannot
 // change the HTTP status, so the check happens here. It applies only where the
 // extension is served: other methods, older protocol revisions and
@@ -292,8 +293,12 @@ func (h *Handler) rejectInvalidEventsRouting(w http.ResponseWriter, r *http.Requ
 	if !ok || info == nil || info.Method != events.MethodPoll || !events.SupportsProtocol(info.ProtocolVersion) {
 		return false
 	}
+	err := events.ValidateNameHeader(r.Header, info.ItemName)
+	if err == nil {
+		err = github.ValidateEventParamHeaders(r.Header, info.ItemName, info.RawArguments)
+	}
 	var rpcErr *jsonrpc.Error
-	if !errors.As(events.ValidateNameHeader(r.Header, info.ItemName), &rpcErr) {
+	if !errors.As(err, &rpcErr) {
 		return false
 	}
 	if !github.EventsEnabled(r.Context(), cfg, h.deps, inv) {
