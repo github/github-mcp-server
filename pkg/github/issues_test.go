@@ -5385,6 +5385,87 @@ func Test_UpdateIssueClearsLabelsAndAssignees(t *testing.T) {
 	assert.Equal(t, updatedIssue.GetHTMLURL(), updateResp.URL)
 }
 
+func Test_UpdateIssueEmptyTitleAndBody(t *testing.T) {
+	tests := []struct {
+		name          string
+		args          map[string]any
+		expectedPatch map[string]any
+		expectedError string
+	}{
+		{
+			name:          "empty body clears the body",
+			args:          map[string]any{"body": ""},
+			expectedPatch: map[string]any{"body": ""},
+		},
+		{
+			name:          "empty body is sent with other fields",
+			args:          map[string]any{"title": "New title", "body": ""},
+			expectedPatch: map[string]any{"title": "New title", "body": ""},
+		},
+		{
+			name:          "empty body is sent when the type is removed",
+			args:          map[string]any{"body": "", "type": nil},
+			expectedPatch: map[string]any{"body": "", "type": nil},
+		},
+		{
+			name:          "omitted title and body are not sent",
+			args:          map[string]any{"labels": []any{"bug"}},
+			expectedPatch: map[string]any{"labels": []any{"bug"}},
+		},
+		{
+			name:          "empty title is rejected",
+			args:          map[string]any{"title": ""},
+			expectedError: "title cannot be empty when provided",
+		},
+		{
+			name: "empty title is rejected before any other field is applied",
+			args: map[string]any{
+				"title":        "",
+				"body":         "New body",
+				"issue_fields": []any{map[string]any{"field_name": "Priority", "value": "High"}},
+			},
+			expectedError: "title cannot be empty when provided",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers := map[string]http.HandlerFunc{}
+			if tc.expectedPatch != nil {
+				handlers[PatchReposIssuesByOwnerByRepoByIssueNumber] = expectRequestBody(t, tc.expectedPatch).
+					andThen(mockResponse(t, http.StatusOK, &github.Issue{
+						Number:  new(8),
+						HTMLURL: new("https://github.com/owner/repo/issues/8"),
+						Labels:  []*github.Label{{Name: "bug"}},
+					}))
+			}
+			deps := BaseDeps{
+				Client:    mustNewGHClient(t, MockHTTPClientWithHandlers(handlers)),
+				GQLClient: githubv4.NewClient(githubv4mock.NewMockedHTTPClient()),
+			}
+			serverTool := IssueWrite(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+
+			args := map[string]any{
+				"method":       "update",
+				"owner":        "owner",
+				"repo":         "repo",
+				"issue_number": float64(8),
+			}
+			maps.Copy(args, tc.args)
+			request := createMCPRequest(args)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+
+			if tc.expectedError != "" {
+				assert.Equal(t, tc.expectedError, getErrorResult(t, result).Text)
+				return
+			}
+			require.False(t, result.IsError, getTextResult(t, result).Text)
+		})
+	}
+}
+
 func Test_ParseISOTimestamp(t *testing.T) {
 	tests := []struct {
 		name         string

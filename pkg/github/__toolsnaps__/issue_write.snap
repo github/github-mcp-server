@@ -24,7 +24,7 @@
         "type": "array"
       },
       "body": {
-        "description": "Issue body content",
+        "description": "Issue body content. For updates, omit to keep the current body, or pass an empty string to clear it.",
         "type": "string"
       },
       "duplicate_of": {

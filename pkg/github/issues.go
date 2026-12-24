@@ -2770,7 +2770,7 @@ Options are:
 					},
 					"body": {
 						Type:        "string",
-						Description: "Issue body content",
+						Description: "Issue body content. For updates, omit to keep the current body, or pass an empty string to clear it.",
 					},
 					"assignees": {
 						Type:        "array",
@@ -2899,13 +2899,16 @@ Options are:
 				return result, &IssueWriteOutput{Method: method, Awaiting: output}, nil
 			}
 
-			title, err := OptionalParam[string](args, "title")
+			title, titleProvided, err := OptionalParamOK[string](args, "title")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
+			if method == "update" && titleProvided && title == "" {
+				return utils.NewToolResultError("title cannot be empty when provided"), nil, nil
+			}
 
 			// Optional parameters
-			body, err := OptionalParam[string](args, "body")
+			body, bodyProvided, err := OptionalParamOK[string](args, "body")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
@@ -3038,6 +3041,7 @@ Options are:
 					return utils.NewToolResultError(err.Error()), nil, nil
 				}
 				return issueWriteResult(method)(updateIssue(ctx, client, gqlClient, owner, repo, issueNumber, title, body, assignees, labels, milestoneNum, issueType, issueFieldValues, fieldIDsToDelete, state, stateReason, duplicateOf, UpdateIssueOptions{
+					BodyProvided:      bodyProvided,
 					AssigneesProvided: assigneesProvided,
 					LabelsProvided:    labelsProvided,
 					IssueTypeProvided: issueTypeProvided,
@@ -3426,6 +3430,8 @@ func createIssue(ctx context.Context, client *github.Client, owner string, repo 
 
 // UpdateIssueOptions controls which optional fields are included in an issue update request.
 type UpdateIssueOptions struct {
+	// BodyProvided sends the body field even when the string is empty.
+	BodyProvided bool
 	// AssigneesProvided sends the assignees field even when the slice is empty.
 	AssigneesProvided bool
 	// LabelsProvided sends the labels field even when the slice is empty.
@@ -3446,10 +3452,12 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 	}
 
 	updateOptions := UpdateIssueOptions{
+		BodyProvided:      body != "",
 		AssigneesProvided: len(assignees) > 0,
 		LabelsProvided:    len(labels) > 0,
 	}
 	for _, opt := range opts {
+		updateOptions.BodyProvided = updateOptions.BodyProvided || opt.BodyProvided
 		updateOptions.AssigneesProvided = updateOptions.AssigneesProvided || opt.AssigneesProvided
 		updateOptions.LabelsProvided = updateOptions.LabelsProvided || opt.LabelsProvided
 		updateOptions.IssueTypeProvided = updateOptions.IssueTypeProvided || opt.IssueTypeProvided
@@ -3463,7 +3471,7 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 		issueRequest.Title = new(title)
 	}
 
-	if body != "" {
+	if updateOptions.BodyProvided {
 		issueRequest.Body = new(body)
 	}
 
