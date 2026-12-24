@@ -50,9 +50,9 @@ number) and `action`. They omit titles, bodies, actors and branch names.
   for example when activity pushes a cursor outside a newest-first window.
 - Timeline polls recheck pages that can contain events in the checkpoint
   second, even if the last page is unchanged. Review polls also revisit pages
-  with pending reviews and report `truncated` if the five-page limit prevents
-  locating or rechecking them. If the initial poll cannot
-  locate the end within five pages, it returns `ResourceExhausted` rather than
+  with pending reviews and report `truncated` if a review may have shifted
+  to an unread page or the five-page limit prevents checking it. If the initial
+  poll cannot locate the end within five pages, it returns `ResourceExhausted` rather than
   replaying history. A later poll that cannot recover its boundary reports
   `truncated`. Each feed tracks up to 24 distinct IDs at its checkpoint
   second; exceeding that limit also reports `truncated` because a late event

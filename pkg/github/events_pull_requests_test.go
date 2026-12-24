@@ -404,6 +404,28 @@ func TestPullEventPendingReviewCoverage(t *testing.T) {
 	assert.LessOrEqual(t, len(api.takeRequests()), maxPullFeedPages+1)
 }
 
+func TestPullEventPendingReviewMovesAfterForcePush(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+	const pending = `[{"event":"reviewed","id":8,"state":"pending"}]`
+	const tail = `[{"event":"labeled","id":1,"created_at":"2026-01-01T00:00:00Z"},{"event":"closed","id":2,"created_at":"2026-01-01T00:00:01Z"}]`
+	pullTimelinePages(api, `[{"event":"committed","sha":"abc"}]`, pending, tail)
+	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewChange, pullArgs)
+	api.takeRequests()
+
+	// Removing the commits moves the pending review and the tail up a page.
+	pages := map[string]string{"1": pending, "2": tail, "3": `[]`}
+	api.fail(pullRepoPath+"issues/9/timeline", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"unchanged"`)
+		_, _ = w.Write([]byte(pages[r.URL.Query().Get("page")]))
+	})
+	out := sub.poll(0, 0)
+	assert.Empty(t, out.Events)
+	assert.True(t, out.Truncated, "the pending review could have moved to an unread page")
+	assert.Len(t, api.takeRequests(), 3, "two timeline pages and the PR read")
+}
+
 func TestPullEventReviewTieBeyondWindow(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)

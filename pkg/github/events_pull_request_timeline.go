@@ -212,6 +212,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 				return err
 			}
 		}
+		missingPending := false
 		for _, number := range state.PendingPages {
 			if !reviews || number < 1 || number >= state.Page {
 				return events.InvalidParams("invalid pending review page")
@@ -220,9 +221,16 @@ func (p *pullPoll) timeline(reviews bool) error {
 				p.result.Truncated = true
 				continue
 			}
-			if _, err := read(number); err != nil {
+			tracked, err := read(number)
+			if err != nil {
 				return err
 			}
+			missingPending = missingPending || !tracked.pending
+		}
+		// A force push can shift a pending review onto an unread page.
+		// Count up to the original hint even if the tail moved earlier.
+		if missingPending && (page.next != 0 || len(pages) < max(state.Page, page.number)) {
+			p.result.Truncated = true
 		}
 	}
 	var items []pullTimelineItem
