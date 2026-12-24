@@ -273,7 +273,7 @@ func tokenBearingDownloadURL(rawURL string) bool {
 	if rawURL == "" {
 		return false
 	}
-	if strings.ContainsAny(rawURL, "?#;") {
+	if strings.ContainsAny(rawURL, "?#;") || strings.Contains(strings.ToLower(rawURL), "%3b") {
 		return true
 	}
 	u, err := url.Parse(rawURL)

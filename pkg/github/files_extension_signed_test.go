@@ -562,6 +562,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 	big := gitBlobSHA([]byte("big"))
 	anonDirURL := "https://raw.githubusercontent.com/owner/repo/" + signedTestCommit + "/dir/pub.txt"
 	paramDirURL := "https://github.com/owner/repo/raw/c/dir/param.txt;token=" + signedTestToken
+	encodedParamDirURL := "https://github.com/owner/repo/raw/c/dir/enc.txt%3Btoken=" + signedTestToken
 	repoJSON := map[string]string{
 		"private":  `{"private":true,"visibility":"private","full_name":"owner/repo"}`,
 		"internal": `{"private":true,"visibility":"internal","full_name":"owner/repo"}`,
@@ -583,6 +584,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 					{Type: new("file"), Name: new("a.txt"), Path: new("dir/a.txt"), SHA: &big, Size: new(3), DownloadURL: &dirURL},
 					{Type: new("file"), Name: new("pub.txt"), Path: new("dir/pub.txt"), SHA: &big, Size: new(3), DownloadURL: &anonDirURL},
 					{Type: new("file"), Name: new("param.txt"), Path: new("dir/param.txt"), SHA: &big, Size: new(3), DownloadURL: &paramDirURL},
+					{Type: new("file"), Name: new("enc.txt"), Path: new("dir/enc.txt"), SHA: &big, Size: new(3), DownloadURL: &encodedParamDirURL},
 					{Type: new("dir"), Name: new("sub"), Path: new("dir/sub")},
 				})(w, r)
 			case strings.HasSuffix(r.URL.Path, "/contents/big.bin"):
@@ -676,15 +678,17 @@ func TestLargeFileMessageRedactsTokenBearingURLsInEveryState(t *testing.T) {
 		url       string
 		sensitive bool
 	}{
-		"raw token":         {signedTestURL("raw.githubusercontent.com"), true},
-		"LFS media token":   {signedTestURL("media.githubusercontent.com"), true},
-		"trailing dot host": {"https://raw.githubusercontent.com./o/r/c/p?sig=" + signedTestToken, true},
-		"schemeless":        {"raw.githubusercontent.com/o/r/c/p?sig=" + signedTestToken, true},
-		"path parameter":    {"https://github.com/o/r/raw/c/p;token=" + signedTestToken, true},
-		"semicolon query":   {"https://example.test/f?a=1;token=" + signedTestToken, true},
-		"fragment":          {"https://example.test/f#token=" + signedTestToken, true},
-		"userinfo":          {"https://user:" + signedTestToken + "@example.test/f", true},
-		"anonymous":         {anonymous, false},
+		"raw token":                    {signedTestURL("raw.githubusercontent.com"), true},
+		"LFS media token":              {signedTestURL("media.githubusercontent.com"), true},
+		"trailing dot host":            {"https://raw.githubusercontent.com./o/r/c/p?sig=" + signedTestToken, true},
+		"schemeless":                   {"raw.githubusercontent.com/o/r/c/p?sig=" + signedTestToken, true},
+		"path parameter":               {"https://github.com/o/r/raw/c/p;token=" + signedTestToken, true},
+		"encoded path parameter":       {"https://github.com/o/r/raw/c/p%3Btoken=" + signedTestToken, true},
+		"encoded lower path parameter": {"https://github.com/o/r/raw/c/p%3btoken=" + signedTestToken, true},
+		"semicolon query":              {"https://example.test/f?a=1;token=" + signedTestToken, true},
+		"fragment":                     {"https://example.test/f#token=" + signedTestToken, true},
+		"userinfo":                     {"https://user:" + signedTestToken + "@example.test/f", true},
+		"anonymous":                    {anonymous, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
@@ -716,4 +720,10 @@ func TestLargeFileMessageRedactsTokenBearingURLsInEveryState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTokenBearingDownloadURLKeepsEncodedPathsAnonymous(t *testing.T) {
+	assert.False(t, tokenBearingDownloadURL("https://raw.githubusercontent.com/o/r/c/my%20file%252.txt"))
+	assert.True(t, tokenBearingDownloadURL("https://github.com/o/r/raw/c/p%3Btoken=S"))
+	assert.True(t, tokenBearingDownloadURL("https://github.com/o/r/raw/c/p%3bsig=S"))
 }
