@@ -105,6 +105,8 @@ type gqlProjectsReader struct {
 	client *githubv4.Client
 }
 
+func (r gqlProjectsReader) graphQLClient() *githubv4.Client { return r.client }
+
 type projectFieldValueNode struct {
 	Common struct {
 		DatabaseID int64 `graphql:"databaseId"`

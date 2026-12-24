@@ -93,7 +93,7 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 	}
 
 	now := s.now()
-	t := s.trackers.get(projectTrackerKey{principal: projectsPrincipal(ctx), owner: args.Owner, number: args.ProjectNumber}, now)
+	t := s.trackers.get(projectTrackerKey{credential: projectsCredentialOf(ctx, reader), owner: args.Owner, number: args.ProjectNumber}, now)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -137,14 +137,17 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 	}, nil
 }
 
-// projectsPrincipal identifies the credential a poll is made with, without
-// keeping it. Connections that carry no token in their context, such as stdio,
-// have a single credential and share one identity.
-func projectsPrincipal(ctx context.Context) string {
-	info, ok := ghcontext.GetTokenInfo(ctx)
-	if !ok || info == nil {
-		return ""
+// projectsCredentialOf identifies who a poll is made as, without keeping a
+// token. A request that carries one is identified by a digest of it. Those that
+// do not, stdio and embedders, read with one fixed client, which identifies
+// them: two such clients never share what they read.
+func projectsCredentialOf(ctx context.Context, reader projectsReader) projectsCredential {
+	if info, ok := ghcontext.GetTokenInfo(ctx); ok && info != nil && info.Token != "" {
+		sum := sha256.Sum256([]byte(info.Token))
+		return projectsCredential{token: hex.EncodeToString(sum[:8])}
 	}
-	sum := sha256.Sum256([]byte(info.Token))
-	return hex.EncodeToString(sum[:8])
+	if fixed, ok := reader.(interface{ graphQLClient() *githubv4.Client }); ok {
+		return projectsCredential{client: fixed.graphQLClient()}
+	}
+	return projectsCredential{}
 }

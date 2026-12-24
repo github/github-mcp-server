@@ -9,10 +9,13 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
+	"github.com/shurcooL/githubv4"
 )
 
 const (
@@ -37,22 +40,36 @@ const (
 	projectsIndexLag = 30 * time.Second
 	// projectsMaxLog is how many changes a tracker retains for cursors to read.
 	projectsMaxLog = 1000
-	// projectsMaxTrackers and projectsTrackerIdle bound how many projects are
-	// tracked at once and for how long without a poll.
-	projectsMaxTrackers = 128
-	projectsTrackerIdle = 15 * time.Minute
+	// projectsMaxTrackers bounds how many projects are tracked at once by the
+	// process, projectsMaxTrackersPerCredential how many of them one credential
+	// may hold, and projectsTrackerIdle how long a tracker lives without a poll.
+	// The per-credential bound keeps one caller, however many projects it asks
+	// about, from pushing another caller's trackers out.
+	projectsMaxTrackers              = 128
+	projectsMaxTrackersPerCredential = 64
+	projectsTrackerIdle              = 15 * time.Minute
 
 	projectItemTypeDraft = "DRAFT_ISSUE"
 )
 
-// projectTrackerKey identifies what is tracked. The principal is part of it so
+// projectsCredential identifies who a read is made as, without keeping a
+// token. A request that carries a token is identified by a digest of it. A
+// reader built over a fixed client, as stdio and embedders have, is identified
+// by that client: it is one credential, and holding it in the key keeps its
+// address from being reused by another client while it is tracked.
+type projectsCredential struct {
+	token  string
+	client *githubv4.Client
+}
+
+// projectTrackerKey identifies what is tracked. The credential is part of it so
 // that a project is only ever read for, and its changes only ever served to, a
 // caller that can read it: every read is made with the caller's own token, and
 // what one credential read is never handed to another.
 type projectTrackerKey struct {
-	principal string
-	owner     string
-	number    int
+	credential projectsCredential
+	owner      string
+	number     int
 }
 
 // projectTrackers holds the trackers of a process. Poll state of an HTTP
@@ -68,7 +85,9 @@ func newProjectTrackers() *projectTrackers {
 }
 
 // get returns the tracker for a key, creating it when there is none, and
-// forgets trackers that have been idle or that exceed the bound.
+// forgets trackers that have been idle. A new tracker may take the place of
+// another: of the same credential's once it holds its share, otherwise of the
+// credential that holds the most.
 func (r *projectTrackers) get(key projectTrackerKey, now time.Time) *projectTracker {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -79,22 +98,73 @@ func (r *projectTrackers) get(key projectTrackerKey, now time.Time) *projectTrac
 	}
 	t, ok := r.byKey[key]
 	if !ok {
-		if len(r.byKey) >= projectsMaxTrackers {
-			var oldest projectTrackerKey
-			var at time.Time
-			first := true
-			for k, candidate := range r.byKey {
-				if first || candidate.usedAt.Before(at) {
-					oldest, at, first = k, candidate.usedAt, false
-				}
-			}
-			delete(r.byKey, oldest)
-		}
+		r.makeRoom(key.credential)
 		t = &projectTracker{epoch: newProjectEpoch()}
 		r.byKey[key] = t
 	}
 	t.usedAt = now
 	return t
+}
+
+// makeRoom frees a place for a tracker of a credential. It is called with the
+// registry locked. Trackers are made before GitHub has said whether the project
+// can be read, so a credential asking about many projects, readable or not,
+// only ever replaces its own trackers; it can replace another's only while it
+// holds fewer than the credential it takes from.
+func (r *projectTrackers) makeRoom(credential projectsCredential) {
+	held := map[projectsCredential]int{}
+	for k := range r.byKey {
+		held[k.credential]++
+	}
+	victim := credential
+	switch {
+	case held[credential] >= projectsMaxTrackersPerCredential:
+	case len(r.byKey) < projectsMaxTrackers:
+		return
+	default:
+		most := 0
+		for c, n := range held {
+			if n > most {
+				victim, most = c, n
+			}
+		}
+	}
+	var oldest projectTrackerKey
+	var at time.Time
+	first := true
+	for k, t := range r.byKey {
+		if k.credential == victim && (first || t.usedAt.Before(at)) {
+			oldest, at, first = k, t.usedAt, false
+		}
+	}
+	if !first {
+		delete(r.byKey, oldest)
+	}
+}
+
+// answersFromMemory reports whether a poll of a project, by any credential,
+// would be answered from what a tracker already holds rather than by reading
+// GitHub: within the probe interval, or, for item events, before the items may
+// be read again. Webhook forwarding must not take such a poll for a read of
+// GitHub, because it would then treat a delivery as handled that no read has
+// seen. Nor may it answer item events without the tracker while the tracker has
+// a follow-up read of the items to make, which only a poll can trigger.
+func (r *projectTrackers) answersFromMemory(owner string, number int, needItems bool, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, t := range r.byKey {
+		if !strings.EqualFold(k.owner, owner) || k.number != number {
+			continue
+		}
+		view := t.view.Load()
+		if view == nil {
+			continue
+		}
+		if now.Sub(view.probedAt) < projectsProbeInterval || (needItems && (view.settling || now.Before(view.refreshAfter))) {
+			return true
+		}
+	}
+	return false
 }
 
 func newProjectEpoch() string {
@@ -131,17 +201,39 @@ type projectTracker struct {
 	log  []projectLogEntry
 
 	snap *projectSnapshot
+	// probe is what the last read of GitHub returned, nil when the project was
+	// not readable. A poll that falls within the probe interval works from it,
+	// so that what one event type's poll read is available to the others.
+	probe *projectProbe
 	// missingSeen records that the project was not readable at an earlier read,
 	// so that its appearance is reported as creation.
 	missingSeen bool
 	gone        bool
-	goneSeq     uint64
+	// goneSeq is the sequence number of the removal that made the project gone,
+	// zero while it is not gone or the removal is not yet logged.
+	goneSeq uint64
 
 	lastProbe   time.Time
 	nextRefresh time.Time
 	// recheck asks for one more read of what changed in the last, because
 	// timestamps have one-second resolution and the item list lags changes.
 	recheck bool
+
+	// view is what forwarding may know of the tracker without waiting for a poll
+	// that is reading GitHub.
+	view atomic.Pointer[projectTrackerView]
+}
+
+// projectTrackerView is a tracker's state as webhook forwarding needs it.
+type projectTrackerView struct {
+	probedAt time.Time
+	// refreshAfter is when the project's items may next be read, zero while
+	// they have not been read at all.
+	refreshAfter time.Time
+	// settling reports that the last read of the items found changes, or that the
+	// project moved beyond what the list showed, so that the tracker will read
+	// them once more.
+	settling bool
 }
 
 // projectSnapshot is what was last read of a project.
@@ -155,12 +247,17 @@ type projectSnapshot struct {
 	template         bool
 	itemCount        int
 	statusUpdates    []projectStatusUpdate
+	// statusUpdatesCut reports that the project has more status updates than
+	// the newest ones that are read.
+	statusUpdatesCut bool
 
 	// items and order are nil until the project's items are first read, which
 	// happens only for events that report them.
 	items  map[string]*projectItemSnap
 	order  []string
 	readme [sha256.Size]byte
+	// observedAt is when the items were last read.
+	observedAt time.Time
 }
 
 type projectItemSnap struct {
@@ -182,24 +279,49 @@ type projectWalk struct {
 	pages  int
 }
 
-// sync brings the tracker up to date with GitHub, reading it only when the last
-// read is older than projectsProbeInterval. Changes it observes are appended to
-// the log even when a later step fails, so that they are not lost.
+// sync brings the tracker up to date with GitHub. It reads the project only
+// when the last read is older than projectsProbeInterval, but the items are
+// brought up to date from the last read whenever an item event asks for it, so
+// that a poll for one event type never keeps another's changes from being
+// found. Changes it observes are appended to the log even when a later step
+// fails, so that they are not lost.
 func (t *projectTracker) sync(ctx context.Context, reader projectsReader, args ProjectsV2Args, now time.Time, needItems bool) error {
-	itemsPending := needItems && t.snap != nil && t.snap.items == nil
-	if !t.lastProbe.IsZero() && now.Sub(t.lastProbe) < projectsProbeInterval && !itemsPending {
+	var changes []events.Occurrence
+	defer func() {
+		t.commit(changes)
+		t.publishView()
+	}()
+
+	if t.lastProbe.IsZero() || now.Sub(t.lastProbe) >= projectsProbeInterval {
+		probe, err := reader.probe(ctx, args.Owner, args.ProjectNumber)
+		if err != nil {
+			return projectsAPIError("reading project", err)
+		}
+		t.lastProbe, t.probe = now, probe
+		changes = t.applyProbe(probe, now, changes)
+	}
+
+	probe := t.probe
+	if !needItems || probe == nil {
 		return nil
 	}
-
-	var changes []events.Occurrence
-	defer func() { t.commit(changes) }()
-
-	probe, err := reader.probe(ctx, args.Owner, args.ProjectNumber)
-	if err != nil {
-		return projectsAPIError("reading project", err)
+	if probe.ItemCount > projectsMaxItems {
+		return events.ResourceExhausted("the project has too many items to watch for item changes", "projectItems", projectsMaxItems)
 	}
-	t.lastProbe = now
+	if t.snap.items == nil {
+		return t.baselineItems(ctx, reader, args, probe, now)
+	}
+	if !t.itemsOutstanding() || now.Before(t.nextRefresh) {
+		return nil
+	}
+	refreshed, err := t.refresh(ctx, reader, args, probe, now)
+	changes = append(changes, refreshed...)
+	return err
+}
 
+// applyProbe takes in a read of the project: its appearance, loss and return,
+// and what changed in it that the cheap read shows.
+func (t *projectTracker) applyProbe(probe *projectProbe, now time.Time, changes []events.Occurrence) []events.Occurrence {
 	if probe == nil {
 		switch {
 		case t.snap != nil && !t.gone:
@@ -208,7 +330,7 @@ func (t *projectTracker) sync(ctx context.Context, reader projectsReader, args P
 		case t.snap == nil:
 			t.missingSeen = true
 		}
-		return nil
+		return changes
 	}
 
 	switch {
@@ -219,30 +341,33 @@ func (t *projectTracker) sync(ctx context.Context, reader projectsReader, args P
 			t.missingSeen = false
 		}
 	case t.gone:
-		changes = append(changes, projectOccurrence(probe.ID, ProjectActionRestored, probe.UpdatedAt, 0, 0, nil))
-		t.gone = false
+		// Regaining access does not move the project's own timestamp, so the
+		// restoration is stamped with when it was seen, as a removal is.
+		changes = append(changes, projectOccurrence(probe.ID, ProjectActionRestored, now, 0, 0, nil))
+		t.gone, t.goneSeq = false, 0
 		t.snap = snapshotOfProject(probe)
 	default:
 		changes = t.diffProject(probe, changes)
 		changes = t.diffStatusUpdates(probe, changes)
 	}
+	return changes
+}
 
-	if !needItems {
-		return nil
+// itemsOutstanding reports that the project has changed since its items were
+// last read, or that the last read of them asked for another.
+func (t *projectTracker) itemsOutstanding() bool {
+	if t.snap == nil || t.snap.items == nil || t.probe == nil {
+		return false
 	}
-	if probe.ItemCount > projectsMaxItems {
-		return events.ResourceExhausted("the project has too many items to watch for item changes", "projectItems", projectsMaxItems)
+	return t.recheck || !t.probe.UpdatedAt.Equal(t.snap.updatedAt) || t.probe.ItemCount != t.snap.itemCount
+}
+
+func (t *projectTracker) publishView() {
+	view := &projectTrackerView{probedAt: t.lastProbe}
+	if t.snap != nil && t.snap.items != nil {
+		view.refreshAfter, view.settling = t.nextRefresh, t.recheck
 	}
-	if t.snap.items == nil {
-		return t.baselineItems(ctx, reader, args, probe, now)
-	}
-	if (probe.UpdatedAt.Equal(t.snap.updatedAt) && probe.ItemCount == t.snap.itemCount && !t.recheck) || now.Before(t.nextRefresh) {
-		return nil
-	}
-	var refreshed []events.Occurrence
-	refreshed, err = t.refresh(ctx, reader, args, probe, now)
-	changes = append(changes, refreshed...)
-	return err
+	t.view.Store(view)
 }
 
 func snapshotOfProject(p *projectProbe) *projectSnapshot {
@@ -256,6 +381,7 @@ func snapshotOfProject(p *projectProbe) *projectSnapshot {
 		template:         p.Template,
 		itemCount:        p.ItemCount,
 		statusUpdates:    p.StatusUpdates,
+		statusUpdatesCut: p.StatusUpdateCount > len(p.StatusUpdates),
 	}
 }
 
@@ -337,11 +463,21 @@ func (t *projectTracker) diffProject(p *projectProbe, changes []events.Occurrenc
 // one that is gone from a window that still reaches back to it was deleted.
 // Status updates do not change the project's own timestamp, so this runs on
 // every read.
+//
+// Only the newest updates are read, so what enters or leaves the window is not
+// always a creation or a deletion: deleting one of them brings an older update
+// into view, and a new one pushes the oldest out. Such updates are told apart
+// by creation time against the edge of the window, and one that shares its
+// creation time with the edge cannot be, so it is not reported.
 func (t *projectTracker) diffStatusUpdates(p *projectProbe, changes []events.Occurrence) []events.Occurrence {
 	s := t.snap
 	previous := make(map[string]projectStatusUpdate, len(s.statusUpdates))
 	for _, u := range s.statusUpdates {
 		previous[u.NodeID] = u
+	}
+	var previousEdge time.Time
+	if s.statusUpdatesCut && len(s.statusUpdates) > 0 {
+		previousEdge = s.statusUpdates[len(s.statusUpdates)-1].CreatedAt
 	}
 	current := make(map[string]struct{}, len(p.StatusUpdates))
 	for _, u := range p.StatusUpdates {
@@ -349,24 +485,28 @@ func (t *projectTracker) diffStatusUpdates(p *projectProbe, changes []events.Occ
 		old, known := previous[u.NodeID]
 		switch {
 		case !known:
+			if s.statusUpdatesCut && !u.CreatedAt.After(previousEdge) {
+				// Older than the window reached: it was there all along.
+				continue
+			}
 			changes = append(changes, statusUpdateOccurrence(s.id, ProjectStatusUpdateActionCreated, u, u.CreatedAt, u.CreatedAt))
 		case !old.UpdatedAt.Equal(u.UpdatedAt):
 			changes = append(changes, statusUpdateOccurrence(s.id, ProjectStatusUpdateActionEdited, u, u.UpdatedAt, u.UpdatedAt))
 		}
 	}
-	windowFull := len(p.StatusUpdates) >= projectStatusUpdateWindow && p.StatusUpdateCount > len(p.StatusUpdates)
+	windowCut := p.StatusUpdateCount > len(p.StatusUpdates) && len(p.StatusUpdates) > 0
 	for _, old := range s.statusUpdates {
 		if _, still := current[old.NodeID]; still {
 			continue
 		}
-		// An update missing from a full window may only have been pushed out
-		// of it by newer ones.
-		if windowFull && old.CreatedAt.Before(p.StatusUpdates[len(p.StatusUpdates)-1].CreatedAt) {
+		// An update missing from a window that is cut may only have been pushed
+		// out of it by newer ones.
+		if windowCut && !old.CreatedAt.After(p.StatusUpdates[len(p.StatusUpdates)-1].CreatedAt) {
 			continue
 		}
 		changes = append(changes, statusUpdateOccurrence(s.id, ProjectStatusUpdateActionDeleted, old, old.UpdatedAt, t.lastProbe))
 	}
-	s.statusUpdates = p.StatusUpdates
+	s.statusUpdates, s.statusUpdatesCut = p.StatusUpdates, p.StatusUpdateCount > len(p.StatusUpdates)
 	return changes
 }
 
@@ -429,7 +569,8 @@ func (t *projectTracker) baselineItems(ctx context.Context, reader projectsReade
 		items[id] = &projectItemSnap{id: info.ID, typ: info.Type, createdAt: info.CreatedAt, updatedAt: info.UpdatedAt, values: details[id].Values}
 	}
 	t.snap.items, t.snap.order, t.snap.readme = items, walk.order, walk.readme
-	t.snap.updatedAt, t.snap.itemCount = probe.UpdatedAt, probe.ItemCount
+	t.snap.updatedAt, t.snap.itemCount, t.snap.observedAt = probe.UpdatedAt, probe.ItemCount, now
+	t.recheck = false
 	t.nextRefresh = now.Add(projectsRefreshGap(walk.pages))
 	return nil
 }
@@ -447,6 +588,18 @@ func (t *projectTracker) refresh(ctx context.Context, reader projectsReader, arg
 		return nil, err
 	}
 	prev := t.snap
+	// An item that is listed but unknown to the snapshot is either new or was
+	// archived before it was last looked for. It is told apart by when it was
+	// created against when the items were last read, not against the project's
+	// own timestamp, which is when the project last changed and may be long
+	// before it was read.
+	seenUntil := prev.updatedAt
+	if prev.observedAt.After(seenUntil) {
+		seenUntil = prev.observedAt
+	}
+	// The project has moved on since the items were last read, so a change may
+	// be in it that the item list has not caught up with.
+	moved := !probe.UpdatedAt.Equal(prev.updatedAt) || probe.ItemCount != prev.itemCount
 
 	var fetch []string
 	for _, id := range walk.order {
@@ -491,7 +644,7 @@ func (t *projectTracker) refresh(ctx context.Context, reader projectsReader, arg
 			snap := &projectItemSnap{id: info.ID, typ: info.Type, createdAt: info.CreatedAt, updatedAt: info.UpdatedAt, values: detail.Values, recheck: true}
 			next[id] = snap
 			changed = true
-			if info.CreatedAt.Before(prev.updatedAt.Add(-projectsIndexLag)) {
+			if info.CreatedAt.Before(seenUntil.Add(-projectsIndexLag)) {
 				// Created before the project was last read, and not seen since:
 				// an item archived before it was first watched and restored.
 				changes = append(changes,
@@ -572,8 +725,8 @@ func (t *projectTracker) refresh(ctx context.Context, reader projectsReader, arg
 	}
 
 	prev.items, prev.order, prev.readme = next, walk.order, walk.readme
-	prev.updatedAt, prev.itemCount = probe.UpdatedAt, probe.ItemCount
-	t.recheck = changed
+	prev.updatedAt, prev.itemCount, prev.observedAt = probe.UpdatedAt, probe.ItemCount, now
+	t.recheck = changed || moved
 	t.nextRefresh = now.Add(projectsRefreshGap(walk.pages))
 	return changes, nil
 }

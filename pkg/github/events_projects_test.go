@@ -14,6 +14,7 @@ import (
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -472,6 +473,79 @@ func TestProjectsV2ItemTheListingLagsBehindIsStillAdded(t *testing.T) {
 	}}, got, "once the listing catches up the change is reported as it was")
 }
 
+func TestProjectsV2ChangeTheListingLagsBehindIsFoundWithoutAnotherChange(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	existing := h.fx.addItem("ISSUE")
+	h.fx.advance(time.Minute)
+	lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
+
+	// The project's timestamp has moved but the listing does not show the item
+	// yet, and the count the project reports has not moved either.
+	h.fx.itemCount = 1
+	got := h.change(func() {
+		h.fx.setValue(existing, fixturePriorityField)
+		existing.hidden = true
+	}, lifecycle)
+	assert.Equal(t, [][]string{{}}, got)
+
+	// Nothing else about the project changes, which is all that a poll can see,
+	// yet the change is found because the read that missed it is repeated.
+	got = h.change(func() { existing.hidden = false }, lifecycle)
+	assert.Equal(t, [][]string{{fmt.Sprintf("field_set item=%d field=901 status=false", existing.id)}}, got)
+	assert.Equal(t, []string{}, lifecycle.seen())
+}
+
+func TestProjectsV2ItemRestoredLongAfterItWasArchivedIsNotAddedWhateverTheProjectsTimestamp(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	h.fx.advance(time.Hour)
+	item := h.fx.addItem("ISSUE")
+	h.fx.advance(5 * time.Second)
+	h.fx.archive(item)
+
+	// The project's timestamp is that of the archiving, a few seconds after the
+	// item was created, and long before the project is first watched.
+	h.fx.advance(2 * time.Hour)
+	lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
+	itemEvents := h.subscribe(EventProjectsV2ItemChanged)
+
+	got := h.change(func() { h.fx.unarchive(item) }, lifecycle, itemEvents)
+	assert.Equal(t, [][]string{
+		{fmt.Sprintf("item_updated item=%d", item.id)},
+		{fmt.Sprintf("item.restored item=%d", item.id)},
+	}, got)
+}
+
+func TestProjectsV2PollingOneEventNeverHidesAnotherEventsChanges(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	item := h.fx.addItem("ISSUE")
+	h.fx.advance(time.Minute)
+	lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
+	statusUpdates := h.subscribe(EventProjectsV2StatusUpdateChanged)
+
+	// The status update poll makes the read of the day, which is then within the
+	// probe interval of the item event's poll.
+	h.fx.advance(6 * time.Second)
+	h.fx.setValue(item, fixturePriorityField)
+	probes := h.fx.probes
+	assert.Equal(t, []string{}, statusUpdates.seen())
+	assert.Equal(t, []string{fmt.Sprintf("field_set item=%d field=901 status=false", item.id)}, lifecycle.seen())
+	assert.Equal(t, probes+1, h.fx.probes, "and it is the only read of the project")
+
+	// Status updates polled more often than the probe interval, as the client of
+	// a busy project does, do not keep the project's items from being read.
+	for range 4 {
+		h.fx.advance(3 * time.Second)
+		statusUpdates.seen()
+	}
+	h.fx.setValue(item, fixtureStatusField)
+	h.fx.advance(6 * time.Second)
+	statusUpdates.seen()
+	assert.Equal(t, []string{fmt.Sprintf("field_set item=%d field=900 status=true", item.id)}, lifecycle.seen())
+}
+
 func TestProjectsV2ProjectChangesAreReported(t *testing.T) {
 	t.Parallel()
 	h := newProjectsHarness(t)
@@ -538,6 +612,47 @@ func TestProjectsV2StatusUpdatePushedOutOfTheWindowIsNotDeleted(t *testing.T) {
 	assert.Equal(t, [][]string{{"status_update.created " + id + " AT_RISK"}}, got, "the oldest update leaving the window is not a deletion")
 }
 
+func TestProjectsV2DeletingAStatusUpdateDoesNotCreateAnOlderOne(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	var ids []string
+	for range projectStatusUpdateWindow + 2 {
+		h.fx.advance(time.Minute)
+		ids = append(ids, h.fx.postStatusUpdate("ON_TRACK"))
+	}
+	h.fx.advance(time.Minute)
+	statusUpdates := h.subscribe(EventProjectsV2StatusUpdateChanged)
+
+	newest := ids[len(ids)-1]
+	got := h.change(func() { h.fx.deleteStatusUpdate(newest) }, statusUpdates)
+	assert.Equal(t, [][]string{{"status_update.deleted " + newest + " ON_TRACK"}}, got,
+		"the older update that comes into view was there all along, it was not created")
+
+	var created string
+	got = h.change(func() { created = h.fx.postStatusUpdate("AT_RISK") }, statusUpdates)
+	assert.Equal(t, [][]string{{"status_update.created " + created + " AT_RISK"}}, got, "creations are still reported once the window has shifted")
+}
+
+func TestProjectsV2StatusUpdatesCreatedInTheSameSecondAreNotTakenForDeleted(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	for i := range projectStatusUpdateWindow {
+		if i != 1 {
+			h.fx.advance(time.Second)
+		}
+		h.fx.postStatusUpdate("ON_TRACK")
+	}
+	h.fx.advance(time.Minute)
+	statusUpdates := h.subscribe(EventProjectsV2StatusUpdateChanged)
+
+	// The oldest update leaves the window, and shares its creation second with
+	// the one that is now the oldest in it, so that it cannot be told from a
+	// deletion by time.
+	var id string
+	got := h.change(func() { id = h.fx.postStatusUpdate("AT_RISK") }, statusUpdates)
+	assert.Equal(t, [][]string{{"status_update.created " + id + " AT_RISK"}}, got)
+}
+
 func TestProjectsV2ProjectRemovedAndRestored(t *testing.T) {
 	t.Parallel()
 	h := newProjectsHarness(t)
@@ -564,6 +679,29 @@ func TestProjectsV2ProjectRemovedAndRestored(t *testing.T) {
 	h.fx.touch()
 	assert.Equal(t, []string{"restored"}, lifecycle.seen(), "a project that becomes readable again is restored")
 	assert.Equal(t, []string{}, itemEvents.seen())
+}
+
+func TestProjectsV2ProjectCanBeRemovedAndRestoredRepeatedly(t *testing.T) {
+	t.Parallel()
+	h := newProjectsHarness(t)
+	h.fx.addItem("ISSUE")
+	h.fx.advance(time.Minute)
+	lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
+
+	// Regaining access does not change the project's own timestamp.
+	for round := 1; round <= 3; round++ {
+		h.fx.advance(10 * time.Minute)
+		h.fx.missing = true
+		assert.Equal(t, []string{"removed"}, lifecycle.seen(), "removal %d", round)
+		_, err := lifecycle.pollErr(0, 0)
+		code, _ := rpcCode(t, err)
+		assert.Equal(t, int64(events.CodeNotFound), code, "once reported, removal %d ends the subscription's view of the project", round)
+
+		h.fx.advance(10 * time.Minute)
+		h.fx.missing = false
+		got := describeProjectEvents(lifecycle.poll(0, time.Minute).Events)
+		assert.Equal(t, []string{"restored"}, got, "restoration %d is reported, and is recent whatever the project's timestamp says", round)
+	}
 }
 
 func TestProjectsV2ProjectCreatedWhileWatched(t *testing.T) {
@@ -853,52 +991,137 @@ func TestProjectsV2BatchesAndAgeLimits(t *testing.T) {
 	})
 }
 
+// fixedClientReader is a reader over one GraphQL client, as stdio and embedders
+// have, which carry no token in the context of their polls.
+type fixedClientReader struct {
+	*projectsFixture
+	client *githubv4.Client
+}
+
+func (r fixedClientReader) graphQLClient() *githubv4.Client { return r.client }
+
+type projectsTestWho struct{}
+
 func TestProjectsV2NeverSharesWhatOneCredentialReadWithAnother(t *testing.T) {
 	t.Parallel()
-	allowed, denied := newProjectsFixture(), newProjectsFixture()
-	denied.missing = true
-	item := allowed.addItem("ISSUE")
-	allowed.advance(time.Minute)
+	for _, mode := range []string{"tokens", "fixed clients"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			allowed, denied := newProjectsFixture(), newProjectsFixture()
+			denied.missing = true
+			item := allowed.addItem("ISSUE")
+			allowed.advance(time.Minute)
 
-	trackers := newProjectTrackers()
-	now := func() time.Time { return allowed.now }
-	source := newProjectsEventSource(func(ctx context.Context) (projectsReader, error) {
-		info, _ := ghcontext.GetTokenInfo(ctx)
-		if info != nil && info.Token == "can-read" {
-			return allowed, nil
-		}
-		denied.now = allowed.now
-		return denied, nil
-	}, trackers, now)
-	h := &projectsHarness{t: t, fx: allowed, trackers: trackers, source: source, registry: projectsRegistry(t, source.backends())}
+			clients := map[string]*githubv4.Client{"can-read": githubv4.NewClient(nil), "cannot-read": githubv4.NewClient(nil)}
+			trackers := newProjectTrackers()
+			source := newProjectsEventSource(func(ctx context.Context) (projectsReader, error) {
+				who, _ := ctx.Value(projectsTestWho{}).(string)
+				fx := denied
+				if who == "can-read" {
+					fx = allowed
+				} else {
+					denied.now = allowed.now
+				}
+				return fixedClientReader{projectsFixture: fx, client: clients[who]}, nil
+			}, trackers, func() time.Time { return allowed.now })
+			h := &projectsHarness{t: t, fx: allowed, trackers: trackers, source: source, registry: projectsRegistry(t, source.backends())}
 
-	reader := h.subscribeAs(ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: "can-read"}), EventProjectsV2LifecycleChanged)
-	outsider := h.subscribeAs(ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: "cannot-read"}), EventProjectsV2LifecycleChanged)
+			as := func(who string) context.Context {
+				ctx := context.WithValue(context.Background(), projectsTestWho{}, who)
+				if mode == "tokens" {
+					ctx = ghcontext.WithTokenInfo(ctx, &ghcontext.TokenInfo{Token: who})
+				}
+				return ctx
+			}
+			reader := h.subscribeAs(as("can-read"), EventProjectsV2LifecycleChanged)
+			outsider := h.subscribeAs(as("cannot-read"), EventProjectsV2LifecycleChanged)
 
-	allowed.advance(6 * time.Second)
-	allowed.setValue(item, fixturePriorityField)
-	assert.Equal(t, []string{fmt.Sprintf("field_set item=%d field=901 status=false", item.id)}, reader.seen())
-	assert.Equal(t, []string{}, outsider.seen(), "a caller that cannot read the project is told nothing of it")
-	assert.Positive(t, denied.probes, "access is checked with the caller's own credential")
-	assert.Len(t, trackers.byKey, 2, "each credential has its own tracker")
-	for key := range trackers.byKey {
-		assert.NotContains(t, key.principal, "can-read", "credentials are not kept")
+			allowed.advance(6 * time.Second)
+			allowed.setValue(item, fixturePriorityField)
+			assert.Equal(t, []string{fmt.Sprintf("field_set item=%d field=901 status=false", item.id)}, reader.seen())
+			assert.Equal(t, []string{}, outsider.seen(), "a caller that cannot read the project is told nothing of it")
+			assert.Positive(t, denied.probes, "access is checked with the caller's own credential")
+			assert.Len(t, trackers.byKey, 2, "each credential has its own tracker")
+			for key := range trackers.byKey {
+				assert.NotContains(t, key.credential.token, "can-read", "credentials are not kept")
+				if mode == "tokens" {
+					assert.NotEmpty(t, key.credential.token)
+					assert.Nil(t, key.credential.client)
+				} else {
+					assert.Empty(t, key.credential.token)
+					assert.NotNil(t, key.credential.client, "a connection without a token is told apart by its client")
+				}
+			}
+		})
 	}
 }
 
 func TestProjectsV2TrackersAreBounded(t *testing.T) {
 	t.Parallel()
-	trackers := newProjectTrackers()
-	now := projectsTestEpoch
-	for i := range projectsMaxTrackers + 10 {
-		now = now.Add(time.Second)
-		trackers.get(projectTrackerKey{owner: "o", number: i + 1}, now)
+	credential := func(name string) projectsCredential { return projectsCredential{token: name} }
+	key := func(c projectsCredential, number int) projectTrackerKey {
+		return projectTrackerKey{credential: c, owner: "o", number: number}
 	}
-	assert.Len(t, trackers.byKey, projectsMaxTrackers)
-	assert.NotContains(t, trackers.byKey, projectTrackerKey{owner: "o", number: 1}, "the least recently used goes first")
+	held := func(trackers *projectTrackers, c projectsCredential) int {
+		n := 0
+		for k := range trackers.byKey {
+			if k.credential == c {
+				n++
+			}
+		}
+		return n
+	}
 
-	trackers.get(projectTrackerKey{owner: "fresh", number: 1}, now.Add(projectsTrackerIdle+time.Second))
-	assert.Len(t, trackers.byKey, 1, "idle trackers are forgotten")
+	t.Run("a credential replaces its own least recently used", func(t *testing.T) {
+		trackers := newProjectTrackers()
+		now := projectsTestEpoch
+		for i := range projectsMaxTrackersPerCredential + 10 {
+			now = now.Add(time.Second)
+			trackers.get(key(credential("a"), i+1), now)
+		}
+		assert.Equal(t, projectsMaxTrackersPerCredential, held(trackers, credential("a")))
+		assert.NotContains(t, trackers.byKey, key(credential("a"), 1), "the least recently used goes first")
+		assert.Contains(t, trackers.byKey, key(credential("a"), projectsMaxTrackersPerCredential+10))
+	})
+
+	t.Run("asking about many projects cannot push out another credential's", func(t *testing.T) {
+		trackers := newProjectTrackers()
+		now := projectsTestEpoch
+		victim := key(credential("victim"), 1)
+		trackers.get(victim, now)
+		for i := range 4 * projectsMaxTrackers {
+			now = now.Add(time.Second)
+			trackers.get(key(credential("attacker"), i+1), now)
+		}
+		assert.Contains(t, trackers.byKey, victim)
+		assert.Equal(t, projectsMaxTrackersPerCredential, held(trackers, credential("attacker")))
+	})
+
+	t.Run("a full process gives up the share of the credential holding the most", func(t *testing.T) {
+		trackers := newProjectTrackers()
+		now := projectsTestEpoch
+		for c, n := range map[string]int{"big": projectsMaxTrackersPerCredential, "middle": 50, "small": projectsMaxTrackers - projectsMaxTrackersPerCredential - 50} {
+			for i := range n {
+				now = now.Add(time.Second)
+				trackers.get(key(credential(c), i+1), now)
+			}
+		}
+		require.Len(t, trackers.byKey, projectsMaxTrackers)
+
+		now = now.Add(time.Second)
+		trackers.get(key(credential("newcomer"), 1), now)
+		assert.Len(t, trackers.byKey, projectsMaxTrackers)
+		assert.Equal(t, 1, held(trackers, credential("newcomer")))
+		assert.Equal(t, projectsMaxTrackersPerCredential-1, held(trackers, credential("big")))
+		assert.Equal(t, 50, held(trackers, credential("middle")))
+	})
+
+	t.Run("idle trackers are forgotten", func(t *testing.T) {
+		trackers := newProjectTrackers()
+		trackers.get(key(credential("a"), 1), projectsTestEpoch)
+		trackers.get(key(credential("b"), 1), projectsTestEpoch.Add(projectsTrackerIdle+time.Second))
+		assert.Len(t, trackers.byKey, 1)
+	})
 }
 
 func TestProjectsV2MovedItems(t *testing.T) {

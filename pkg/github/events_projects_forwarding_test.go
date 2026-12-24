@@ -94,6 +94,56 @@ func TestEachKindOfProjectDeliveryWakesSubscriptions(t *testing.T) {
 	}
 }
 
+// forwardProjectsFromTheHarness makes forwarding ask the harness's trackers, on
+// its clock, whether a poll would be answered from memory.
+func forwardProjectsFromTheHarness(t *testing.T, h *projectsHarness, ef *EventForwarding) {
+	t.Helper()
+	target := projectsForwardingTarget(h.trackers, func() time.Time { return h.fx.now })
+	ef.areas = &forwardingCatalog{
+		targets: map[string]forwardedTarget{
+			EventProjectsV2LifecycleChanged:    target,
+			EventProjectsV2ItemChanged:         target,
+			EventProjectsV2StatusUpdateChanged: target,
+		},
+		subjects: []func(webhookforward.Delivery) []string{projectsDeliverySubjects},
+	}
+	h.registry = projectsRegistry(t, ef.Wrap(h.source.backends()))
+}
+
+func TestProjectDeliveriesAreNotSpentOnPollsThatReadNothing(t *testing.T) {
+	t.Parallel()
+	h, ef, _, item := forwardedProjectsHarness(t)
+	forwardProjectsFromTheHarness(t, h, ef)
+	lifecycle := h.subscribe(EventProjectsV2LifecycleChanged)
+	statusUpdates := h.subscribe(EventProjectsV2StatusUpdateChanged)
+
+	// A delivery has the status updates read the project.
+	h.fx.advance(6 * time.Second)
+	ef.onDelivery("fixture", "", projectDelivery("projects_v2_status_update", "created"))
+	assert.Equal(t, []string{}, statusUpdates.seen())
+
+	// A second delivery, for a change made just after that read, finds the
+	// item event's poll within the probe interval, which the project's tracker
+	// answers from what it holds. That is not a read of GitHub, so the delivery
+	// must still be waiting for one.
+	h.fx.advance(time.Second)
+	h.fx.setValue(item, fixturePriorityField)
+	ef.onDelivery("fixture", "", projectDelivery("projects_v2_item", "edited"))
+	assert.Equal(t, []string{}, lifecycle.seen())
+
+	h.fx.advance(5 * time.Second)
+	assert.Equal(t, []string{fmt.Sprintf("field_set item=%d field=901 status=false", item.id)}, lifecycle.seen(),
+		"the change is read at the next poll the tracker answers from GitHub, not at the next reconciliation")
+
+	h.fx.advance(6 * time.Second)
+	assert.Equal(t, []string{}, lifecycle.seen(), "the read that found a change is repeated once, in case the listing lagged")
+
+	h.fx.advance(6 * time.Second)
+	reads := h.fx.probes
+	assert.Equal(t, []string{}, lifecycle.seen())
+	assert.Equal(t, reads, h.fx.probes, "and once the project has settled, polls are covered again")
+}
+
 func TestProjectsAreReadEveryTimeWithoutALink(t *testing.T) {
 	t.Parallel()
 	h, _, link, item := forwardedProjectsHarness(t)
