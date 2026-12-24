@@ -4,11 +4,11 @@ go 1.27.4
 
 require (
 	github.com/go-chi/chi/v5 v5.5.0
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/google/go-github/v92 v92.0.0
 	github.com/google/jsonschema-go v0.4.4
-	github.com/josephburnett/jd/v2 v2.5.0
-	github.com/lithammer/fuzzysearch v1.1.9
+	github.com/josephburnett/jd/v2 v2.5.1
+	github.com/lithammer/fuzzysearch v1.1.10
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/muesli/cache2go v0.0.0-20221011235721-518229cd8021
