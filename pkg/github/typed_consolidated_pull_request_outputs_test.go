@@ -264,11 +264,11 @@ func runTypedPullRequestCases(t *testing.T, session *mcp.ClientSession, schemas 
 }
 
 func TestTypedConsolidatedPullRequestOutputs(t *testing.T) {
-	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","auto_merge":null}`
+	const minimalPR = `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"mergeable_state":"clean","html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"labels":[],"assignees":[],"requested_reviewers":[],"head":{"ref":"feature","sha":"abc"},"base":{"ref":"main","sha":"def"},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","auto_merge":null}`
 	const prRef = `{"id":"0","url":"https://github.com/owner/repo/pull/1"}`
 	cases := []typedPullRequestCase{
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": "1"}, minimalPR},
-		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 4}, `{"number":4,"title":"Enabled","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/4","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`},
+		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 4}, `{"number":4,"title":"Enabled","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/4","labels":[],"assignees":[],"requested_reviewers":[],"auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`},
 		{"pull_request_read", map[string]any{"method": "get", "pullNumber": 3}, `null`},
 		{"pull_request_read", map[string]any{"method": "get_diff", "pullNumber": 1.0}, typedPRDiff},
 		{"pull_request_read", map[string]any{"method": "get_status", "pullNumber": 1}, `{"state":"success","sha":"abc","total_count":1,"statuses":[{"state":"success","context":"ci","target_url":"https://ci"}]}`},
@@ -514,7 +514,7 @@ func TestTypedPullRequestContentParity(t *testing.T) {
 					require.NoError(t, schemas["pull_request_read"].Validate(mustJSONValue(t, result.StructuredContent)))
 				} else {
 					assert.Nil(t, result.StructuredContent)
-					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"auto_merge":null}`, text)
+					assert.Equal(t, `{"number":1,"title":"Subject","body":"body","state":"open","draft":false,"merged":false,"html_url":"https://github.com/owner/repo/pull/1","user":{"login":"octocat"},"labels":[],"assignees":[],"requested_reviewers":[],"auto_merge":null}`, text)
 				}
 			})
 		}
@@ -529,8 +529,8 @@ func TestConsolidatedPullRequestOutputSchemas(t *testing.T) {
 	}{
 		{
 			pullRequestReadOutputSchema(),
-			[]string{`null`, `[]`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":null}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `[{"filename":"f"}]`, `[{"id":1,"html_url":""}]`},
-			[]string{`{}`, `"diff"`, `{"diff":1}`, `[{"unknown":1}]`, `{"number":1}`, `{"number":1,"title":"","state":"unknown","draft":false,"merged":false,"html_url":""}`},
+			[]string{`null`, `[]`, `{"diff":""}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","labels":[],"assignees":[],"requested_reviewers":[],"auto_merge":null}`, `{"number":1,"title":"","state":"","draft":false,"merged":false,"html_url":"","labels":[],"assignees":[],"requested_reviewers":[],"auto_merge":{"merge_method":"squash","enabled_by":"octocat"}}`, `{"state":"","sha":"","total_count":0,"statuses":[]}`, `{"total_count":0,"check_runs":[]}`, `{"review_threads":[],"totalCount":0,"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}`, `[{"filename":"f"}]`, `[{"id":1,"html_url":""}]`},
+			[]string{`{}`, `"diff"`, `{"diff":1}`, `[{"unknown":1}]`, `{"number":1}`, `{"number":1,"title":"","state":"unknown","draft":false,"merged":false,"html_url":"","labels":[],"assignees":[],"requested_reviewers":[],"auto_merge":null}`},
 		},
 		{
 			pullRequestWriteOutputSchema(),
