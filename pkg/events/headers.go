@@ -22,12 +22,11 @@ const (
 
 // ValidateParamHeaders applies the Streamable HTTP rule for arguments that an
 // event's inputSchema marks with x-mcp-header, so an intermediary that routes
-// or applies policy by those headers sees what the poll asks for. An
-// Mcp-Param-{Name} header that is sent must be sent once and agree with the
-// argument it mirrors, directly or in the Base64 sentinel form, and must not
-// be sent for an argument that is absent or null. A violation is a
-// HeaderMismatch error. A header that is not sent is not checked, so a client
-// that does not mirror arguments is still served. Like ValidateNameHeader, it
+// or applies policy by those headers sees what the poll asks for. Each such
+// argument that has a value must be mirrored in an Mcp-Param-{Name} header,
+// sent once and agreeing with the argument, directly or in the Base64
+// sentinel form; no header may be sent for an argument that is absent or
+// null. A violation is a HeaderMismatch error. Like ValidateNameHeader, it
 // applies only to requests the extension serves.
 func ValidateParamHeaders(header http.Header, schema *jsonschema.Schema, arguments json.RawMessage) error {
 	if schema == nil {
@@ -73,6 +72,8 @@ func validateParamHeadersIn(header http.Header, props map[string]*jsonschema.Sch
 func validateParamHeader(header http.Header, name string, raw json.RawMessage, present bool) error {
 	values := header.Values(name)
 	switch {
+	case len(values) == 0 && present:
+		return HeaderMismatch(name + " header is missing for an argument it mirrors")
 	case len(values) == 0:
 		return nil
 	case len(values) > 1:

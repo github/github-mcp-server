@@ -215,14 +215,17 @@ type PollResult struct {
 	// HasMore reports that more events are available now.
 	HasMore bool
 	// NextPoll recommends how long to wait before the next poll. Zero means
-	// at once when HasMore is set and DefaultNextPoll otherwise; a positive
-	// value, such as an upstream's requested interval, applies either way.
+	// at once when HasMore is set and DefaultNextPoll otherwise. A positive
+	// value, such as an upstream's requested interval, also holds back a
+	// backlog: the client is told to wait it out instead of draining, so a
+	// source whose backlog needs no further upstream request leaves it zero.
 	NextPoll time.Duration
 	// Paced reports that a positive NextPoll is only the backend's own pace,
 	// chosen to bound what polling costs, rather than an interval its upstream
-	// asked for, such as X-Poll-Interval or a rate limit's retry. A poller
-	// told of changes some other way, such as by webhook forwarding, may then
-	// read sooner; otherwise it waits NextPoll out.
+	// asked for, such as X-Poll-Interval or a rate limit's retry. A backlog is
+	// then drained at once, and a poller told of changes some other way, such
+	// as by webhook forwarding, may read sooner; otherwise it waits NextPoll
+	// out.
 	Paced bool
 }
 

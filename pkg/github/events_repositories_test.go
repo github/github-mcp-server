@@ -311,9 +311,15 @@ func TestRepositoryFeedPageBoundary(t *testing.T) {
 	first := sub.poll(0, 0)
 	require.Len(t, first.Events, 1)
 	now = now.Add(time.Minute)
-	api.fail(repoEventPath+"/events", pages(`[{"id":"4"},{"id":"3"}]`, `[`+branch+`,{"id":"1"}]`))
+	const latest = `{"id":"4","type":"CreateEvent","payload":{"ref_type":"branch","ref":"latest"},"created_at":"2026-05-01T12:00:04Z"}`
+	api.fail(repoEventPath+"/events", pages(`[`+latest+`,{"id":"3"}]`, `[`+branch+`,{"id":"1"}]`))
 	sub.cursor = baseline
-	assert.Equal(t, ids(first.Events), ids(sub.poll(0, 0).Events))
+	backlog := sub.poll(1, 0)
+	assert.Equal(t, ids(first.Events), ids(backlog.Events))
+	assert.False(t, backlog.HasMore, "resuming needs a second page from GitHub")
+	assert.Equal(t, 2*time.Minute, backlog.NextPoll)
+	now = now.Add(backlog.NextPoll)
+	assertRepoData(t, sub.poll(1, 0), EventBranchCreated, RepositoryEventData{Ref: "refs/heads/latest"})
 }
 
 func TestRepositoryCommitAndPathHistory(t *testing.T) {
@@ -381,8 +387,13 @@ func TestRepositoryCommitAndPathHistory(t *testing.T) {
 		assert.True(t, rewritten.Truncated)
 		assert.Empty(t, rewritten.Events, "resetting to an ancestor adds no commits")
 		api.fail(repoEventPath+"/commits", repoJSON(fmt.Sprintf(`[{"sha":%q}]`, topic)))
-		api.fail(repoEventPath+"/compare/"+base+"..."+topic, status(404))
-		assert.True(t, sub.poll(0, 0).Truncated, "no common ancestor")
+		api.fail(repoEventPath+"/compare/"+base+"..."+topic, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Poll-Interval", "60")
+			status(404)(w, r)
+		})
+		gap := sub.poll(0, 0)
+		assert.True(t, gap.Truncated, "no common ancestor")
+		assert.Equal(t, time.Minute, gap.NextPoll)
 		assert.False(t, sub.poll(0, 0).Truncated, "resume from the observed ref")
 	}
 }
@@ -522,10 +533,14 @@ func TestRepositorySnapshotBoundaries(t *testing.T) {
 	api.fail(path, repoJSON(`[{"id":10}]`))
 	sub = subscribe(t, reg, EventReleaseDeleted, repositoryEventTestArgs())
 	api.fail(path, partial)
-	api.fail(path+"/10", repoJSON(`{"id":10}`))
+	api.fail(path+"/10", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Poll-Interval", "75")
+		repoJSON(`{"id":10}`)(w, r)
+	})
 	out = sub.poll(0, 0)
 	assert.False(t, out.Truncated)
 	assert.Empty(t, out.Events, "being pushed off the first page isn't a deletion")
+	assert.Equal(t, 75*time.Second, out.NextPoll)
 	api.fail(path, repoJSON(`[{"id":21}]`))
 	assertRepoData(t, sub.poll(0, 0), EventReleaseDeleted, RepositoryEventData{ReleaseID: 20})
 
@@ -537,6 +552,11 @@ func TestRepositorySnapshotBoundaries(t *testing.T) {
 	_, err = sub.pollErr(0, 0)
 	code, _ = rpcCode(t, err)
 	assert.Equal(t, int64(events.CodeNotFound), code, "access loss is not deletion")
-	api.fail(path, partial)
-	assertRepoData(t, sub.poll(0, 0), EventReleaseDeleted, RepositoryEventData{ReleaseID: 10})
+	api.fail(path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Poll-Interval", "60")
+		partial(w, r)
+	})
+	out = sub.poll(0, 0)
+	assertRepoData(t, out, EventReleaseDeleted, RepositoryEventData{ReleaseID: 10})
+	assert.Equal(t, time.Minute, out.NextPoll)
 }

@@ -256,7 +256,9 @@ func (p repoPoll) releaseChanges(ctx context.Context, prev repoSnapshot, next *r
 		// A missing repository is not a deleted release. Verify continued
 		// access to the list before reporting the disappearance.
 		if resp.status == http.StatusNotFound && p.event == EventReleaseDeleted && p.request.State != nil {
-			_, err = p.get(ctx, "/releases?per_page=1", repoValidator{}, nil)
+			var list repoResponse
+			list, err = p.get(ctx, "/releases?per_page=1", repoValidator{}, nil)
+			resp.interval = max(resp.interval, list.interval)
 		} else {
 			releases = append(releases, release)
 		}
@@ -304,6 +306,7 @@ func (p repoPoll) releaseChanges(ctx context.Context, prev repoSnapshot, next *r
 				}
 				confirmations--
 				check, err := p.get(ctx, "/releases/"+strconv.FormatInt(id, 10), repoValidator{}, nil)
+				resp.interval = max(resp.interval, check.interval)
 				if check.status != http.StatusNotFound {
 					if err != nil {
 						return resp, nil, false, err

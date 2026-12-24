@@ -105,6 +105,7 @@ func (p repoPoll) compareCommits(ctx context.Context, state repoCommitState, out
 		}
 		path := "/compare/" + state.Base + "..." + state.Head + "?per_page=100&page=" + strconv.Itoa(page)
 		resp, err := p.get(ctx, path, repoValidator{}, &comparison)
+		out.NextPoll = max(out.NextPoll, resp.interval)
 		if err != nil {
 			if resp.status == http.StatusNotFound && state.Skip == 0 {
 				// The ref was just read, but an unrelated history may
@@ -114,7 +115,6 @@ func (p repoPoll) compareCommits(ctx context.Context, state repoCommitState, out
 			}
 			return nil, err
 		}
-		out.NextPoll = max(out.NextPoll, resp.interval)
 		if comparison.Status != "ahead" {
 			out.Truncated = true
 		}

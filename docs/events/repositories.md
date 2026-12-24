@@ -3,7 +3,9 @@
 Enable [MCP events](../feature-flags.md#mcp-events) and the relevant tools, for
 example `--features=events --toolsets=repos,git,stargazers,pull_requests`. These are `poll`
 subscriptions, not tools. All take `owner` and `repo`. Start with a null
-cursor, save each returned cursor, and follow `hasMore` and `nextPollMs`.
+cursor and save each returned cursor. Over Streamable HTTP, send the event
+name in `Mcp-Name` and mirror `owner` and `repo` in the `Mcp-Param-owner`
+and `Mcp-Param-repo` headers.
 
 To wait for commits touching a path, send `events/poll` with:
 
@@ -87,5 +89,7 @@ Creation of a repository is polled without forwarding because a webhook
 cannot be installed before the repository exists. A hint cannot make a
 delayed event appear in GitHub's feed any sooner. When GitHub supplies
 `X-Poll-Interval`, forwarding checks the feed again once the interval
-passes, even without another hint. Clients can drain a cached first page
-immediately; honor a positive `nextPollMs` even when `hasMore` is true.
+passes, even without another hint. When `hasMore` is true, poll again
+immediately, for example to drain a cached first page. If resuming requires
+another request to GitHub and an upstream interval applies, `hasMore` is
+false. Wait `nextPollMs` before polling with the saved cursor.

@@ -289,6 +289,7 @@ scan:
 		if err != nil {
 			return events.PollResult{}, err
 		}
+		out.NextPoll = max(out.NextPoll, batch.interval)
 	}
 	last := state.Anchor
 	for _, item := range slices.Backward(pending) {
