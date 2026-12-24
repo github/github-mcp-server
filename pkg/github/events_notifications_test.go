@@ -243,14 +243,16 @@ func TestInboxUpdatedDrainsABacklogWithRevalidatedReads(t *testing.T) {
 	acctInbox(f, "notifications", items...).pollSecs = 60
 	f.take()
 
+	// GitHub asked pollers to wait, so a backlog is not drained at once: the
+	// poll says there is no more yet and gives the interval, and the rest is
+	// delivered by the polls that follow.
 	var threads []string
-	for {
+	for polls := 1; len(threads) < 5; polls++ {
+		require.Less(t, polls, 5, "the backlog drains within a poll per page of events")
 		out := sub.poll(2, 0)
+		assert.False(t, out.HasMore, "a backlog held back by the interval is not reported as more to read")
+		assert.Equal(t, time.Minute, out.NextPoll)
 		threads = append(threads, notificationThreads(t, out)...)
-		if !out.HasMore {
-			break
-		}
-		require.Less(t, len(threads), 5)
 	}
 	assert.Equal(t, []string{"1", "2", "3", "4", "5"}, threads)
 

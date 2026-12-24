@@ -178,9 +178,17 @@ func TestABacklogKeepsTheIntervalGitHubAsksFor(t *testing.T) {
 	f.list("user/followers", people...).pollSecs = 60
 	f.list("repos/acme/widgets/rulesets/rule-suites", suites...).pollSecs = 60
 
+	// A backlog that needs another read of the list waits for the interval
+	// GitHub asks for: it is reported as not yet available, with that
+	// interval, and the polls that follow deliver the rest.
 	for name, sub := range polls {
-		out := sub.poll(2, 0)
-		assert.True(t, out.HasMore, name)
-		assert.Equal(t, time.Minute, out.NextPoll, "%s: more to read does not override X-Poll-Interval", name)
+		first := sub.poll(2, 0)
+		assert.Len(t, first.Events, 2, name)
+		assert.False(t, first.HasMore, "%s: the backlog is held back, not drained at once", name)
+		assert.Equal(t, time.Minute, first.NextPoll, "%s: more to read does not override X-Poll-Interval", name)
+
+		second := sub.poll(2, 0)
+		assert.Len(t, second.Events, 1, "%s: the rest of the backlog is delivered by the next poll", name)
+		assert.False(t, second.HasMore, name)
 	}
 }
