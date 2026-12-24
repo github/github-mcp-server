@@ -53,10 +53,15 @@ download rejects redirects.
 For private github.com repositories, `get_file_contents` can return GitHub's
 short-lived `download_url` from the Contents API as a download target with
 `credentials: "omit"`. The URL appears only in the extension's `_meta`, never in
-the tool's text or structured content, errors, or server logs. Before it is
-handed out, the server requires an `https` URL on `raw.githubusercontent.com`
-for the requested repository and path, without userinfo or a port, and a file of
-at most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
+the tool's text or structured content or errors, and `--enable-command-logging`
+redacts URL query tokens from the logged copy of each message (the transmitted
+response is unchanged). Before it is
+handed out, the server requires the repository to be explicitly `private`
+(internal or unknown visibility keeps the existing behavior) and an `https` URL
+on `raw.githubusercontent.com` whose complete path is exactly
+`/<canonical owner>/<canonical repo>/<ref>/<file path>` for the repository's
+current name, with no empty or dot segments, userinfo or port, and a file of at
+most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
 fails these checks fall back to the existing behavior or an error; media (LFS)
 hosts are not supported.
 

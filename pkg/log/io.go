@@ -2,9 +2,20 @@ package log
 
 import (
 	"io"
+	"regexp"
 
 	"log/slog"
 )
+
+// tokenQueryPattern matches URL query tokens (such as the temporary token on
+// GitHub download URLs). The value ends at a query separator, a JSON escape or
+// a quote, so it also matches inside JSON-encoded messages.
+var tokenQueryPattern = regexp.MustCompile(`(?i)((?:access_|private_)?token=)[^&"\\\s]+`)
+
+// redactTokens removes URL query tokens from a copy of a message for logging.
+func redactTokens(data []byte) string {
+	return tokenQueryPattern.ReplaceAllString(string(data), "${1}[REDACTED]")
+}
 
 // IOLogger is a wrapper around io.Reader and io.Writer that can be used
 // to log the data being read and written from the underlying streams
@@ -32,7 +43,7 @@ func (l *IOLogger) Read(p []byte) (n int, err error) {
 	}
 	n, err = l.reader.Read(p)
 	if n > 0 {
-		l.logger.Info("[stdin]: received bytes", "count", n, "data", string(p[:n]))
+		l.logger.Info("[stdin]: received bytes", "count", n, "data", redactTokens(p[:n]))
 	}
 	return n, err
 }
@@ -42,7 +53,7 @@ func (l *IOLogger) Write(p []byte) (n int, err error) {
 	if l.writer == nil {
 		return 0, io.ErrClosedPipe
 	}
-	l.logger.Info("[stdout]: sending bytes", "count", len(p), "data", string(p))
+	l.logger.Info("[stdout]: sending bytes", "count", len(p), "data", redactTokens(p))
 	return l.writer.Write(p)
 }
 

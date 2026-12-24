@@ -1137,8 +1137,8 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
 					}
 					if private {
-						if result := signedFileDownload(owner, repo, path, contentsRequestStart, fileContent, successNote); result != nil {
-							return repositoryContentResult(attachIFC(result))
+						if result := signedFileDownload(canonical, ref, path, contentsRequestStart, fileContent, successNote); result != nil {
+							return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(true)))
 						}
 					}
 				}

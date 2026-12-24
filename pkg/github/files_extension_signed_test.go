@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	mcplog "github.com/github/github-mcp-server/v2/pkg/log"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,6 +58,8 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 		{name: "download not declared", flag: true, capability: map[string]any{}, wantLegacy: true},
 		{name: "old protocol", flag: true, capability: capability, protocol: "2025-11-25", wantLegacy: true},
 		{name: "enterprise host", flag: true, capability: capability, baseURL: "https://ghe.example/api/v3/", wantLegacy: true},
+		{name: "internal visibility", flag: true, capability: capability, visibility: "internal", wantLegacy: true},
+		{name: "missing visibility", flag: true, capability: capability, visibility: "missing", wantLegacy: true},
 		{name: "access denied", flag: true, capability: capability, visibility: "denied", wantLegacy: true},
 		{name: "lfs pointer", flag: true, capability: capability, body: lfs, wantLegacy: true},
 		{name: "media host", flag: true, capability: capability, downloadURL: signedTestURL("media.githubusercontent.com"), wantError: true},
@@ -66,6 +70,13 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 		{name: "port", flag: true, capability: capability, downloadURL: signedTestURL("raw.githubusercontent.com:8443"), wantError: true},
 		{name: "other repository", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/owner/repo/", "/owner/other/", 1), wantError: true},
 		{name: "other path", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "secret%20file", "other", 1), wantError: true},
+		{name: "other ref", flag: true, capability: capability, downloadURL: strings.Replace(validURL, signedTestCommit, strings.Repeat("b", 40), 1), wantError: true},
+		{name: "extra leading segment", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/owner/repo/", "/x/owner/repo/", 1), wantError: true},
+		{name: "dot segments", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/docs/", "/docs/../docs/", 1), wantError: true},
+		{name: "encoded dot segments", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/docs/", "/docs/%2e%2e/docs/", 1), wantError: true},
+		{name: "encoded slash", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/docs/secret", "/docs%2Fsecret", 1), wantError: true},
+		{name: "empty segment", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "/docs/", "//docs/", 1), wantError: true},
+		{name: "extra trailing segment", flag: true, capability: capability, downloadURL: strings.Replace(validURL, "?token", "/extra?token", 1), wantError: true},
 		{name: "missing url", flag: true, capability: capability, downloadURL: "-", wantError: true},
 		{name: "oversize", flag: true, capability: capability, size: maxFileDownloadSize + 1, body: "-", wantError: true},
 	}
@@ -134,6 +145,10 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 					switch tc.visibility {
 					case "public":
 						mockResponse(t, http.StatusOK, `{"private":false,"visibility":"public","full_name":"owner/repo"}`)(w, r)
+					case "internal":
+						mockResponse(t, http.StatusOK, `{"private":true,"visibility":"internal","full_name":"owner/repo"}`)(w, r)
+					case "missing":
+						mockResponse(t, http.StatusOK, `{"private":true,"full_name":"owner/repo"}`)(w, r)
 					case "denied":
 						mockResponse(t, http.StatusNotFound, `{"message":"Not Found"}`)(w, r)
 					default:
@@ -209,7 +224,7 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 				expires, err := time.Parse(time.RFC3339, target.ExpiresAt)
 				require.NoError(t, err)
 				// Counted from before the Contents call, minus a margin, never from receipt.
-				assert.False(t, expires.After(requestStart.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin)))
+				assert.False(t, expires.After(requestStart.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin+time.Second)))
 				assert.True(t, expires.After(time.Now()))
 				assert.Less(t, assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin, assumedSignedFileDownloadTTL)
 				assert.NotContains(t, string(encoded), string(content))
@@ -244,7 +259,7 @@ func TestFilesExtensionSignedDownloadOverMCP(t *testing.T) {
 			})(w, r)
 			return
 		}
-		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private"}`)(w, r)
+		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
 	})
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -318,14 +333,14 @@ func TestFilesExtensionSignedDownloadExpiryIgnoresResponseDelay(t *testing.T) {
 	downloadURL := signedTestURL("raw.githubusercontent.com")
 	api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/contents/") {
-			time.Sleep(1500 * time.Millisecond)
+			time.Sleep(3 * time.Second)
 			mockResponse(t, http.StatusOK, &github.RepositoryContent{
 				Name: new("secret file.txt"), Type: new("file"), SHA: &sha,
 				Size: new(len(content)), Content: new(string(content)), DownloadURL: &downloadURL,
 			})(w, r)
 			return
 		}
-		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private"}`)(w, r)
+		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
 	})
 	deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: featureCheckerFor(FeatureFlagFilesExtension)}
 	request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "path": signedTestPath, "sha": signedTestCommit})
@@ -351,8 +366,148 @@ func TestFilesExtensionSignedDownloadExpiryIgnoresResponseDelay(t *testing.T) {
 	require.Len(t, meta.Downloads, 1)
 	expires, err := time.Parse(time.RFC3339, meta.Downloads[0].ExpiresAt)
 	require.NoError(t, err)
-	limit := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin)
+	// One second of slack for whole-second truncation; the 3s delay is larger
+	// than that slack, so a deadline counted from receipt would fail the bound.
+	limit := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin + time.Second)
 	assert.False(t, expires.After(limit), "expiry must be counted from request start")
-	assert.True(t, expires.Before(responseProcessed.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin-time.Second)),
-		"expiry must not be counted from response processing")
+	assert.True(t, responseProcessed.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin).After(limit),
+		"the delay must be long enough to distinguish start from receipt")
+}
+
+func signedTestCall(t *testing.T, api *http.Client, flags ...inventory.FeatureFlag) *mcp.CallToolResult {
+	t.Helper()
+	deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: featureCheckerFor(append(flags, FeatureFlagFilesExtension)...)}
+	request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "path": signedTestPath, "sha": signedTestCommit})
+	request.Params.Meta = mcp.Meta{
+		mcp.MetaKeyProtocolVersion:    inventory.ProtocolVersionMultiRoundTrip,
+		mcp.MetaKeyClientCapabilities: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"download": map[string]any{}}}},
+	}
+	tool := getFileContents(translations.NullTranslationHelper, nil)
+	result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	return result
+}
+
+func signedTestContents(t *testing.T, downloadURL string) http.HandlerFunc {
+	content := []byte("private bytes")
+	sha := gitBlobSHA(content)
+	return func(w http.ResponseWriter, r *http.Request) {
+		mockResponse(t, http.StatusOK, &github.RepositoryContent{
+			Name: new("secret file.txt"), Type: new("file"), SHA: &sha,
+			Size: new(len(content)), Content: new(string(content)), DownloadURL: &downloadURL,
+		})(w, r)
+	}
+}
+
+func TestFilesExtensionSignedDownloadIFCUsesKnownVisibility(t *testing.T) {
+	lookups := 0
+	contents := signedTestContents(t, signedTestURL("raw.githubusercontent.com"))
+	api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/contents/"):
+			contents(w, r)
+		case r.URL.Path == "/repos/owner/repo":
+			lookups++
+			if lookups > 1 {
+				mockResponse(t, http.StatusInternalServerError, `{"message":"unavailable"}`)(w, r)
+				return
+			}
+			mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	result := signedTestCall(t, api, FeatureFlagIFCLabels)
+	require.False(t, result.IsError)
+	assert.Contains(t, result.Meta, filesExtensionID)
+	assert.Equal(t, ifc.LabelGetFileContents(true), result.Meta["ifc"])
+	assert.Equal(t, 1, lookups)
+}
+
+func TestFilesExtensionSignedDownloadRenamedRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		repository string
+		want       bool
+	}{
+		{"canonical name", "new-owner/new-repo", true},
+		{"stale name", "owner/repo", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			downloadURL := "https://raw.githubusercontent.com/" + tc.repository + "/" + signedTestCommit + "/docs/secret%20file.txt?token=" + signedTestToken
+			contents := signedTestContents(t, downloadURL)
+			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "/contents/"):
+					contents(w, r)
+				case r.URL.Path == "/repos/owner/repo":
+					http.Redirect(w, r, "/repositories/123", http.StatusMovedPermanently)
+				case r.URL.Path == "/repositories/123":
+					mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"new-owner/new-repo"}`)(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			result := signedTestCall(t, api)
+			assert.Equal(t, !tc.want, result.IsError)
+			if tc.want {
+				assert.Contains(t, result.Meta, filesExtensionID)
+			} else {
+				assert.NotContains(t, result.Meta, filesExtensionID)
+			}
+		})
+	}
+}
+
+// TestFilesExtensionSignedDownloadCommandLogging runs the response through the
+// real command-logging IOLogger: the log must not hold the token, while the
+// client still receives the URL.
+func TestFilesExtensionSignedDownloadCommandLogging(t *testing.T) {
+	downloadURL := signedTestURL("raw.githubusercontent.com") + "&other=1"
+	contents := signedTestContents(t, downloadURL)
+	api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/contents/") {
+			contents(w, r)
+			return
+		}
+		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
+	})
+	checker := featureCheckerFor(FeatureFlagFilesExtension)
+	deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: checker}
+	inv, err := inventory.NewBuilder().SetTools([]inventory.ServerTool{getFileContents(translations.NullTranslationHelper, nil)}).
+		WithToolsets([]string{"all"}).WithFeatureChecker(checker).Build()
+	require.NoError(t, err)
+	cfg := MCPServerConfig{Version: "test", Translator: translations.NullTranslationHelper, Logger: slog.New(slog.DiscardHandler)}
+	server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+	require.NoError(t, err)
+
+	clientToServerR, clientToServerW := io.Pipe()
+	serverToClientR, serverToClientW := io.Pipe()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	loggedIO := mcplog.NewIOLogger(clientToServerR, serverToClientW, logger)
+	ss, err := server.Connect(context.Background(), &mcp.IOTransport{Reader: loggedIO, Writer: loggedIO}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ss.Close() })
+
+	caps := &mcp.ClientCapabilities{}
+	caps.AddExtension(filesExtensionID, map[string]any{"download": map[string]any{}})
+	client := mcp.NewClient(&mcp.Implementation{Name: "test"}, &mcp.ClientOptions{Capabilities: caps})
+	cs, err := client.Connect(context.Background(), &mcp.IOTransport{Reader: serverToClientR, Writer: clientToServerW}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_file_contents",
+		Arguments: map[string]any{"owner": "owner", "repo": "repo", "path": signedTestPath, "sha": signedTestCommit},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	metaJSON, err := json.Marshal(result.Meta[filesExtensionID])
+	require.NoError(t, err)
+	assert.Contains(t, string(metaJSON), signedTestToken, "the client must still receive the URL")
+	assert.Contains(t, logs.String(), "[stdout]", "the response must have gone through the logger")
+	assert.NotContains(t, logs.String(), signedTestToken)
+	assert.Contains(t, logs.String(), "token=[REDACTED]")
 }

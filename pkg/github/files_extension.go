@@ -65,6 +65,9 @@ func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	return json.Unmarshal(value.Download, &download) == nil && download != nil
 }
 
+// githubRepositoryVisibility classifies a github.com repository from an
+// explicit visibility value; anything else (internal, missing, unknown) is
+// neither public nor private. fullName is the canonical owner/repo.
 func githubRepositoryVisibility(ctx context.Context, client *github.Client, owner, repo string) (fullName string, public, private bool) {
 	if client.BaseURL() != "https://api.github.com/" {
 		return "", false, false
@@ -73,16 +76,16 @@ func githubRepositoryVisibility(ctx context.Context, client *github.Client, owne
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	if err != nil || r == nil || r.Private == nil {
+	if err != nil || r == nil || r.Private == nil || r.GetFullName() == "" {
 		return "", false, false
 	}
-	if *r.Private {
-		return "", false, true
+	switch {
+	case !*r.Private && r.GetVisibility() == "public":
+		return r.GetFullName(), true, false
+	case *r.Private && r.GetVisibility() == "private":
+		return r.GetFullName(), false, true
 	}
-	if r.GetVisibility() != "public" {
-		return "", false, false
-	}
-	return r.GetFullName(), true, false
+	return "", false, false
 }
 
 func publicFileDownload(ctx context.Context, client *github.Client, transport http.RoundTripper, repository, path string, ref *raw.ContentOpts, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
@@ -191,17 +194,45 @@ func isLFSPointer(file *github.RepositoryContent) bool {
 	return err == nil && strings.HasPrefix(content, lfsPointerPrefix)
 }
 
-// validSignedDownloadURL reports whether rawURL is a GitHub raw-content URL
-// for the requested repository and path. The URL carries a bearer token, so
-// nothing about it may be echoed in errors or logs.
-func validSignedDownloadURL(rawURL, owner, repo, path string) bool {
+// validSignedDownloadURL reports whether rawURL is exactly the GitHub
+// raw-content URL for the canonical repository, one of the accepted ref
+// spellings and the requested path. The URL carries a bearer token, so nothing
+// about it may be echoed in errors or logs.
+func validSignedDownloadURL(rawURL, repository, ref, path string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Port() != "" ||
 		!signedDownloadHosts[strings.ToLower(u.Hostname())] {
 		return false
 	}
-	prefix := "/" + owner + "/" + repo + "/"
-	return len(u.Path) > len(prefix) && strings.EqualFold(u.Path[:len(prefix)], prefix) && strings.HasSuffix(u.Path, "/"+path)
+	escaped := strings.ToLower(u.EscapedPath())
+	if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") || strings.Contains(u.Path, "\\") {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+	for segment := range strings.SplitSeq(u.Path[1:], "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	refs := []string{ref}
+	for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+		if short, ok := strings.CutPrefix(ref, prefix); ok {
+			refs = append(refs, short)
+		}
+	}
+	for _, candidate := range refs {
+		if candidate == "" {
+			continue
+		}
+		suffix := "/" + candidate + "/" + path
+		repoPart, ok := strings.CutSuffix(u.Path, suffix)
+		if ok && strings.EqualFold(repoPart, "/"+repository) {
+			return true
+		}
+	}
+	return false
 }
 
 // signedFileDownload hands GitHub's short-lived Contents API download_url to
@@ -212,13 +243,13 @@ func validSignedDownloadURL(rawURL, owner, repo, path string) bool {
 //
 // requestStart must be captured before the Contents API call: the token is
 // issued during that call, so counting from it can never outlive the token.
-func signedFileDownload(owner, repo, path string, requestStart time.Time, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
+func signedFileDownload(repository, ref, path string, requestStart time.Time, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
 	if isLFSPointer(file) {
 		return nil
 	}
-	expiresAt := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin)
+	expiresAt := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin).Truncate(time.Second)
 	size := int64(file.GetSize())
-	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), owner, repo, path) || !expiresAt.After(time.Now()) {
+	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), repository, ref, path) || !expiresAt.After(time.Now()) {
 		return utils.NewToolResultError("file download is unavailable")
 	}
 	result := utils.NewToolResultText(fmt.Sprintf("File %s is available for download until %s (SHA: %s).%s", file.GetName(), expiresAt.UTC().Format(time.RFC3339), file.GetSHA(), successNote))
