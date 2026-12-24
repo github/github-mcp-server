@@ -27,6 +27,7 @@ type IssueWriteInput struct {
 	State             *string                `json:"state,omitempty"`
 	StateReason       *string                `json:"state_reason,omitempty"`
 	DuplicateOf       *int                   `json:"duplicate_of,omitempty"`
+	Status            *string                `json:"status,omitempty"`
 	IssueFields       []IssueWriteFieldInput `json:"issue_fields,omitempty"`
 	TypeProvided      bool                   `json:"-"`
 }
@@ -160,6 +161,7 @@ type IssueDetailsOutput struct {
 	Parent               *MinimalIssueRef            `json:"parent,omitempty"`
 	SubIssuesSummary     *MinimalSubIssuesSummary    `json:"sub_issues_summary,omitempty"`
 	ClosedByPullRequests *MinimalClosingPullRequests `json:"closed_by_pull_requests,omitempty"`
+	Status               *IssuePlanningStatus        `json:"status"`
 
 	fields []string
 }
@@ -245,8 +247,14 @@ type IssueLabelsOutput struct {
 
 type IssueWriteOutput struct {
 	Method   string                    `json:"method"`
-	Issue    *MinimalResponse          `json:"issue,omitempty"`
+	Issue    *IssueWriteResponse       `json:"issue,omitempty"`
 	Awaiting *IssueWriteAwaitingOutput `json:"awaiting,omitempty"`
+}
+
+type IssueWriteResponse struct {
+	ID            string              `json:"id"`
+	URL           string              `json:"url"`
+	StatusWarning *IssueStatusWarning `json:"status_warning,omitempty"`
 }
 
 type IssueWriteAwaitingOutput struct {
@@ -285,8 +293,8 @@ var issueWriteOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	return schema
 })
 
-func issueWriteResult(method string) func(*mcp.CallToolResult, *MinimalResponse, error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
-	return func(result *mcp.CallToolResult, output *MinimalResponse, err error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
+func issueWriteResult(method string) func(*mcp.CallToolResult, *IssueWriteResponse, error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
+	return func(result *mcp.CallToolResult, output *IssueWriteResponse, err error) (*mcp.CallToolResult, *IssueWriteOutput, error) {
 		if output == nil {
 			return result, nil, err
 		}
@@ -397,6 +405,7 @@ var issueReadOutputSchema = sync.OnceValue(func() *jsonschema.Schema {
 	issue := schema.Properties["issue"]
 	// A get response may contain only the issue fields requested by the caller.
 	issue.Required = nil
+	issue.Properties["status"] = issuePlanningStatusSchema()
 	issue.Properties["state"].Enum = []any{"", "open", "closed"}
 	issue.Properties["state_reason"].Enum = []any{"completed", "not_planned", "reopened", "duplicate"}
 	describeIssueSummarySchema(issue.Properties["sub_issues_summary"])
