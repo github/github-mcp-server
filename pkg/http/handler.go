@@ -46,6 +46,7 @@ type Handler struct {
 	oauthCfg               *oauth.Config
 	scopeFetcher           scopes.FetcherInterface
 	schemaCache            *mcp.SchemaCache
+	iconRoutesRegistered   bool
 }
 
 type HandlerOptions struct {
@@ -226,9 +227,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, &github.MCPServerConfig{
 		Version:           h.config.Version,
+		IconBaseURL:       h.iconBaseURL(r),
 		Translator:        h.t,
 		ContentWindowSize: h.config.ContentWindowSize,
 		Logger:            h.logger,
+		LogToolCalls:      h.config.LogToolCalls,
 		RepoAccessTTL:     h.config.RepoAccessCacheTTL,
 		// Capabilities (no list-changed advertising) are set by NewMCPServer;
 		// here we only supply the remote-specific schema cache.
@@ -315,6 +318,11 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 	for i := range staticTools {
 		validToolNames[staticTools[i].Tool.Name] = true
 	}
+	for alias, canonical := range github.DeprecatedToolAliases {
+		if validToolNames[canonical] {
+			validToolNames[alias] = true
+		}
+	}
 
 	return func(r *http.Request) (*inventory.Inventory, error) {
 		b := inventory.NewBuilder().
@@ -399,20 +407,14 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 	opts := []github.ToolOption{github.WithHost(hostType)}
 	tools := github.AllTools(t, opts...)
 	filterUnavailable := func(tools []inventory.ServerTool) []inventory.ServerTool {
-		if !cfg.disableDeleteRepository && !cfg.disableAgentAutomationMutations {
+		if !cfg.disableDeleteRepository && !cfg.disableDeleteAutomation {
 			return tools
 		}
 		return slices.DeleteFunc(tools, func(tool inventory.ServerTool) bool {
 			if cfg.disableDeleteRepository && tool.Tool.Name == github.DeleteRepositoryToolName {
 				return true
 			}
-			if cfg.disableAgentAutomationMutations {
-				switch tool.Tool.Name {
-				case "create_automation", "update_automation", "delete_automation", "run_automation":
-					return true
-				}
-			}
-			return false
+			return cfg.disableDeleteAutomation && tool.Tool.Name == "delete_automation"
 		})
 	}
 
@@ -424,6 +426,7 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
 		SetPrompts(github.AllPrompts(t)).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 
