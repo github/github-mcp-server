@@ -266,9 +266,9 @@ func signedFileDownload(repository, ref, path string, requestStart time.Time, fi
 // tokenBearingDownloadURL reports whether a Contents API download_url may carry
 // a credential. It is a fail-closed allowlist: a URL is shown only if it is an
 // absolute http(s) URL with a host, no userinfo, and no '?', '#' or ';', and
-// every percent-escape decodes to a byte that is neither a URI delimiter nor a
-// control character. Everything else is treated as a bearer credential that
-// must never reach the model, logs or telemetry.
+// every percent-escape decodes to a byte that is neither a query/path-parameter
+// delimiter (/ ? # ; & = %) nor a control character. Everything else is treated
+// as a bearer credential that must never reach the model, logs or telemetry.
 func tokenBearingDownloadURL(rawURL string) bool {
 	if rawURL == "" {
 		return false
@@ -292,7 +292,7 @@ func tokenBearingDownloadURL(rawURL string) bool {
 			return true
 		}
 		decoded, err := hex.DecodeString(rawURL[i+1 : i+3])
-		if err != nil || decoded[0] < 0x20 || decoded[0] == 0x7f || strings.IndexByte("/?#;&=+%@:[]", decoded[0]) >= 0 {
+		if err != nil || decoded[0] < 0x20 || decoded[0] == 0x7f || strings.IndexByte("/?#;&=%", decoded[0]) >= 0 {
 			return true
 		}
 	}

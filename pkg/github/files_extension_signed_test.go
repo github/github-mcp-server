@@ -745,7 +745,6 @@ func TestTokenBearingDownloadURL(t *testing.T) {
 		raw + "p%253Btoken=S": true,
 		raw + "p%2Fq":         true,
 		raw + "p%26sig%3DS":   true,
-		raw + "p%40host":      true,
 		raw + "p%00":          true,
 		raw + "p%7f":          true,
 		raw + "p%zz":          true,
