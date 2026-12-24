@@ -28,7 +28,7 @@ func TestOrganizationsAreForwardedThroughTheirOwnHooks(t *testing.T) {
 
 	reply := gh.send(t, conn, "projects_v2_item", "d-1", `{"action":"edited"}`)
 	assert.EqualValues(t, 200, reply["Status"])
-	assert.Equal(t, []string{`octo/ projects_v2_item d-1 {"action":"edited"}`}, rec.all(), "an organization's deliveries have no repository")
+	assert.Equal(t, []string{`octo/ projects_v2_item d-1 {"action":"edited"}`}, rec.waitFor(t, 1), "an organization's deliveries have no repository")
 
 	require.NoError(t, fw.Close(context.Background()))
 	assert.Equal(t, 0, gh.hookCount(), "closing removes the organization's hook")
