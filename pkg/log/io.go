@@ -12,9 +12,15 @@ import (
 // a quote, so it also matches inside JSON-encoded messages.
 var tokenQueryPattern = regexp.MustCompile(`(?i)((?:access_|private_)?token=)[^&"\\\s]+`)
 
+// githubusercontentQueryPattern matches the whole query of githubusercontent.com
+// URLs, so signed download URLs are redacted whatever the parameter is named
+// or encoded as.
+var githubusercontentQueryPattern = regexp.MustCompile(`(?i)(githubusercontent\.com/[^\s"\\?]*\?)(?:[^\s"\\]|\\u0026)+`)
+
 // redactTokens removes URL query tokens from a copy of a message for logging.
 func redactTokens(data []byte) string {
-	return tokenQueryPattern.ReplaceAllString(string(data), "${1}[REDACTED]")
+	redacted := githubusercontentQueryPattern.ReplaceAllString(string(data), "${1}[REDACTED]")
+	return tokenQueryPattern.ReplaceAllString(redacted, "${1}[REDACTED]")
 }
 
 // IOLogger is a wrapper around io.Reader and io.Writer that can be used

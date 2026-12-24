@@ -63,3 +63,22 @@ func removeTimeAttr(groups []string, a slog.Attr) slog.Attr {
 	}
 	return a
 }
+
+func TestRedactTokens(t *testing.T) {
+	for name, in := range map[string]string{ //nolint:gosec // synthetic sentinel
+		"plain":        `https://raw.githubusercontent.com/o/r/main/f?token=SENTINEL`,
+		"json escaped": `"url":"https://raw.githubusercontent.com/o/r/main/f?x=1\u0026token=SENTINEL"`,
+		"other name":   `https://raw.githubusercontent.com/o/r/main/f?sig=SENTINEL`,
+		"encoded name": `https://raw.githubusercontent.com/o/r/main/f?%74oken=SENTINEL`,
+		"upper case":   `https://raw.githubusercontent.com/o/r/main/f?TOKEN=SENTINEL`,
+		"access token": `https://example.test/f?access_token=SENTINEL`,
+		"slog-quoted":  `msg="url=\"https://raw.githubusercontent.com/o/r/f?token=SENTINEL\""`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := redactTokens([]byte(in))
+			assert.NotContains(t, out, "SENTINEL")
+			assert.Contains(t, out, "[REDACTED]")
+		})
+	}
+	assert.Equal(t, "no query here", redactTokens([]byte("no query here")))
+}

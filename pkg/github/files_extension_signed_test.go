@@ -509,7 +509,7 @@ func TestFilesExtensionSignedDownloadCommandLogging(t *testing.T) {
 	assert.Contains(t, string(metaJSON), signedTestToken, "the client must still receive the URL")
 	assert.Contains(t, logs.String(), "[stdout]", "the response must have gone through the logger")
 	assert.NotContains(t, logs.String(), signedTestToken)
-	assert.Contains(t, logs.String(), "token=[REDACTED]")
+	assert.Contains(t, logs.String(), "[REDACTED]")
 }
 
 // signedMCPCall calls get_file_contents through a real MCP client, so the
