@@ -154,6 +154,48 @@ func TestWithScopeChallengeResolvesScopesFromParsedArguments(t *testing.T) {
 	}
 }
 
+func TestWithScopeChallengeHoldsEventPollsToTheirReadersScopes(t *testing.T) {
+	scopes.SetGlobalToolScopeMap(scopes.ToolScopeMap{"issue_read": scopes.PublicRead(scopes.Repo)})
+	scopes.SetEventReaders(map[string]string{"issues.changed": "issue_read"})
+	t.Cleanup(func() {
+		scopes.SetGlobalToolScopeMap(nil)
+		scopes.SetEventReaders(nil)
+	})
+
+	tests := []struct {
+		name         string
+		event        string
+		activeScopes []string
+		wantStatus   int
+	}{
+		{name: "an under-scoped token is challenged as the reader would be", event: "issues.changed", activeScopes: []string{"read:org"}, wantStatus: http.StatusForbidden},
+		{name: "a token with the reader's scopes polls", event: "issues.changed", activeScopes: []string{"repo"}, wantStatus: http.StatusNoContent},
+		{name: "an event without a reader is left to the poll", event: "unknown.event", activeScopes: []string{"read:org"}, wantStatus: http.StatusNoContent},
+	}
+	for _, tt := range tests {
+		for _, parsed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s (parsed=%t)", tt.name, parsed), func(t *testing.T) {
+				next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+				handler := WithScopeChallenge(&oauth.Config{}, &mockScopeFetcher{})(next)
+				if parsed {
+					handler = WithMCPParse()(handler)
+				}
+				body := `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"` + tt.event + `","arguments":{"owner":"octo","repo":"private"}}}`
+				request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+				request = request.WithContext(scopeChallengeContextWithScopes(request.Context(), tt.activeScopes))
+
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+
+				assert.Equal(t, tt.wantStatus, response.Code)
+				if tt.wantStatus == http.StatusForbidden {
+					assert.Contains(t, response.Header().Get("WWW-Authenticate"), `scope="repo"`)
+				}
+			})
+		}
+	}
+}
+
 func TestWithScopeChallengeNormalizesArgumentsBeforeDynamicPolicy(t *testing.T) {
 	normalizerCalls := 0
 	var challengedArguments map[string]any

@@ -205,8 +205,9 @@ another tool of the toolset does not offer the event. Events whose reads
 lockdown mode restricts are withheld in lockdown, so a locked down connection
 never receives data a normal read would withhold. Only the caller's own token
 is used to read GitHub, so a caller can never receive more than it could read
-with the tools. Payloads carry identifiers and outcomes, not titles, bodies or
-actors.
+with the tools. Over HTTP, an OAuth token lacking the scopes of that tool gets
+the scope challenge a call of the tool would. Payloads carry identifiers and
+outcomes, not titles, bodies or actors.
 
 When the stdio server logs in with OAuth instead of a configured token, a poll
 before the session has a token starts authorization, as a tool call does.
@@ -221,7 +222,10 @@ Polling follows the extension's rules:
 - Cursors are opaque, bound to their subscription, and limited to 2 KiB.
   Persist the one returned by each poll, including empty ones.
 - `maxEvents` defaults to 50 and is capped at 100. When `hasMore` is true,
-  poll again at once; otherwise wait `nextPollMs`.
+  poll again at once; otherwise wait `nextPollMs`. A backlog that needs
+  another GitHub request before an interval GitHub asked for has passed is
+  reported with `hasMore: false` and that interval, since clients ignore
+  `nextPollMs` while `hasMore` is true.
 - `truncated: true` means events may have been skipped (for example, a
   `maxAgeMs` window cut off older occurrences); re-read state with a tool.
 - A poll reads a bounded number of GitHub API pages and returns immediately; a
@@ -241,10 +245,11 @@ can call `events.ValidateNameHeader` and `github.ValidateEventParamHeaders`
 before routing to return `400`.
 Subscription arguments naming a repository's `owner` and `repo` carry the same
 `x-mcp-header` annotation as tool arguments, so a front end can route polls by
-repository. `Mcp-Param-owner` and `Mcp-Param-repo` headers that a client sends
-are checked against those arguments the same way, so a header cannot name one
-repository while the body polls another; a client that sends none is still
-served.
+repository. Over Streamable HTTP a poll must mirror each of them that has a
+value in `Mcp-Param-owner` and `Mcp-Param-repo` headers, as for tools; a
+missing, repeated or different header is a `-32020` header mismatch, so a
+header cannot name one repository while the body polls another. Other
+transports ignore the annotation.
 
 Polling the GitHub API is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events`, and each
@@ -286,7 +291,8 @@ IDs, so they could not be used directly), the two never disagree, and a client
 can switch between them mid-stream. What changes is when the API is read:
 
 - While a repository's link is up, a poll that no delivery has touched, whose
-  cursor is the one the last read returned, is answered without any API request.
+  cursor is the one the last read with the same token returned, is answered
+  without any API request.
   `nextPollMs` is 5 seconds, or the interval GitHub asked for with the last
   read (such as `X-Poll-Interval`) when that is longer.
 - A delivery that may change a subscription makes that subscription's next
@@ -312,9 +318,10 @@ Things to know:
 - Hooks are removed when the connection closes, on exit (the server waits up to
   10 seconds for this) and, if the process is killed, by GitHub when the socket
   drops. A hook that was created but never connected is not removed by GitHub;
-  the server deletes such a hook when a connection fails or GitHub returns no
-  forwarding address for it, and reuses an inactive one at least two minutes
-  old. A repository allows one such hook, so a second
+  the server deletes a hook it created when connecting fails or GitHub returns
+  no forwarding address for it. It reuses an inactive one at least two minutes
+  old, but does not delete one it could not connect to, since another process
+  may have picked it too. A repository allows one such hook, so a second
   process, `gh webhook forward` included, on the same repository makes this
   server fall back to polling there.
 - At most 10 repositories are forwarded at once, and a repository is released

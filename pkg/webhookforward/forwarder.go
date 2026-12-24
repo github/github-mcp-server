@@ -38,6 +38,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -96,9 +97,10 @@ type Handler func(owner, repo string, d Delivery)
 type Status struct {
 	// Up reports that deliveries are being received now.
 	Up bool
-	// Epoch identifies the current connection. It changes on every connect, so
-	// a consumer that last read under another epoch may have missed deliveries.
-	// It is zero until the first connection.
+	// Epoch identifies the current connection. It changes on every connect,
+	// and a Forwarder never reuses one, even for a repository's later link, so
+	// a consumer that last read under another epoch may have missed
+	// deliveries. It is zero until the first connection.
 	Epoch uint64
 }
 
@@ -108,7 +110,8 @@ type Config struct {
 	// credentials and the API host.
 	Client *gogithub.Client
 	// Token returns the credential for the forwarder socket. It is read at
-	// each connection, and an empty value disables forwarding.
+	// each connection, before the hook is created, and an empty value
+	// disables forwarding.
 	Token func() string
 	// Events are the webhook events a repository hook subscribes to.
 	// Repositories are not forwarded when it is empty.
@@ -143,7 +146,13 @@ type Forwarder struct {
 	stable     time.Duration
 	maxRefused int
 
-	mu    sync.Mutex
+	// epochs numbers connections across every link.
+	epochs atomic.Uint64
+
+	mu sync.Mutex
+	// links holds every link until its teardown has finished, so a retiring
+	// link still takes its slot and its repository is not started again
+	// while its hook is being removed.
 	links map[string]*link
 	// refused holds, for repositories that refused forwarding, when it may
 	// be tried again. They hold no link, so they take no slot or worker.
@@ -287,14 +296,12 @@ func (f *Forwarder) forget(l *link) {
 }
 
 // expireIfIdle retires the link when it has not been watched for IdleTimeout.
+// It stays in f.links, reported down, until run has torn it down.
 func (f *Forwarder) expireIfIdle(l *link) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if time.Since(l.lastUseTime()) < f.cfg.IdleTimeout {
+	if !l.retireIfIdle(f.cfg.IdleTimeout) {
 		return false
-	}
-	if f.links[l.key] == l {
-		delete(f.links, l.key)
 	}
 	l.cancel()
 	return true
@@ -308,31 +315,44 @@ type link struct {
 	repo   string
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	up      bool
-	epoch   uint64
-	lastUse time.Time
+	mu       sync.Mutex
+	up       bool
+	retiring bool
+	epoch    uint64
+	lastUse  time.Time
 }
 
 func (l *link) touch() Status {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.retiring {
+		return Status{}
+	}
 	l.lastUse = time.Now()
 	return Status{Up: l.up, Epoch: l.epoch}
 }
 
-func (l *link) lastUseTime() time.Time {
+// retireIfIdle marks the link retiring, and so down, when it has not been
+// watched for idle.
+func (l *link) retireIfIdle(idle time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.lastUse
+	if time.Since(l.lastUse) < idle {
+		return false
+	}
+	l.retiring, l.up = true, false
+	return true
 }
 
 func (l *link) set(up bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.retiring {
+		return
+	}
 	l.up = up
 	if up {
-		l.epoch++
+		l.epoch = l.f.epochs.Add(1)
 	}
 }
 
@@ -398,19 +418,31 @@ type unavailableError struct {
 func (e *unavailableError) Error() string { return e.reason }
 
 // session holds one connection: it acquires a hook, connects, activates it and
-// reads until the socket or ctx ends, and always removes the hook it used. It
-// reports how long the connection was up.
+// reads until the socket or ctx ends, then removes the hook. It reports how
+// long the connection was up.
 func (l *link) session(ctx context.Context) (time.Duration, error) {
-	h, err := l.acquireHook(ctx)
+	token, err := l.token(ctx)
 	if err != nil {
 		return 0, err
 	}
-	defer l.deleteHook(ctx, h.ID)
+	h, owned, err := l.acquireHook(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// A reused hook is removed only once this socket has connected to it, as
+	// GitHub removes it when that socket closes anyway. Before that, another
+	// process that picked the same abandoned hook may be using it.
+	defer func() {
+		if owned {
+			l.deleteHook(ctx, h.ID)
+		}
+	}()
 
-	conn, err := l.dial(ctx, h.WSURL)
+	conn, err := l.dial(ctx, h.WSURL, token)
 	if err != nil {
 		return 0, err
 	}
+	owned = true
 	defer func() { _ = conn.CloseNow() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close(websocket.StatusNormalClosure, "forwarding stopped") })
 	defer stop()
@@ -522,19 +554,60 @@ func (l *link) hookPath(id int64) string {
 	return fmt.Sprintf("%s/%d", l.hooksPath(), id)
 }
 
+// call makes an API request. It returns once ctx is done even if the
+// client's transport has not, as one waiting on a token refresh may not, so
+// that cleanup keeps to its deadline.
 func (l *link) call(ctx context.Context, method, path string, body, out any) (*gogithub.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
 	req, err := l.f.cfg.Client.NewRequest(ctx, method, path, body)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	return l.f.cfg.Client.Do(req, out)
+	type outcome struct {
+		resp *gogithub.Response
+		body json.RawMessage
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer cancel()
+		var raw json.RawMessage
+		resp, err := l.f.cfg.Client.Do(req, &raw)
+		done <- outcome{resp, raw, err}
+	}()
+	select {
+	case o := <-done:
+		if o.err == nil && out != nil && len(o.body) > 0 {
+			if err := json.Unmarshal(o.body, out); err != nil {
+				return o.resp, fmt.Errorf("decoding the response: %w", err)
+			}
+		}
+		return o.resp, o.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// token reads the socket credential, giving up when ctx is done. It is read
+// before a hook is created, so a slow refresh cannot leave a hook waiting.
+func (l *link) token(ctx context.Context) (string, error) {
+	got := make(chan string, 1)
+	go func() { got <- l.f.cfg.Token() }()
+	select {
+	case token := <-got:
+		if token == "" {
+			return "", &unavailableError{reason: "no token is available", permanent: true}
+		}
+		return token, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // acquireHook creates the repository's forwarding hook, or reuses an
-// abandoned one when it already has one.
-func (l *link) acquireHook(ctx context.Context) (hook, error) {
+// abandoned one when it already has one, and reports whether it created it.
+func (l *link) acquireHook(ctx context.Context) (hook, bool, error) {
 	var h hook
 	resp, err := l.call(ctx, http.MethodPost, l.hooksPath(), map[string]any{
 		"name":   hookName,
@@ -549,14 +622,15 @@ func (l *link) acquireHook(ctx context.Context) (hook, error) {
 			if h.ID != 0 {
 				l.deleteHook(ctx, h.ID)
 			}
-			return hook{}, &unavailableError{reason: "GitHub returned a hook without a forwarder address", permanent: true}
+			return hook{}, false, &unavailableError{reason: "GitHub returned a hook without a forwarder address", permanent: true}
 		}
-		return h, nil
+		return h, true, nil
 	}
 	if resp == nil || resp.StatusCode != http.StatusUnprocessableEntity {
-		return hook{}, classify("creating the forwarding hook", resp, err)
+		return hook{}, false, classify("creating the forwarding hook", resp, err)
 	}
-	return l.reuseAbandonedHook(ctx)
+	h, err = l.reuseAbandonedHook(ctx)
+	return h, false, err
 }
 
 // reuseAbandonedHook looks for a forwarding hook that was created but never
@@ -595,13 +669,9 @@ func (l *link) deleteHook(ctx context.Context, id int64) {
 	}
 }
 
-func (l *link) dial(ctx context.Context, wsURL string) (*websocket.Conn, error) {
+func (l *link) dial(ctx context.Context, wsURL, token string) (*websocket.Conn, error) {
 	if err := l.checkAddress(wsURL); err != nil {
 		return nil, &unavailableError{reason: err.Error(), permanent: true}
-	}
-	token := l.f.cfg.Token()
-	if token == "" {
-		return nil, &unavailableError{reason: "no token is available", permanent: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
