@@ -23,7 +23,8 @@ type MCPMethodInfo struct {
 	// event name). Only populated for call/get/poll methods (tools/call, prompts/get, resources/read,
 	// events/poll)
 	ItemName string
-	// RawArguments contains the unmaterialized tool arguments for tools/call requests.
+	// RawArguments contains the unmaterialized arguments of a tools/call or
+	// events/poll request.
 	RawArguments json.RawMessage
 	// NormalizedArguments contains canonical arguments prepared by HTTP scope
 	// middleware so tool adapters do not rerun non-idempotent normalizers.

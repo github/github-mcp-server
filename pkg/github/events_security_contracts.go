@@ -412,8 +412,8 @@ func securityAlertDefinition(name, title, description string, actions []string, 
 		Description: description,
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{
-				"owner":   stringSchema("Repository owner"),
-				"repo":    stringSchema("Repository name"),
+				"owner":   withMCPHeader(stringSchema("Repository owner"), "owner"),
+				"repo":    withMCPHeader(stringSchema("Repository name"), "repo"),
 				"actions": actionsSchema(actions),
 			},
 			"owner", "repo",
@@ -495,8 +495,8 @@ var (
 			"An appearance is observed when it is polled, so its timestamp is the time of the poll that saw it; an alert that appears and leaves between two polls is not seen. Its event ID is stable for a cursor, and differs between subscriptions begun at different times.",
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{
-				"owner": stringSchema("Repository owner"),
-				"repo":  stringSchema("Repository name"),
+				"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+				"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 				"ref":   stringSchema("Git reference to watch: refs/heads/<branch>, a branch name, or refs/pull/<number>/merge"),
 			},
 			"owner", "repo", "ref",
@@ -628,8 +628,8 @@ var (
 			"and does not return findings once they are fixed.",
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{
-				"owner": stringSchema("Repository owner"),
-				"repo":  stringSchema("Repository name"),
+				"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+				"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 			},
 			"owner", "repo",
 		),

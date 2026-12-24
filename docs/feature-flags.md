@@ -94,6 +94,20 @@ automatically in Insiders Mode. Opt in explicitly with
 locally, or with `X-MCP-Features: search_code_retry_408` (or the `features` URL
 query parameter) on remote servers. Other status codes are not retried.
 
+## `get_file_contents` without embedded resources
+
+The `disable_embedded_resources` flag makes `get_file_contents` return file
+contents as plain MCP content for clients that do not support embedded
+resources. It is off by default and is not enabled automatically in Insiders
+Mode. Opt in with `--features=disable_embedded_resources` or
+`GITHUB_FEATURES=disable_embedded_resources` locally, or with
+`X-MCP-Features: disable_embedded_resources` (or the `features` URL query
+parameter) on remote servers.
+
+- Text files are returned as `TextContent`, with the MIME type and URI in `_meta`.
+- Image files are returned as `ImageContent`.
+- Other binary files remain embedded resources, since they are not images.
+
 ## MCP skills
 
 The `skills` flag replaces server instructions with bundled workflow skills
@@ -187,12 +201,22 @@ Each area documents its events, with their subscription arguments, payloads,
 An event is offered only when the tool that reads the same data is available to
 the connection. Toolset selection, tool allowlists and exclusions, read-only
 mode and token-scope filtering therefore apply as they do to tools; enabling
-another tool of the toolset does not offer the event. Events whose reads
+another tool of the toolset does not offer the event. Where an event can also
+watch a whole repository, as its page says, such subscriptions also need the
+tool that lists that data; without it they are refused with `InvalidParams`,
+while subscriptions to single items work as before. Events whose reads
 lockdown mode restricts are withheld in lockdown, so a locked down connection
 never receives data a normal read would withhold. Only the caller's own token
 is used to read GitHub, so a caller can never receive more than it could read
-with the tools. Payloads carry identifiers and outcomes, not titles, bodies or
-actors.
+with the tools. Over HTTP, an OAuth token lacking the scopes of that tool (the
+listing tool, for a whole repository) gets the scope challenge a call of the
+tool would. Payloads carry identifiers and
+outcomes, not titles, bodies or actors.
+
+When the stdio server logs in with OAuth instead of a configured token, a poll
+before the session has a token starts authorization, as a tool call does.
+Polls report the sign-in instructions as `Forbidden` (`-32024`) and read
+nothing until the user has authorized; then poll again.
 
 Polling follows the extension's rules:
 
@@ -202,7 +226,10 @@ Polling follows the extension's rules:
 - Cursors are opaque, bound to their subscription, and limited to 2 KiB.
   Persist the one returned by each poll, including empty ones.
 - `maxEvents` defaults to 50 and is capped at 100. When `hasMore` is true,
-  poll again at once; otherwise wait `nextPollMs`.
+  poll again at once; otherwise wait `nextPollMs`. A backlog that needs
+  another GitHub request before an interval GitHub asked for has passed is
+  reported with `hasMore: false` and that interval, since clients ignore
+  `nextPollMs` while `hasMore` is true.
 - `truncated: true` means events may have been skipped (for example, a
   `maxAgeMs` window cut off older occurrences); re-read state with a tool.
 - A poll reads a bounded number of GitHub API pages and returns immediately; a
@@ -218,10 +245,15 @@ applies only to an enabled extension, so other methods, older protocol
 revisions and connections without events are unaffected. An embedder that
 serves `pkg/github` through its own HTTP front end still gets the `-32020`
 error from the method handler, but the SDK then answers with HTTP `200`; it
-can call `events.ValidateNameHeader` before routing to return `400`.
+can call `events.ValidateNameHeader` and `github.ValidateEventParamHeaders`
+before routing to return `400`.
 Subscription arguments naming a repository's `owner` and `repo` carry the same
 `x-mcp-header` annotation as tool arguments, so a front end can route polls by
-repository; the server itself checks only `Mcp-Name` on `events/poll`.
+repository. Over Streamable HTTP a poll must mirror each of them that has a
+value in `Mcp-Param-owner` and `Mcp-Param-repo` headers, as for tools; a
+missing, repeated or different header is a `-32020` header mismatch, so a
+header cannot name one repository while the body polls another. Other
+transports ignore the annotation.
 
 Polling the GitHub API is the OSS source of occurrences. Event definitions,
 validation, identifiers and cursor handling live in `pkg/events`, and each
@@ -252,7 +284,9 @@ rights on the repository and a token that may manage repository webhooks
 read-only mode (which must not create webhooks), events are polled exactly as
 without the flag. Organizations are forwarded the same way only for events that
 only organization webhooks deliver, where an area's page says so; that needs
-organization owner rights and a token with `admin:org_hook`.
+organization owner rights and a token with `admin:org_hook`. A token with
+`admin:org_hook` and none of the repository hook scopes forwards organizations
+only.
 
 A delivery is only a hint. Occurrences are always read from the API by the same
 pollers, so `eventId`s, payloads and cursors are identical with and without
@@ -261,10 +295,15 @@ IDs, so they could not be used directly), the two never disagree, and a client
 can switch between them mid-stream. What changes is when the API is read:
 
 - While a repository's link is up, a poll that no delivery has touched, whose
-  cursor is the one the last read returned, is answered without any API request,
-  and `nextPollMs` is 5 seconds.
+  cursor is the one the last read with the same token returned, is answered
+  without any API request.
+  `nextPollMs` is 5 seconds, or the interval GitHub asked for with the last
+  read (such as `X-Poll-Interval`) when that is longer.
 - A delivery that may change a subscription makes that subscription's next
   poll read the API. Each area's page lists the deliveries it reacts to.
+- Where GitHub asked for an interval, the subscription is read again each time
+  it passes, deliveries or not, and a delivery waits for it: a sooner read could
+  not see more, and such feeds can lag behind the deliveries.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.
@@ -277,18 +316,23 @@ Things to know:
 - It relies on a beta GitHub mechanism that is not publicly documented: its
   behavior can change, and it has been verified with OAuth tokens only, not with
   classic or fine-grained personal access tokens. If it is refused, the
-  repository falls back to polling and is retried with a growing delay.
+  repository falls back to polling and forwarding is tried again after 10
+  minutes; a connection that fails or drops at once is retried with a growing
+  delay, which starts over once a connection has held.
 - Hooks are removed when the connection closes, on exit (the server waits up to
   10 seconds for this) and, if the process is killed, by GitHub when the socket
   drops. A hook that was created but never connected is not removed by GitHub;
-  the server deletes such a hook when a connection fails and reuses an inactive
-  one at least two minutes old. A repository allows one such hook, so a second
+  the server deletes a hook it created when connecting fails or GitHub returns
+  no forwarding address for it. It reuses an inactive one at least two minutes
+  old, but does not delete one it could not connect to, since another process
+  may have picked it too. A repository allows one such hook, so a second
   process, `gh webhook forward` included, on the same repository makes this
   server fall back to polling there.
 - At most 10 repositories are forwarded at once, and a repository is released
   after 10 minutes without polling.
 - The token is sent only to the forwarding address GitHub returns, and only if
-  it is a `wss` address on the same parent domain as the API host.
+  it is a `wss` address on the API host or under it (under `github.com` or the
+  `ghe.com` tenant domain for those hosts). Redirects are not followed.
 - GitHub Enterprise Server and organization-owned forwarding have not been
   tested.
 

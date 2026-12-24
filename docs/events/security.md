@@ -37,6 +37,8 @@ tool, using the number or GHSA ID in the payload, when it needs the details.
 {"name":"dependabot.alert.changed","arguments":{"owner":"octo","repo":"widgets","actions":["fixed","dismissed"]},"cursor":null,"maxEvents":50}
 ```
 
+Over Streamable HTTP, `owner` and `repo` are mirrored in `Mcp-Param-owner` and `Mcp-Param-repo` headers, as for the other events and for tools.
+
 ### Payloads and identifiers
 
 | Event | Occurrence `data` | `eventId` |
