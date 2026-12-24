@@ -94,8 +94,8 @@ var repositoryEventDefinitions = []eventDefinition{
 
 func repositoryEvent(name, reader, description string, fields ...string) eventDefinition {
 	input := objectSchema(map[string]*jsonschema.Schema{
-		"owner": stringSchema("Repository owner"),
-		"repo":  stringSchema("Repository name"),
+		"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+		"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 	}, "owner", "repo")
 	switch name {
 	case EventBranchPushed, EventBranchCreated, EventBranchDeleted:

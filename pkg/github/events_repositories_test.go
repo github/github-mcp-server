@@ -100,6 +100,22 @@ func TestRepositoryEventInputValidation(t *testing.T) {
 	assert.Empty(t, api.takeRequests())
 }
 
+func TestRepositoryEventMirroredHeaders(t *testing.T) {
+	t.Parallel()
+	args := json.RawMessage(`{"owner":"fixture","repo":"widgets"}`)
+	for _, def := range repositoryEventDefinitions {
+		name := def.contract.Definition.Name
+		headers := http.Header{"Mcp-Param-Owner": {"fixture"}, "Mcp-Param-Repo": {"widgets"}}
+		require.NoError(t, ValidateEventParamHeaders(headers, name, args), name)
+		for key := range headers {
+			mismatch := headers.Clone()
+			mismatch.Set(key, "other")
+			code, _ := rpcCode(t, ValidateEventParamHeaders(mismatch, name, args))
+			assert.Equal(t, int64(events.CodeHeaderMismatch), code, "%s: %s", name, key)
+		}
+	}
+}
+
 func repositoryFeedClient(t *testing.T, provider func() string) (*fakeGitHub, *gogithub.Client) {
 	t.Helper()
 	api, client := newFakeGitHub(t)
