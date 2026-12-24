@@ -82,8 +82,8 @@ var discussionEventDefinitions = []eventDefinition{
 
 func discussionDefinition(name, description, reader string) eventDefinition {
 	input := objectSchema(map[string]*jsonschema.Schema{
-		"owner": stringSchema("Repository owner"),
-		"repo":  stringSchema("Repository name"),
+		"owner": withMCPHeader(stringSchema("Repository owner"), "owner"),
+		"repo":  withMCPHeader(stringSchema("Repository name"), "repo"),
 	}, "owner", "repo")
 	if name != EventDiscussionCreated {
 		input.Properties["discussion_number"] = integerSchema("Discussion number to watch")
@@ -141,9 +141,12 @@ func DiscussionEventBackends(client func(context.Context) (*githubv4.Client, err
 			partial := snapshot.partial && req.State != nil
 			if name == EventDiscussionCreated && len(records) > 0 {
 				// A page ordered by creation covers the cursor once its oldest
-				// record predates the cursor. Replies have no such ordering.
+				// record predates the cursor.
 				partial = partial && records[len(records)-1].Timestamp.Unix() >= pos.At
 			}
+			// Omitted top-level comments can still gain replies, so they stay
+			// conservative; reply windows are checked against the cursor.
+			partial = partial || req.State != nil && snapshot.repliesOmitted(name, pos.At)
 			result := pos.consume(records, req)
 			result.State = encodeEventState(pos)
 			result.Truncated = result.Truncated || partial
@@ -163,6 +166,8 @@ type discussionState struct {
 	Closed     bool     `json:"d"`
 	Locked     bool     `json:"l"`
 	Labels     []uint32 `json:"s,omitempty"`
+	// Seal binds a transfer cursor's node ID to its subscription.
+	Seal string `json:"m,omitempty"`
 }
 
 // Keep only the state that defines this transition. In particular an edit
@@ -193,6 +198,21 @@ type discussionSnapshot struct {
 	activity                  []discussionActivity
 	partial                   bool
 	labelsIncomplete          bool
+	// replyWindows holds the oldest reply shown for each thread whose earlier
+	// replies were omitted.
+	replyWindows []time.Time
+}
+
+// repliesOmitted reports whether omitted replies may hold activity after the
+// cursor second at. A window omits only replies created no later than its
+// oldest shown reply, but any of them can since have been edited or deleted.
+func (s *discussionSnapshot) repliesOmitted(name string, at int64) bool {
+	for _, oldest := range s.replyWindows {
+		if name != EventDiscussionCommentCreated || oldest.IsZero() || oldest.Unix() >= at {
+			return true
+		}
+	}
+	return false
 }
 
 type discussionActivity struct {
@@ -223,7 +243,7 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 		return events.PollResult{}, events.ResourceExhausted("too many discussion labels", "discussionLabels", 100)
 	}
 	if req.State == nil {
-		return events.PollResult{State: encodeEventState(now)}, nil
+		return events.PollResult{State: encodeDiscussionState(name, args, now)}, nil
 	}
 	var old discussionState
 	if json.Unmarshal(req.State, &old) != nil || old.ID != now.ID || old.Repository == "" {
@@ -258,24 +278,24 @@ func (s *discussionSnapshot) transition(name string, args DiscussionEventArgs, r
 		changed = now.Repository != old.Repository
 	}
 	if !changed {
-		return events.PollResult{State: encodeEventState(now)}, nil
+		return events.PollResult{State: encodeDiscussionState(name, args, now)}, nil
 	}
-	snapshotOnly := at.IsZero()
-	if snapshotOnly {
-		now.Sequence++
+	// Each observed transition advances the cursor's sequence. The ID uses the
+	// before/after state, so two transitions in one second stay distinct while
+	// a replay from the same cursor repeats the ID.
+	now.Sequence++
+	if at.IsZero() {
 		at = s.updated
 	}
-	result := events.PollResult{State: encodeEventState(now)}
+	result := events.PollResult{State: encodeDiscussionState(name, args, now)}
 	if req.MaxAge > 0 && at.Before(time.Now().Add(-req.MaxAge)) {
 		result.Truncated = true
 		return result, nil
 	}
 	data := DiscussionEventData{DiscussionNumber: args.DiscussionNumber, DiscussionID: now.ID}
 	occurrence := NewDiscussionOccurrence(name, data, at)
-	if snapshotOnly {
-		key := sha256.Sum256(encodeEventState([2]discussionState{old, now}))
-		occurrence.EventID = fmt.Sprintf("%s:%s:%x", name, now.ID, key[:12])
-	}
+	key := sha256.Sum256(encodeEventState([2]discussionState{old, now}))
+	occurrence.EventID = fmt.Sprintf("%s:%s:%x", name, now.ID, key[:12])
 	result.Events = []events.Occurrence{occurrence}
 	return result, nil
 }

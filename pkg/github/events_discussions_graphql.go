@@ -2,11 +2,15 @@ package github
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/shurcooL/githubv4"
@@ -87,7 +91,15 @@ func readDiscussionSnapshot(ctx context.Context, c *githubv4.Client, a Discussio
 		s.partial = d.Comments.PageInfo.HasPreviousPage
 		for _, comment := range d.Comments.Nodes {
 			add(comment.discussionCommentTimes)
-			s.partial = s.partial || comment.Replies.PageInfo.HasPreviousPage
+			if comment.Replies.PageInfo.HasPreviousPage {
+				var oldest time.Time
+				for _, reply := range comment.Replies.Nodes {
+					if oldest.IsZero() || reply.CreatedAt.Before(oldest) {
+						oldest = reply.CreatedAt.Time
+					}
+				}
+				s.replyWindows = append(s.replyWindows, oldest)
+			}
 			for _, reply := range comment.Replies.Nodes {
 				add(reply)
 			}
@@ -136,6 +148,18 @@ func pollDiscussionTransfer(ctx context.Context, c *githubv4.Client, a Discussio
 	if json.Unmarshal(req.State, &old) != nil || old.ID == "" || old.Repository == "" {
 		return events.PollResult{}, events.InvalidParams("invalid discussion transfer cursor")
 	}
+	if !hmac.Equal([]byte(old.Seal), []byte(discussionTransferSeal(a, old))) {
+		// Unsealed, only the lookup by number binds the node ID to this
+		// subscription, so a discussion that has moved is not found.
+		snapshot, err := readDiscussionSnapshot(ctx, c, a, "get_discussion")
+		if err != nil {
+			return events.PollResult{}, err
+		}
+		if snapshot.state.ID != old.ID || snapshot.state.Repository != old.Repository {
+			return events.PollResult{}, events.InvalidParams("cursor does not match this discussion")
+		}
+		return snapshot.transition(EventDiscussionTransferred, a, req)
+	}
 	var q struct {
 		Node struct {
 			Discussion struct {
@@ -154,6 +178,30 @@ func pollDiscussionTransfer(ctx context.Context, c *githubv4.Client, a Discussio
 	}
 	s := discussionSnapshot{state: discussionState{ID: d.ID, Repository: d.Repository.ID}, updated: d.UpdatedAt.Time}
 	return s.transition(EventDiscussionTransferred, a, req)
+}
+
+// Cursors are client-editable, but a transfer poll reads the discussion by the
+// node ID its cursor carries. This process seals that state to the
+// subscription; a cursor from another process is re-bound by number.
+var discussionTransferKey = func() []byte {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return key
+}()
+
+func discussionTransferSeal(args DiscussionEventArgs, state discussionState) string {
+	state.Seal = ""
+	mac := hmac.New(sha256.New, discussionTransferKey)
+	_, _ = fmt.Fprintf(mac, "%s/%s#%d\x00", strings.ToLower(args.Owner), strings.ToLower(args.Repo), args.DiscussionNumber)
+	_, _ = mac.Write(encodeEventState(state))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+func encodeDiscussionState(name string, args DiscussionEventArgs, state discussionState) json.RawMessage {
+	if name == EventDiscussionTransferred {
+		state.Seal = discussionTransferSeal(args, state)
+	}
+	return encodeEventState(state)
 }
 
 func discussionQueryError(err error) error {

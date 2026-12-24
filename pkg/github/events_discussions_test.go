@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -291,4 +293,142 @@ func TestDiscussionTransitionReplay(t *testing.T) {
 	back := poll(first.State)
 	s.state.Category = "B"
 	assert.NotEqual(t, ids(first.Events), ids(poll(back.State).Events))
+}
+
+func TestDiscussionParamHeaders(t *testing.T) {
+	t.Parallel()
+	args := json.RawMessage(`{"owner":"o","repo":"r","discussion_number":7}`)
+	for _, def := range discussionEventDefinitions {
+		name := def.contract.Definition.Name
+		for _, header := range []string{"Mcp-Param-Owner", "Mcp-Param-Repo"} {
+			h := http.Header{}
+			h.Set(header, "other")
+			assert.Error(t, ValidateEventParamHeaders(h, name, args), "%s %s", name, header)
+		}
+		h := http.Header{}
+		h.Set("Mcp-Param-Owner", "o")
+		h.Set("Mcp-Param-Repo", "r")
+		assert.NoError(t, ValidateEventParamHeaders(h, name, args), name)
+	}
+}
+
+func editDiscussionCursor(t *testing.T, cursor string, edit func(state map[string]any)) *string {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	require.NoError(t, err)
+	var env map[string]any
+	require.NoError(t, json.Unmarshal(raw, &env))
+	edit(env["s"].(map[string]any))
+	raw, err = json.Marshal(env)
+	require.NoError(t, err)
+	out := base64.RawURLEncoding.EncodeToString(raw)
+	return &out
+}
+
+func TestDiscussionTransferCursorBinding(t *testing.T) {
+	t.Parallel()
+	const found = `{"data":{"repository":{"discussion":{"id":"D","repository":{"id":"R"},"updatedAt":"2026-01-01T00:00:01Z","answer":null,"answerChosenAt":null,"closedAt":null,"lastEditedAt":null,"closed":false,"locked":false,"category":{"id":"A"},"labels":{"totalCount":0,"nodes":[]}}}}}`
+	const missing = `{"data":{"repository":{"discussion":null}},"errors":[{"message":"Could not resolve to a Discussion with the number of 7."}]}`
+	var moved atomic.Bool
+	var nodeReads atomic.Int32
+	reg := discussionRegistry(t, nil, func(query string) string {
+		if strings.Contains(query, "node(id:") {
+			nodeReads.Add(1)
+			return `{"data":{"node":{"id":"D","repository":{"id":"R2"},"updatedAt":"2026-01-01T00:00:06Z"}}}`
+		}
+		if moved.Load() {
+			return missing
+		}
+		return found
+	})
+	sub := subscribe(t, reg, EventDiscussionTransferred, map[string]any{"owner": "o", "repo": "r", "discussion_number": 7})
+	sealed := *sub.cursor
+
+	sub.cursor = editDiscussionCursor(t, sealed, func(s map[string]any) { s["i"] = "OTHER" })
+	_, err := sub.pollErr(0, 0)
+	code, _ := rpcCode(t, err)
+	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
+
+	moved.Store(true)
+	_, err = sub.pollErr(0, 0)
+	code, _ = rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeNotFound), code)
+	assert.Zero(t, nodeReads.Load(), "a forged node ID must not be read")
+
+	// An unsealed cursor, as from another process, is re-bound by number.
+	moved.Store(false)
+	sub.cursor = editDiscussionCursor(t, sealed, func(s map[string]any) { delete(s, "m") })
+	assert.Empty(t, sub.poll(0, 0).Events)
+	assert.Zero(t, nodeReads.Load())
+	moved.Store(true)
+	out := sub.poll(0, 0)
+	require.Len(t, out.Events, 1)
+	assert.Equal(t, int32(1), nodeReads.Load())
+}
+
+func TestDiscussionSameSecondTransitions(t *testing.T) {
+	t.Parallel()
+	args := DiscussionEventArgs{DiscussionNumber: 7}
+	s := discussionSnapshot{state: discussionState{ID: "D", Repository: "R"}, answered: eventsTestEpoch, closed: eventsTestEpoch}
+	poll := func(name string, state json.RawMessage) events.PollResult {
+		out, err := s.transition(name, args, events.PollRequest{State: state})
+		require.NoError(t, err)
+		return out
+	}
+	start := poll(EventDiscussionAnswered, nil)
+	s.state.Answer = "A"
+	first := poll(EventDiscussionAnswered, start.State)
+	s.state.Answer = "B"
+	second := poll(EventDiscussionAnswered, first.State)
+	require.Len(t, first.Events, 1)
+	require.Len(t, second.Events, 1)
+	assert.NotEqual(t, ids(first.Events), ids(second.Events), "a replaced answer in the same second is a new event")
+	assert.Equal(t, eventsTestEpoch, second.Events[0].Timestamp, "answerChosenAt stays the timestamp")
+	s.state.Answer = "A"
+	assert.Equal(t, ids(first.Events), ids(poll(EventDiscussionAnswered, start.State).Events), "replay repeats the ID")
+
+	open := poll(EventDiscussionClosed, nil)
+	s.state.Closed = true
+	closed := poll(EventDiscussionClosed, open.State)
+	s.state.Closed = false
+	reopened := poll(EventDiscussionClosed, closed.State)
+	s.state.Closed = true
+	again := poll(EventDiscussionClosed, reopened.State)
+	require.Len(t, again.Events, 1)
+	assert.NotEqual(t, ids(closed.Events), ids(again.Events))
+}
+
+func TestDiscussionReplyWindowTruncation(t *testing.T) {
+	t.Parallel()
+	reply := func(id string, second int) string {
+		return fmt.Sprintf(`{"id":%q,"createdAt":"2026-01-01T00:00:0%dZ","lastEditedAt":null,"deletedAt":null}`, id, second)
+	}
+	response := func(replies []string, topPartial bool) string {
+		return fmt.Sprintf(`{"data":{"repository":{"discussion":{"id":"D","comments":{"pageInfo":{"hasPreviousPage":%t},"nodes":[{"id":"C","createdAt":"2026-01-01T00:00:01Z","lastEditedAt":null,"deletedAt":null,"replies":{"pageInfo":{"hasPreviousPage":true},"nodes":[%s]}}]}}}}}`,
+			topPartial, strings.Join(replies, ","))
+	}
+	baseline := response([]string{reply("r1", 2), reply("r2", 3)}, false)
+	for _, tc := range []struct {
+		name, event string
+		replies     []string
+		topPartial  bool
+		want        bool
+	}{
+		{"omitted replies predate the cursor", EventDiscussionCommentCreated, []string{reply("r1", 2), reply("r2", 3), reply("r3", 4)}, false, false},
+		{"omitted replies may share the cursor second", EventDiscussionCommentCreated, []string{reply("r2", 3), reply("r3", 4)}, false, true},
+		{"omitted top-level comments", EventDiscussionCommentCreated, []string{reply("r1", 2), reply("r2", 3), reply("r3", 4)}, true, true},
+		{"omitted replies can be edited", EventDiscussionCommentEdited, []string{reply("r1", 2), reply("r2", 3)}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			reg := discussionRegistry(t, nil, func(string) string {
+				if calls.Add(1) == 1 {
+					return baseline
+				}
+				return response(tc.replies, tc.topPartial)
+			})
+			sub := subscribe(t, reg, tc.event, map[string]any{"owner": "o", "repo": "r", "discussion_number": 7})
+			assert.Equal(t, tc.want, sub.poll(0, 0).Truncated)
+		})
+	}
 }

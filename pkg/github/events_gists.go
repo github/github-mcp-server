@@ -296,7 +296,7 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 			page = resp.LastPage - 1
 			continue
 		}
-		if ascending && page > 1 && len(records) == 0 && (len(rows) == 0 || s.At > 0 && rows[0].CreatedAt.Unix() >= s.At) {
+		if ascending && page > 1 && len(records) == 0 && s.shifted(rows) {
 			// Deletions can shift new records onto the previous page.
 			if i == maxPages-1 {
 				truncated = true
@@ -358,6 +358,17 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 	result.NextPoll = next
 	result.State = encodeEventState(s)
 	return result, nil
+}
+
+// shifted reports whether deletions may have moved unread records onto the
+// page before rows. Rows tied at an overflowed cursor second cannot be told
+// apart, so backtracking over them would only stall the forward drain.
+func (s *gistEventState) shifted(rows []gistActivity) bool {
+	if len(rows) == 0 {
+		return true
+	}
+	first := rows[0].CreatedAt.Unix()
+	return s.At > 0 && (first > s.At || first == s.At && len(s.Seen) <= maxActivityTies)
 }
 
 // Git commit dates can run backwards. Resume by revision, not timestamp.

@@ -20,22 +20,30 @@ To wait for a new comment or reply:
 ```
 
 `eventId` includes the event name, discussion node ID and, for comments,
-comment node ID. Timestamped events use the Unix second of the event:
-edits use `lastEditedAt`, answers use `answerChosenAt`, and closures use
-`closedAt`. Repeated edits in the same second can share an ID. For changes
-without a dedicated timestamp, `updatedAt` supplies the time but not the
-identity. The ID uses the relevant before/after state and a sequence carried
-in the cursor, so replay after an unrelated edit preserves the ID. Multiple
-changes between GraphQL snapshots can collapse, including label changes
-(one event per direction, up to 100 labels).
+comment node ID. Comment and creation events add the Unix second of the
+activity. A state change (`edited` through `transferred`) instead adds a hash
+of the relevant before/after state and a transition sequence carried in the
+cursor, so two changes in one second, such as an answer replaced within that
+second, stay distinct, and replay from the same cursor repeats the ID. Its
+timestamp is `lastEditedAt`, `answerChosenAt` or `closedAt` where GitHub
+records one, and otherwise `updatedAt`. Multiple changes between GraphQL
+snapshots can collapse, including label changes (one event per direction, up
+to 100 labels). `get_discussion` returns the discussion's `locked` state and
+the names of its first 100 labels.
 
 Creation watches the newest 100 discussions. Comment polls inspect the last
 100 top-level comments and the last 100 replies per thread. `truncated` warns
-when this window may miss activity. Only comments retained with a `deletedAt`
-timestamp (deleted parents with replies) report deletion. Disappearing
-discussions, comments and replies are not proof of deletion: access can change.
+when this window may miss activity: always when top-level comments are
+omitted, and for new comments when a thread's omitted replies may be as new as
+the cursor. Edits and deletions can touch any omitted reply. Only comments
+retained with a `deletedAt` timestamp (deleted parents with replies) report
+deletion. Disappearing discussions, comments and replies are not proof of
+deletion: access can change.
 `transferred` requires the same readable discussion node in a different
-repository; the number is the original one.
+repository; the number is the original one. Its cursor carries that node ID,
+sealed by the server process that issued it. A cursor from another process,
+for example after a restart, is re-bound only while the number still finds
+the same discussion, so a move during that gap is reported as not found.
 
 With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional),
 a `discussion` creation wakes the repository's creation poll. Other `discussion`
@@ -66,4 +74,6 @@ independently started subscriptions.
 Gists have no repository webhook. List polls use conditional requests where
 available, honor `X-Poll-Interval`, and read at most five pages per poll.
 For both gists and discussions, time-based list cursors track up to 48 IDs at
-a timestamp and flag overflow with `truncated`.
+a timestamp and flag overflow with `truncated`. Comment and fork polls do not
+step back over rows tied at an overflowed second, so a backlog keeps draining
+forward.

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,4 +256,41 @@ func TestGistStarReplay(t *testing.T) {
 	next := sub.poll(0, time.Millisecond)
 	require.Len(t, next.Events, 1)
 	assert.NotEqual(t, ids(first.Events), ids(next.Events))
+}
+
+func TestGistOverflowedSecondDrainsForward(t *testing.T) {
+	t.Parallel()
+	var added atomic.Bool
+	var lowest atomic.Int64
+	reg := gistRegistry(t, func(w http.ResponseWriter, r *http.Request) {
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		assert.NoError(t, err)
+		last := 5
+		if added.Load() {
+			last = 6
+			if lowest.Load() == 0 || int64(page) < lowest.Load() {
+				lowest.Store(int64(page))
+			}
+		}
+		link := fmt.Sprintf(`<https://api.github.com/gists/ab/comments?page=%d>; rel="last"`, last)
+		if page < last {
+			link = fmt.Sprintf(`<https://api.github.com/gists/ab/comments?page=%d>; rel="next", `, page+1) + link
+		}
+		w.Header().Set("Link", link)
+		if page == 6 {
+			_, _ = fmt.Fprint(w, `[{"id":501,"created_at":"2026-01-01T00:00:02Z"}]`)
+			return
+		}
+		rows := make([]string, 100)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(`{"id":%d,"created_at":"2026-01-01T00:00:01Z"}`, (page-1)*100+i+1)
+		}
+		_, _ = fmt.Fprint(w, "["+strings.Join(rows, ",")+"]")
+	})
+	sub := subscribe(t, reg, EventGistCommented, map[string]any{"gist_id": "ab"})
+	added.Store(true)
+	out := sub.poll(0, 0)
+	assert.Equal(t, []string{"gists.gist.commented:ab:501"}, ids(out.Events))
+	assert.False(t, out.HasMore)
+	assert.Equal(t, int64(5), lowest.Load(), "rows tied at an overflowed second are not backtracked over")
 }

@@ -509,7 +509,7 @@ func Test_GetDiscussion(t *testing.T) {
 	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "discussionNumber"})
 
 	// Use exact string query that matches implementation output
-	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
+	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name},locked,labels(first: 100){nodes{name}}}}}"
 
 	vars := map[string]any{
 		"owner":            "owner",
@@ -534,6 +534,8 @@ func Test_GetDiscussion(t *testing.T) {
 					"createdAt":  "2025-04-25T12:00:00Z",
 					"closed":     false,
 					"isAnswered": false,
+					"locked":     true,
+					"labels":     map[string]any{"nodes": []any{map[string]any{"name": "bug"}, map[string]any{"name": maliciousText}}},
 					"category":   map[string]any{"name": "General"},
 				}},
 			}),
@@ -545,6 +547,8 @@ func Test_GetDiscussion(t *testing.T) {
 				"url":        "https://github.com/owner/repo/discussions/1",
 				"closed":     false,
 				"isAnswered": false,
+				"locked":     true,
+				"labels":     []any{"bug", sanitizedText},
 			},
 		},
 		{
@@ -606,6 +610,8 @@ func Test_GetDiscussion(t *testing.T) {
 			assert.Equal(t, tc.expected["url"], out["url"])
 			assert.Equal(t, tc.expected["closed"], out["closed"])
 			assert.Equal(t, tc.expected["isAnswered"], out["isAnswered"])
+			assert.Equal(t, tc.expected["labels"], out["labels"])
+			assert.Equal(t, tc.expected["locked"] == true, out["locked"])
 			// Check category is present
 			category, ok := out["category"].(map[string]any)
 			require.True(t, ok)
@@ -618,7 +624,7 @@ func Test_GetDiscussionWithStringNumber(t *testing.T) {
 	// Test that WeakDecode handles string discussionNumber from MCP clients
 	toolDef := GetDiscussion(translations.NullTranslationHelper)
 
-	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
+	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name},locked,labels(first: 100){nodes{name}}}}}"
 
 	vars := map[string]any{
 		"owner":            "owner",

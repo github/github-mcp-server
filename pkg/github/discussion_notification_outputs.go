@@ -173,9 +173,11 @@ type DiscussionOutput struct {
 	HTMLURL        string                   `json:"html_url"`
 	Closed         bool                     `json:"closed"`
 	IsAnswered     bool                     `json:"isAnswered"`
+	Locked         bool                     `json:"locked"`
 	CreatedAt      time.Time                `json:"createdAt" jsonschema:"Creation time (RFC3339)."`
 	Category       DiscussionCategoryOutput `json:"category"`
 	AnswerChosenAt *time.Time               `json:"answerChosenAt,omitempty" jsonschema:"Answer selection time (RFC3339), when selected."`
+	Labels         []string                 `json:"labels,omitempty" jsonschema:"Names of the first 100 labels."`
 }
 
 type DiscussionReplyOutput struct {
