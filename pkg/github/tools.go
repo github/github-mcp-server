@@ -375,6 +375,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetGist(t),
 		CreateGist(t),
 		UpdateGist(t),
+		ListStarredGists(t),
 
 		// Project tools
 		ProjectsList(t),

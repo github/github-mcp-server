@@ -83,6 +83,9 @@ func gistDefinition(name, description string) eventDefinition {
 	case EventGistCreated:
 		reader = "list_gists"
 		input = objectSchema(map[string]*jsonschema.Schema{"username": stringSchema("GitHub login; omit for the authenticated user")})
+	case EventGistStarred:
+		// Star status is the caller's own activity, which get_gist does not expose.
+		reader = "list_starred_gists"
 	case EventGistUpdated:
 		output.Properties["revision"] = stringSchema("Revision SHA")
 		output.Required = append(output.Required, "revision")

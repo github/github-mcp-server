@@ -47,7 +47,8 @@ comment polls. Deliveries are hints only; GraphQL supplies every occurrence.
 | Event | Subscription arguments | Occurrence `data` | Needs tool |
 |-------|------------------------|-------------------|------------|
 | `gists.gist.created` | optional `username` (default: authenticated user) | `gist_id` | `list_gists` |
-| `gists.gist.` + `updated`, `forked`, `commented` or `starred` | `gist_id` | `gist_id` plus `revision`, `fork_id` or `comment_id` where applicable | `get_gist` |
+| `gists.gist.` + `updated`, `forked` or `commented` | `gist_id` | `gist_id` plus `revision`, `fork_id` or `comment_id` | `get_gist` |
+| `gists.gist.starred` | `gist_id` | `gist_id` | `list_starred_gists` (`stargazers` toolset) |
 
 `eventId` combines the event name and gist ID with the revision, fork ID,
 comment ID or cursor's star sequence when applicable, separated by colons.
@@ -55,9 +56,12 @@ Gist polls use REST lists of gists, commits, forks and comments. An update is
 a new revision, not a change to `updated_at`. Each batch is oldest first,
 but the cursor follows revision order even if commit dates run backwards.
 `starred` is the authenticated user's observed transition from unstarred
-to starred, timestamped locally at observation. REST does not provide other
-users' star history. Deduplicate observed transitions within a cursor history,
-not across independently started subscriptions.
+to starred, timestamped locally at observation. It reads
+`GET /gists/{gist_id}/star`, confirming visibility before recording a 404 as
+unstarred, and is gated by `list_starred_gists` because `get_gist` does not
+expose the caller's stars. REST does not provide other users' star history.
+Deduplicate observed transitions within a cursor history, not across
+independently started subscriptions.
 
 Gists have no repository webhook. List polls use conditional requests where
 available, honor `X-Poll-Interval`, and read at most five pages per poll.

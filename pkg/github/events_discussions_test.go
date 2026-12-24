@@ -23,7 +23,7 @@ import (
 func TestDiscussionAndGistEventReaders(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
-	tools := []string{"discussions", "gists"}
+	tools := []string{"discussions", "gists", "stargazers"}
 	var names []string
 	for _, def := range slices.Concat(discussionEventDefinitions, gistEventDefinitions) {
 		names = append(names, def.contract.Definition.Name)
@@ -35,6 +35,10 @@ func TestDiscussionAndGistEventReaders(t *testing.T) {
 	}, names...)})
 	assert.ElementsMatch(t, []string{EventDiscussionCreated, EventDiscussionCommentCreated, EventDiscussionCommentEdited, EventDiscussionCommentDeleted,
 		EventGistUpdated, EventGistStarred, EventGistForked, EventGistCommented}, listedEvents(t, on))
+	withoutStars := newEventsServer(t, client, eventsServerOptions{toolsets: []string{"gists"}, flags: []string{FeatureFlagEvents}, tune: onlyEvents(client, nil, names...)})
+	listed := listedEvents(t, withoutStars)
+	assert.Contains(t, listed, EventGistUpdated)
+	assert.NotContains(t, listed, EventGistStarred, "get_gist does not expose star status")
 }
 
 func TestDiscussionAndGistEventArguments(t *testing.T) {
