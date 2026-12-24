@@ -216,6 +216,9 @@
               "array"
             ]
           },
+          "merge_commit_sha": {
+            "type": "string"
+          },
           "mergeable_state": {
             "type": "string"
           },
