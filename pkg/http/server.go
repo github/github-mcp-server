@@ -343,7 +343,7 @@ func initGlobalToolScopeMap(t translations.TranslationHelperFunc, hostType utils
 
 	// Initialize the global scope map
 	scopes.SetToolScopeMapFromInventory(inv)
-	scopes.SetEventReaders(github.EventReaders())
+	scopes.SetEventReader(github.EventReader)
 
 	return nil
 }

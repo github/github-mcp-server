@@ -156,10 +156,10 @@ func TestWithScopeChallengeResolvesScopesFromParsedArguments(t *testing.T) {
 
 func TestWithScopeChallengeHoldsEventPollsToTheirReadersScopes(t *testing.T) {
 	scopes.SetGlobalToolScopeMap(scopes.ToolScopeMap{"issue_read": scopes.PublicRead(scopes.Repo)})
-	scopes.SetEventReaders(map[string]string{"issues.changed": "issue_read"})
+	scopes.SetEventReader(func(event string, _ json.RawMessage) (string, bool) { return "issue_read", event == "issues.changed" })
 	t.Cleanup(func() {
 		scopes.SetGlobalToolScopeMap(nil)
-		scopes.SetEventReaders(nil)
+		scopes.SetEventReader(nil)
 	})
 
 	tests := []struct {
