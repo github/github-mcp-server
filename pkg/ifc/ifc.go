@@ -356,6 +356,31 @@ func LabelProjectContent(isPrivate bool) SecurityLabel {
 	return PublicUntrusted()
 }
 
+// LabelPackage returns the IFC label for GitHub Packages results: package
+// metadata and package versions.
+//
+// Integrity is untrusted: package names, descriptions, and version tags are
+// authored by whoever publishes the package. Confidentiality follows the
+// package's visibility; internal packages count as private.
+func LabelPackage(isPrivate bool) SecurityLabel {
+	if isPrivate {
+		return PrivateUntrusted()
+	}
+	return PublicUntrusted()
+}
+
+// LabelPackageList returns the IFC label for a list of packages, joining the
+// per-package labels: private if any returned package is private. An empty
+// result is public-untrusted.
+func LabelPackageList(packageVisibilities []bool) SecurityLabel {
+	for _, isPrivate := range packageVisibilities {
+		if isPrivate {
+			return PrivateUntrusted()
+		}
+	}
+	return PublicUntrusted()
+}
+
 // LabelTeam returns the IFC label for organization team membership data
 // (get_teams, get_team_members).
 //
