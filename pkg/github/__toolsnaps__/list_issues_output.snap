@@ -65,6 +65,12 @@
                 "array"
               ]
             },
+            "html_url": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
             "labels": {
               "items": {
                 "type": "string"
