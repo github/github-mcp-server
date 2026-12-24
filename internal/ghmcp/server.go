@@ -266,11 +266,25 @@ var hookScopes = []string{"repo", "admin:repo_hook", "write:repo_hook"}
 // such as those of Projects v2, are delivered only by organization webhooks.
 const orgHookScope = "admin:org_hook"
 
+// forwardableWebhookEvents returns the webhook events that repository and
+// organization hooks are to subscribe to, given the token's scopes: none for
+// a kind of hook the token is known not to be able to manage. Unknown scopes
+// (nil) allow both, and GitHub refuses what the token cannot do.
+func forwardableWebhookEvents(scopes, repoEvents, orgEvents []string) (repo, org []string) {
+	if scopes == nil || slices.ContainsFunc(scopes, func(scope string) bool { return slices.Contains(hookScopes, scope) }) {
+		repo = repoEvents
+	}
+	if scopes == nil || slices.Contains(scopes, orgHookScope) {
+		org = orgEvents
+	}
+	return repo, org
+}
+
 // newEventForwarding returns webhook forwarding for events, or nil when it is
 // not to be used. It is used only when explicitly enabled next to events, and
 // never where creating a webhook is not allowed: in read-only mode, with a
-// custom event source, or with a token known not to be able to manage hooks.
-// Without forwarding, events are polled.
+// custom event source, or with a token known not to be able to manage any
+// hook that has events to forward. Without forwarding, events are polled.
 func newEventForwarding(ctx context.Context, cfg github.MCPServerConfig, deps github.ToolDependencies, client *gogithub.Client) *github.EventForwarding {
 	if !deps.IsFeatureEnabled(ctx, github.FeatureFlagEvents) || !deps.IsFeatureEnabled(ctx, github.FeatureFlagEventsForwarding) {
 		return nil
@@ -282,12 +296,16 @@ func newEventForwarding(ctx context.Context, cfg github.MCPServerConfig, deps gi
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	switch {
-	case cfg.ReadOnly:
+	if cfg.ReadOnly {
 		logger.Warn("webhook forwarding for events is off in read-only mode, which must not create webhooks; events are polled")
 		return nil
-	case cfg.TokenScopes != nil && !slices.ContainsFunc(cfg.TokenScopes, func(scope string) bool { return slices.Contains(hookScopes, scope) }):
-		logger.Warn("webhook forwarding for events is off: the token lacks a scope that can manage repository webhooks; events are polled", "needs", hookScopes)
+	}
+	// Organizations are forwarded too when an event area registers
+	// organization webhooks.
+	repoEvents, orgEvents := forwardableWebhookEvents(cfg.TokenScopes, github.ForwardedWebhookEvents, github.ForwardedOrgWebhookEvents)
+	if len(repoEvents) == 0 && len(orgEvents) == 0 {
+		logger.Warn("webhook forwarding for events is off: the token lacks a scope that can manage webhooks; events are polled",
+			"needs", append(slices.Clone(hookScopes), orgHookScope))
 		return nil
 	}
 	token := func() string {
@@ -296,18 +314,12 @@ func newEventForwarding(ctx context.Context, cfg github.MCPServerConfig, deps gi
 		}
 		return cfg.Token
 	}
-	logger.Info("webhook forwarding for events is on: repositories being polled get a temporary webhook where the token has admin rights")
-	// Organizations are forwarded too when an event area registers
-	// organization webhooks, unless the token is known not to be able to
-	// manage them.
-	var orgEvents []string
-	if cfg.TokenScopes == nil || slices.Contains(cfg.TokenScopes, orgHookScope) {
-		orgEvents = github.ForwardedOrgWebhookEvents
-	}
+	logger.Info("webhook forwarding for events is on: what is being polled gets a temporary webhook where the token has admin rights",
+		"repositories", len(repoEvents) > 0, "organizations", len(orgEvents) > 0)
 	return github.NewEventForwarding(ctx, webhookforward.Config{
 		Client:    client,
 		Token:     token,
-		Events:    github.ForwardedWebhookEvents,
+		Events:    repoEvents,
 		OrgEvents: orgEvents,
 		Logger:    logger,
 	})
@@ -445,9 +457,11 @@ func RunStdioServer(cfg StdioServerConfig) error {
 
 	tokenProvider := cfg.TokenProvider
 	var toolHandlerMiddleware []inventory.ToolHandlerMiddleware
+	var eventAuthorization func(context.Context) error
 	if cfg.OAuthManager != nil {
 		tokenProvider = cfg.OAuthManager.AccessToken
 		toolHandlerMiddleware = append(toolHandlerMiddleware, createOAuthToolMiddleware(cfg.OAuthManager, logger))
+		eventAuthorization = authorizeEventPolls(cfg.OAuthManager, logger)
 	}
 
 	ghServer, releaseServer, err := newStdioMCPServer(ctx, github.MCPServerConfig{
@@ -469,6 +483,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 		TokenProvider:         tokenProvider,
 		LogToolCalls:          cfg.LogToolCalls,
 		ToolHandlerMiddleware: toolHandlerMiddleware,
+		EventAuthorization:    eventAuthorization,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create MCP server: %w", err)

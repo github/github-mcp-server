@@ -16,6 +16,8 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
 	"github.com/github/github-mcp-server/v2/pkg/http/oauth"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -398,6 +400,18 @@ func TestInitGlobalToolScopeMapUsesHost(t *testing.T) {
 			assert.Contains(t, tool.Tool.Description, "status:")
 		})
 	}
+}
+
+func TestEventPollsAreChallengedLikeTheirReaders(t *testing.T) {
+	require.NoError(t, initGlobalToolScopeMap(translations.NullTranslationHelper, utils.HostTypeDotcom))
+	t.Cleanup(func() {
+		scopes.SetGlobalToolScopeMap(nil)
+		scopes.SetEventReaders(nil)
+	})
+
+	access, ok := scopes.GetEventScopeAccess(github.EventWorkflowRunCompleted)
+	require.True(t, ok, "a workflow run poll is held to actions_get's scopes")
+	assert.Equal(t, []string{"repo"}, access.ResolveChallenge(map[string]any{}, nil))
 }
 
 func TestCreateHTTPFeatureChecker(t *testing.T) {

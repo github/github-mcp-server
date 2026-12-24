@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -580,6 +581,47 @@ func TestEventsAreOnlyServedOnProtocolsThatDefineThem(t *testing.T) {
 	}
 }
 
+func TestEventAuthorizationRunsBeforeAnyRead(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	api.setIssue(1, false)
+
+	var authorized atomic.Bool
+	session := newEventsServer(t, client, eventsServerOptions{
+		flags:    []string{FeatureFlagEvents},
+		toolsets: []string{"issues"},
+		tune: onlyEvents(client, func(cfg *MCPServerConfig, _ *inventory.Builder) {
+			cfg.EventAuthorization = func(context.Context) error {
+				if authorized.Load() {
+					return nil
+				}
+				return events.Forbidden("authorize at https://example.com/login")
+			}
+		}, EventIssueLifecycleChange),
+	})
+	args, err := json.Marshal(issueArgs(1))
+	require.NoError(t, err)
+	poll := func(name string) error {
+		_, err := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
+			&events.PollRequestParams{Name: name, Arguments: args})
+		return err
+	}
+	api.takeRequests()
+
+	code, _ := rpcCode(t, poll("no.such.event"))
+	assert.Equal(t, int64(events.CodeNotFound), code, "requests are validated before authorization")
+
+	err = poll(EventIssueLifecycleChange)
+	code, _ = rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeForbidden), code)
+	assert.ErrorContains(t, err, "https://example.com/login")
+	assert.Empty(t, api.takeRequests(), "nothing is read before authorization")
+
+	authorized.Store(true)
+	require.NoError(t, poll(EventIssueLifecycleChange))
+	assert.NotEmpty(t, api.takeRequests())
+}
+
 func TestWithdrawingEventsFromOneConnectionDoesNotAffectAnother(t *testing.T) {
 	t.Parallel()
 	_, client := newFakeGitHub(t)
@@ -619,4 +661,59 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 	}})
 	assert.False(t, advertisesEvents(onlyNonPolling), "nothing is advertised that cannot be served")
 	assert.Empty(t, listedEvents(t, onlyNonPolling))
+}
+
+// TestEventOwnerAndRepoAreMirroredLikeTools covers every registered event whose
+// arguments name a repository: owner and repo carry the headers tools use, and
+// a poll's mirrors of them must match the arguments.
+func TestEventOwnerAndRepoAreMirroredLikeTools(t *testing.T) {
+	t.Parallel()
+	args := json.RawMessage(`{"owner":"octo","repo":"hello"}`)
+	mirrors := func(values map[string]string) http.Header {
+		header := http.Header{}
+		for prop, value := range values {
+			header.Set("Mcp-Param-"+inventory.HeaderParams[prop], value)
+		}
+		return header
+	}
+	checked := 0
+	for _, def := range registeredEvents.definitions {
+		name, schema := def.contract.Definition.Name, def.contract.Definition.InputSchema
+		if schema.Properties["owner"] == nil || schema.Properties["repo"] == nil {
+			continue
+		}
+		for prop, header := range inventory.HeaderParams {
+			assert.Equalf(t, header, schema.Properties[prop].Extra["x-mcp-header"], "event %q argument %q", name, prop)
+		}
+		assert.NoErrorf(t, ValidateEventParamHeaders(mirrors(map[string]string{"owner": "octo", "repo": "hello"}), name, args), "event %q", name)
+		for _, header := range []http.Header{
+			mirrors(map[string]string{"owner": "octo", "repo": "other"}),
+			mirrors(map[string]string{"owner": "octo"}),
+		} {
+			code, _ := rpcCode(t, ValidateEventParamHeaders(header, name, args))
+			assert.Equalf(t, int64(events.CodeHeaderMismatch), code, "event %q with %v", name, header)
+		}
+		checked++
+	}
+	require.Positive(t, checked, "some event names a repository")
+}
+
+func TestEventsAPIErrorReportsAnUnavailableTargetAsNotFound(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		status int
+		code   int64
+	}{
+		{status: http.StatusNotFound, code: events.CodeNotFound},
+		{status: http.StatusGone, code: events.CodeNotFound},
+		{status: http.StatusForbidden, code: events.CodeForbidden},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			resp := &gogithub.Response{Response: &http.Response{StatusCode: tc.status}}
+			err := eventsAPIError("reading issue events", "issue", resp, errors.New(http.StatusText(tc.status)))
+			code, _ := rpcCode(t, err)
+			assert.Equal(t, tc.code, code)
+		})
+	}
 }

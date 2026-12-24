@@ -15,7 +15,8 @@ import (
 )
 
 // WithScopeChallenge creates a new middleware that determines if an OAuth request contains sufficient scopes to
-// complete the request and returns a scope challenge if not.
+// complete the request and returns a scope challenge if not. A tool call is held to its tool's scopes, and an
+// event poll to those of the tool that reads the event's data.
 func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInterface) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(w http.ResponseWriter, r *http.Request) {
@@ -43,11 +44,6 @@ func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInter
 			// Use pre-parsed envelope information when WithMCPParse ran earlier.
 			var methodInfo *ghcontext.MCPMethodInfo
 			if parsedMethodInfo, ok := ghcontext.MCPMethod(ctx); ok && parsedMethodInfo != nil {
-				// Only check tools/call requests
-				if parsedMethodInfo.Method != "tools/call" {
-					next.ServeHTTP(w, r)
-					return
-				}
 				methodInfo = parsedMethodInfo
 			} else {
 				// Fallback: parse the request body directly
@@ -67,14 +63,8 @@ func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInter
 					next.ServeHTTP(w, r)
 					return
 				}
-
-				// Only check tools/call requests
-				if methodInfo.Method != "tools/call" {
-					next.ServeHTTP(w, r)
-					return
-				}
 			}
-			scopeAccess, ok := scopes.GetToolScopeAccess(methodInfo.ItemName)
+			scopeAccess, ok := scopeAccessFor(methodInfo)
 			if !ok {
 				next.ServeHTTP(w, r)
 				return
@@ -153,4 +143,15 @@ func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInter
 		}
 		return http.HandlerFunc(fn)
 	}
+}
+
+// scopeAccessFor returns the scope policy a request is held to, if any.
+func scopeAccessFor(info *ghcontext.MCPMethodInfo) (scopes.ToolScopeAccess, bool) {
+	switch info.Method {
+	case "tools/call":
+		return scopes.GetToolScopeAccess(info.ItemName)
+	case "events/poll":
+		return scopes.GetEventScopeAccess(info.ItemName)
+	}
+	return scopes.ToolScopeAccess{}, false
 }

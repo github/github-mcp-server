@@ -157,6 +157,30 @@ func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Regi
 	return registry, nil
 }
 
+// EventReaders maps each event name to the tool that reads the same data, whose
+// scope policy a poll of the event is held to.
+func EventReaders() map[string]string {
+	readers := make(map[string]string, len(registeredEvents.definitions))
+	for _, def := range registeredEvents.definitions {
+		readers[def.contract.Definition.Name] = def.reader
+	}
+	return readers
+}
+
+// ValidateEventParamHeaders checks the Mcp-Param-* headers of an events/poll
+// against its arguments, as events.ValidateParamHeaders describes, using the
+// named event's contract. It needs no connection, so an HTTP front end can
+// check a poll before serving it. An unknown event is left for the poll to
+// report.
+func ValidateEventParamHeaders(header http.Header, name string, arguments json.RawMessage) error {
+	for _, def := range registeredEvents.definitions {
+		if def.contract.Definition.Name == name {
+			return events.ValidateParamHeaders(header, def.contract.Definition.InputSchema, arguments)
+		}
+	}
+	return nil
+}
+
 // EventsEnabled reports whether the events extension is served to a connection
 // configured like this one.
 func EventsEnabled(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory) bool {
@@ -191,6 +215,9 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
 	}
+	if cfg.EventAuthorization != nil {
+		backends = authorizeEventPolls(backends, cfg.EventAuthorization)
+	}
 	registry, err := NewEventsRegistry(backends, EventAccess{
 		ToolConfigured: func(name string) bool { return configured[name] },
 		Lockdown:       deps.GetFlags(ctx).LockdownMode,
@@ -205,9 +232,36 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	return publisher, nil
 }
 
+// authorizeEventPolls returns backends whose pollers run authorize first, so
+// no backend, forwarded or not, reads before it succeeds.
+func authorizeEventPolls(backends EventBackends, authorize func(ctx context.Context) error) EventBackends {
+	wrapped := make(EventBackends, len(backends))
+	for name, backend := range backends {
+		if backend.Poller != nil {
+			backend.Poller = authorizedPoller{authorize: authorize, poller: backend.Poller}
+		}
+		wrapped[name] = backend
+	}
+	return wrapped
+}
+
+type authorizedPoller struct {
+	authorize func(ctx context.Context) error
+	poller    events.Poller
+}
+
+// Poll implements events.Poller.
+func (p authorizedPoller) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	if err := p.authorize(ctx); err != nil {
+		return events.PollResult{}, err
+	}
+	return p.poller.Poll(ctx, sub, req)
+}
+
 // eventsAPIError translates a GitHub API failure into the extension's errors:
-// a missing or inaccessible target is NotFound, a refusal is Forbidden, and
-// rate limiting is ResourceExhausted. Anything else is an internal error.
+// a missing, removed or inaccessible target is NotFound, a refusal is
+// Forbidden, and rate limiting is ResourceExhausted. Anything else is an
+// internal error.
 func eventsAPIError(operation, target string, resp *gogithub.Response, err error) error {
 	var rateLimit *gogithub.RateLimitError
 	var secondaryLimit *gogithub.AbuseRateLimitError
@@ -219,7 +273,7 @@ func eventsAPIError(operation, target string, resp *gogithub.Response, err error
 	}
 	if resp != nil && resp.Response != nil {
 		switch resp.StatusCode {
-		case http.StatusNotFound:
+		case http.StatusNotFound, http.StatusGone:
 			return events.NotFound("subscription", target+" not found or not accessible")
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return events.Forbidden("access to the " + target + " was denied")
