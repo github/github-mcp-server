@@ -457,9 +457,11 @@ func RunStdioServer(cfg StdioServerConfig) error {
 
 	tokenProvider := cfg.TokenProvider
 	var toolHandlerMiddleware []inventory.ToolHandlerMiddleware
+	var eventAuthorization func(context.Context) error
 	if cfg.OAuthManager != nil {
 		tokenProvider = cfg.OAuthManager.AccessToken
 		toolHandlerMiddleware = append(toolHandlerMiddleware, createOAuthToolMiddleware(cfg.OAuthManager, logger))
+		eventAuthorization = authorizeEventPolls(cfg.OAuthManager, logger)
 	}
 
 	ghServer, releaseServer, err := newStdioMCPServer(ctx, github.MCPServerConfig{
@@ -481,6 +483,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 		TokenProvider:         tokenProvider,
 		LogToolCalls:          cfg.LogToolCalls,
 		ToolHandlerMiddleware: toolHandlerMiddleware,
+		EventAuthorization:    eventAuthorization,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create MCP server: %w", err)

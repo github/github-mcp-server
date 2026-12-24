@@ -205,6 +205,9 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
 	}
+	if cfg.EventAuthorization != nil {
+		backends = authorizeEventPolls(backends, cfg.EventAuthorization)
+	}
 	registry, err := NewEventsRegistry(backends, EventAccess{
 		ToolConfigured: func(name string) bool { return configured[name] },
 		Lockdown:       deps.GetFlags(ctx).LockdownMode,
@@ -217,6 +220,32 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 		return nil, nil
 	}
 	return publisher, nil
+}
+
+// authorizeEventPolls returns backends whose pollers run authorize first, so
+// no backend, forwarded or not, reads before it succeeds.
+func authorizeEventPolls(backends EventBackends, authorize func(ctx context.Context) error) EventBackends {
+	wrapped := make(EventBackends, len(backends))
+	for name, backend := range backends {
+		if backend.Poller != nil {
+			backend.Poller = authorizedPoller{authorize: authorize, poller: backend.Poller}
+		}
+		wrapped[name] = backend
+	}
+	return wrapped
+}
+
+type authorizedPoller struct {
+	authorize func(ctx context.Context) error
+	poller    events.Poller
+}
+
+// Poll implements events.Poller.
+func (p authorizedPoller) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	if err := p.authorize(ctx); err != nil {
+		return events.PollResult{}, err
+	}
+	return p.poller.Poll(ctx, sub, req)
 }
 
 // eventsAPIError translates a GitHub API failure into the extension's errors:

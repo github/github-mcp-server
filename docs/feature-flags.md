@@ -208,6 +208,11 @@ is used to read GitHub, so a caller can never receive more than it could read
 with the tools. Payloads carry identifiers and outcomes, not titles, bodies or
 actors.
 
+When the stdio server logs in with OAuth instead of a configured token, a poll
+before the session has a token starts authorization, as a tool call does.
+Polls report the sign-in instructions as `Forbidden` (`-32024`) and read
+nothing until the user has authorized; then poll again.
+
 Polling follows the extension's rules:
 
 - `cursor: null` (or absent) starts from now and replays nothing. Subscribe

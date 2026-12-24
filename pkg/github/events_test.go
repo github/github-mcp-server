@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -573,6 +574,47 @@ func TestEventsAreOnlyServedOnProtocolsThatDefineThem(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEventAuthorizationRunsBeforeAnyRead(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	api.setIssue(1, false)
+
+	var authorized atomic.Bool
+	session := newEventsServer(t, client, eventsServerOptions{
+		flags:    []string{FeatureFlagEvents},
+		toolsets: []string{"issues"},
+		tune: onlyEvents(client, func(cfg *MCPServerConfig, _ *inventory.Builder) {
+			cfg.EventAuthorization = func(context.Context) error {
+				if authorized.Load() {
+					return nil
+				}
+				return events.Forbidden("authorize at https://example.com/login")
+			}
+		}, EventIssueLifecycleChange),
+	})
+	args, err := json.Marshal(issueArgs(1))
+	require.NoError(t, err)
+	poll := func(name string) error {
+		_, err := mcp.CallCustomMethod[*events.PollRequestParams, *events.PollResultBody](context.Background(), session, events.MethodPoll,
+			&events.PollRequestParams{Name: name, Arguments: args})
+		return err
+	}
+	api.takeRequests()
+
+	code, _ := rpcCode(t, poll("no.such.event"))
+	assert.Equal(t, int64(events.CodeNotFound), code, "requests are validated before authorization")
+
+	err = poll(EventIssueLifecycleChange)
+	code, _ = rpcCode(t, err)
+	assert.Equal(t, int64(events.CodeForbidden), code)
+	assert.ErrorContains(t, err, "https://example.com/login")
+	assert.Empty(t, api.takeRequests(), "nothing is read before authorization")
+
+	authorized.Store(true)
+	require.NoError(t, poll(EventIssueLifecycleChange))
+	assert.NotEmpty(t, api.takeRequests())
 }
 
 func TestWithdrawingEventsFromOneConnectionDoesNotAffectAnother(t *testing.T) {
