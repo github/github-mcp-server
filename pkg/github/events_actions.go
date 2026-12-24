@@ -26,7 +26,8 @@ const (
 	maxRunAttemptsPerPoll = 10
 	// workflowRunPollInterval is the recommended wait while the watched run is
 	// still executing; a finished run is polled at the default rate, as it can
-	// still be rerun.
+	// still be rerun. It is this source's own pace, not one GitHub asks for, so
+	// a delivery may cut it short.
 	workflowRunPollInterval = 15 * time.Second
 )
 
@@ -75,7 +76,7 @@ func (p *restWorkflowRunPoller) poll(ctx context.Context, args WorkflowRunComple
 		if !latestDone {
 			finished--
 		}
-		return events.PollResult{State: encodeEventState(workflowRunState{Attempt: finished}), NextPoll: next}, nil
+		return events.PollResult{State: encodeEventState(workflowRunState{Attempt: finished}), NextPoll: next, Paced: true}, nil
 	}
 
 	var state workflowRunState
@@ -88,7 +89,7 @@ func (p *restWorkflowRunPoller) poll(ctx context.Context, args WorkflowRunComple
 		floor = time.Now().Add(-req.MaxAge)
 	}
 
-	result := events.PollResult{NextPoll: next}
+	result := events.PollResult{NextPoll: next, Paced: true}
 	fetches := 0
 	for attempt := state.Attempt + 1; attempt <= latest; attempt++ {
 		if attempt == latest && !latestDone {
