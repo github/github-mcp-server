@@ -48,9 +48,17 @@ type copilotAutomationRevision struct {
 
 // copilotAutomationCreatedCursor is the position of copilot.automation.created:
 // the creation time of the newest automation already reported, in Unix
-// nanoseconds.
+// nanoseconds, and its ID. Automations are ordered by creation time and then ID,
+// so several created at the same moment are delivered in a fixed order whatever
+// the batch size.
 type copilotAutomationCreatedCursor struct {
-	Created int64 `json:"c"`
+	Created int64  `json:"c"`
+	ID      string `json:"i,omitempty"`
+}
+
+// after reports whether the automation is later than the position.
+func (c copilotAutomationCreatedCursor) after(item copilotAutomationItem) bool {
+	return cmp.Or(cmp.Compare(item.CreatedAt.UnixNano(), c.Created), cmp.Compare(item.ID, c.ID)) > 0
 }
 
 // copilotAutomationChangedCursor is the position of copilot.automation.changed:
@@ -93,9 +101,12 @@ func (p *restCopilotAutomationPollers) listPage(ctx context.Context, owner, repo
 
 // created serves copilot.automation.created from the repository's automation
 // list. Creation times only grow, so an automation created after the cursor is
-// new; the cursor stays small however many automations the repository has.
-// Deletion is not tracked here: that needs the set of automations, which would
-// not fit in a cursor, and is covered per automation by copilot.automation.changed.
+// new; the cursor stays small however many automations the repository has. An
+// automation that appears with the same creation time as one already reported,
+// and a lower ID, is missed: tracking it would need the IDs consumed at that
+// moment. Deletion is not tracked here: that needs the set of automations, which
+// would not fit in a cursor, and is covered per automation by
+// copilot.automation.changed.
 func (p *restCopilotAutomationPollers) created() events.TypedPoller[CopilotAutomationCreatedArgs] {
 	return func(ctx context.Context, args CopilotAutomationCreatedArgs, req events.PollRequest) (events.PollResult, error) {
 		var all []copilotAutomationItem
@@ -116,11 +127,13 @@ func (p *restCopilotAutomationPollers) created() events.TypedPoller[CopilotAutom
 		}
 
 		if req.State == nil {
-			var newest int64
+			var newest copilotAutomationCreatedCursor
 			for _, item := range all {
-				newest = max(newest, item.CreatedAt.UnixNano())
+				if item.ID != "" && newest.after(item) {
+					newest = copilotAutomationCreatedCursor{Created: item.CreatedAt.UnixNano(), ID: item.ID}
+				}
 			}
-			return events.PollResult{State: encodeEventState(copilotAutomationCreatedCursor{Created: newest})}, nil
+			return events.PollResult{State: encodeEventState(newest)}, nil
 		}
 		var state copilotAutomationCreatedCursor
 		if err := json.Unmarshal(req.State, &state); err != nil || state.Created < 0 {
@@ -128,10 +141,10 @@ func (p *restCopilotAutomationPollers) created() events.TypedPoller[CopilotAutom
 		}
 
 		fresh := slices.DeleteFunc(slices.Clone(all), func(item copilotAutomationItem) bool {
-			return item.ID == "" || item.CreatedAt.UnixNano() <= state.Created
+			return item.ID == "" || !state.after(item)
 		})
 		slices.SortFunc(fresh, func(a, b copilotAutomationItem) int {
-			return cmp.Compare(a.CreatedAt.UnixNano(), b.CreatedAt.UnixNano())
+			return cmp.Or(cmp.Compare(a.CreatedAt.UnixNano(), b.CreatedAt.UnixNano()), cmp.Compare(a.ID, b.ID))
 		})
 
 		result := events.PollResult{Truncated: truncated}
@@ -141,7 +154,7 @@ func (p *restCopilotAutomationPollers) created() events.TypedPoller[CopilotAutom
 				result.HasMore = true
 				break
 			}
-			state.Created = item.CreatedAt.UnixNano()
+			state = copilotAutomationCreatedCursor{Created: item.CreatedAt.UnixNano(), ID: item.ID}
 			if !floor.IsZero() && item.CreatedAt.Before(floor) {
 				result.Truncated = true
 				continue

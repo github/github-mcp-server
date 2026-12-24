@@ -26,7 +26,8 @@ import (
 // by its path, with page and cursor variants for paginated lists, and may carry
 // an ETag so that revalidation is exercised.
 type copilotFake struct {
-	t *testing.T
+	t   *testing.T
+	srv *httptest.Server
 
 	mu          sync.Mutex
 	resources   map[string]*copilotResource
@@ -45,11 +46,22 @@ type copilotResource struct {
 func newCopilotFake(t *testing.T) (*copilotFake, *gogithub.Client) {
 	t.Helper()
 	f := &copilotFake{t: t, resources: map[string]*copilotResource{}}
-	srv := httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(srv.Close)
-	client, err := gogithub.NewClient(gogithub.WithHTTPClient(srv.Client()), gogithub.WithEnterpriseURLs(srv.URL, srv.URL))
-	require.NoError(t, err)
-	return f, client
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f, f.clientFor("")
+}
+
+// clientFor is a client of the fake that authenticates with the token, if any.
+// Clients with different tokens are different callers of one API host.
+func (f *copilotFake) clientFor(token string) *gogithub.Client {
+	f.t.Helper()
+	options := []gogithub.ClientOptionsFunc{gogithub.WithHTTPClient(f.srv.Client()), gogithub.WithEnterpriseURLs(f.srv.URL, f.srv.URL)}
+	if token != "" {
+		options = append(options, gogithub.WithAuthToken(token))
+	}
+	client, err := gogithub.NewClient(options...)
+	require.NoError(f.t, err)
+	return client
 }
 
 func (f *copilotFake) serve(w http.ResponseWriter, r *http.Request) {
@@ -58,15 +70,25 @@ func (f *copilotFake) serve(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 	f.requests = append(f.requests, path+"?"+r.URL.RawQuery)
 
+	// A resource keyed "token|path" answers only the caller that authenticated
+	// with that token, so two callers can differ on one host.
+	caller := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	find := func(key string) (*copilotResource, bool) {
+		if res, ok := f.resources[caller+"|"+key]; ok {
+			return res, true
+		}
+		res, ok := f.resources[key]
+		return res, ok
+	}
 	q := r.URL.Query()
-	res := f.resources[path]
+	res, _ := find(path)
 	if page := q.Get("page"); page != "" {
-		if paged, ok := f.resources[path+"#page="+page]; ok {
+		if paged, ok := find(path + "#page=" + page); ok {
 			res = paged
 		}
 	}
 	if cursor := q.Get("cursor"); cursor != "" {
-		if paged, ok := f.resources[path+"#cursor="+cursor]; ok {
+		if paged, ok := find(path + "#cursor=" + cursor); ok {
 			res = paged
 		}
 	}
@@ -115,6 +137,14 @@ func (f *copilotFake) setETag(key, body string) {
 	defer f.mu.Unlock()
 	f.etags++
 	f.resources[key] = &copilotResource{body: body, etag: fmt.Sprintf(`"v%d"`, f.etags)}
+}
+
+// setETagged serves a body under an ETag chosen by the test, so that two
+// resources can answer to the same validator.
+func (f *copilotFake) setETagged(key, body, etag string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resources[key] = &copilotResource{body: body, etag: etag}
 }
 
 func (f *copilotFake) fail(key string, h int) {
@@ -487,10 +517,10 @@ func TestCopilotSessionCompletedIsNotTaskCompletion(t *testing.T) {
 	}))
 	first := sessions.poll(0, 0)
 	assert.Equal(t, []string{
-		copilotTask + ":session:s2:failed:2026-12-01T10:09:00Z",
-		copilotTask + ":session:s3:cancelled:2026-12-01T10:08:00Z",
 		copilotTask + ":session:s4:timed_out:2026-12-01T10:07:00Z",
-	}, ids(first.Events), "only the sessions that ended in this task are reported, and s1, which had ended before, is not")
+		copilotTask + ":session:s3:cancelled:2026-12-01T10:08:00Z",
+		copilotTask + ":session:s2:failed:2026-12-01T10:09:00Z",
+	}, ids(first.Events), "oldest first, and only the sessions that ended in this task: s1, which had ended before, is not reported")
 	assert.Empty(t, task.poll(0, 0).Events, "the task has not ended")
 	assert.Empty(t, sessions.poll(0, 0).Events, "nothing is reported twice")
 }
@@ -504,8 +534,9 @@ func TestCopilotSessionCompletedDrainsAcrossPolls(t *testing.T) {
 		copilotSession("s1", "in_progress", ""), copilotSession("s2", "in_progress", ""), copilotSession("s3", "in_progress", ""),
 	}))
 	sub := subscribe(t, reg, EventCopilotSessionCompleted, copilotTaskArgs(copilotTask))
+	// The task lists its sessions in an order that is not the order they ended in.
 	f.set(copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:10:00Z", []string{
-		copilotSession("s1", "failed", "2026-12-01T10:01:00Z"), copilotSession("s2", "completed", "2026-12-01T10:02:00Z"), copilotSession("s3", "completed", "2026-12-01T10:03:00Z"),
+		copilotSession("s1", "failed", "2026-12-01T10:03:00Z"), copilotSession("s2", "completed", "2026-12-01T10:01:00Z"), copilotSession("s3", "completed", "2026-12-01T10:02:00Z"),
 	}))
 
 	var got []string
@@ -517,7 +548,11 @@ func TestCopilotSessionCompletedDrainsAcrossPolls(t *testing.T) {
 			break
 		}
 	}
-	assert.Len(t, got, 3)
+	assert.Equal(t, []string{
+		copilotTask + ":session:s2:completed:2026-12-01T10:01:00Z",
+		copilotTask + ":session:s3:completed:2026-12-01T10:02:00Z",
+		copilotTask + ":session:s1:failed:2026-12-01T10:03:00Z",
+	}, got, "the oldest end is delivered first, whatever order the task lists its sessions in")
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
 
@@ -898,6 +933,47 @@ func TestCopilotIssuePullRequestOpenedReportsOnlyThePullRequestsCopilotOpens(t *
 	assert.Empty(t, sub.poll(0, 0).Events)
 }
 
+// copilotAgentTimelineFixture is a cross-reference as the timeline of an issue
+// reports a pull request the Copilot coding agent opened for a person: the
+// pull request is authored by the person who assigned the work, so only the app
+// it was made through identifies the agent.
+func copilotAgentTimelineFixture(number int, assignee, slug, repo string, pull bool, at string) string {
+	pullField := ""
+	if pull {
+		pullField = `,"pull_request":{"url":"https://example.test/pull"}`
+	}
+	return fmt.Sprintf(`{"event":"cross-referenced","created_at":%q,"actor":{"login":%q,"type":"User"},"source":{"type":"issue","issue":{"number":%d%s,"user":{"login":%q,"type":"User"},"performed_via_github_app":{"id":1143301,"slug":%q,"name":"Copilot SWE Agent","owner":{"login":"github"}},"repository":{"full_name":%q}}}}`,
+		at, assignee, number, pullField, assignee, slug, repo)
+}
+
+func TestCopilotIssuePullRequestOpenedRecognisesTheAgentByTheAppItWorksThrough(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+	issue := "/repos/fixture/widgets/issues/7"
+	timeline := issue + "/timeline"
+
+	f.set(issue, `{"number":7}`)
+	f.set(timeline, `[`+copilotAgentTimelineFixture(39, "octocat", "copilot-swe-agent", "fixture/widgets", true, "2026-12-01T09:00:00Z")+`]`)
+	sub := subscribe(t, reg, EventCopilotIssuePullRequestOpened, issueArgs(7))
+
+	f.set(timeline, `[`+strings.Join([]string{
+		copilotAgentTimelineFixture(39, "octocat", "copilot-swe-agent", "fixture/widgets", true, "2026-12-01T09:00:00Z"),
+		copilotAgentTimelineFixture(40, "octocat", "copilot-swe-agent", "fixture/widgets", true, "2026-12-01T10:00:00Z"),
+		copilotAgentTimelineFixture(41, "octocat", "dependabot", "fixture/widgets", true, "2026-12-01T10:01:00Z"),
+		copilotAgentTimelineFixture(42, "octocat", "copilot-swe-agent-clone", "fixture/widgets", true, "2026-12-01T10:02:00Z"),
+		copilotAgentTimelineFixture(43, "octocat", "copilot-swe-agent", "fixture/widgets", false, "2026-12-01T10:03:00Z"),
+		copilotAgentTimelineFixture(44, "octocat", "copilot-swe-agent", "fixture/elsewhere", true, "2026-12-01T10:04:00Z"),
+		copilotTimelineFixture("cross-referenced", 45, "octocat", "User", "fixture/widgets", true, "2026-12-01T10:05:00Z"),
+		copilotTimelineFixture("cross-referenced", 46, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:06:00Z"),
+	}, ",")+`]`)
+	out := sub.poll(0, 0)
+	assert.Equal(t, []string{"copilot-pr:fixture/widgets#7:40", "copilot-pr:fixture/widgets#7:46"}, ids(out.Events),
+		"the agent's pull request is found by its app, and nothing else that references the issue is")
+	assert.JSONEq(t, `{"issue_number":7,"pull_number":40}`, copilotPayloads(t, out.Events)[0])
+	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
 func TestCopilotIssuePullRequestOpenedReadsOnlyTheEndOfALongTimeline(t *testing.T) {
 	t.Parallel()
 	f, client := newCopilotFake(t)
@@ -981,7 +1057,7 @@ func TestCopilotCodeReviewCompletedReportsOnlyCopilotReviews(t *testing.T) {
 	f.set(reviews, `[`+strings.Join([]string{
 		copilotReviewBody(100, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T09:00:00Z"),
 		copilotReviewBody(101, "octocat", "User", "APPROVED", "2026-12-01T10:00:00Z"),
-		copilotReviewBody(102, "copilot-pull-request-reviewer[bot]", "Bot", "PENDING", "2026-12-01T10:01:00Z"),
+		copilotReviewBody(102, "octocat", "User", "PENDING", "2026-12-01T10:01:00Z"),
 		copilotReviewBody(103, "impostor", "User", "COMMENTED", "2026-12-01T10:02:00Z"),
 		copilotReviewBody(104, "copilot-pull-request-reviewer[bot]", "Bot", "COMMENTED", "2026-12-01T10:03:00Z"),
 	}, ",")+`]`)
@@ -1017,6 +1093,181 @@ func TestCopilotCodeReviewCompletedFollowsPagesAndHonoursMaxEvents(t *testing.T)
 	assert.Equal(t, []string{"copilot-review:5"}, ids(out.Events))
 	assert.True(t, out.HasMore)
 	assert.Equal(t, []string{"copilot-review:6"}, ids(sub.poll(1, 0).Events))
+}
+
+func TestCopilotCachesAreNotSharedBetweenCallers(t *testing.T) {
+	t.Parallel()
+	type callerKey struct{}
+	f, _ := newCopilotFake(t)
+	clients := map[string]*gogithub.Client{"owner": f.clientFor("owner"), "stranger": f.clientFor("stranger")}
+	// One set of backends serves both callers on one API host, as a host that
+	// keeps its backends between requests would.
+	backends := buildCopilotEventBackends(func(ctx context.Context) (*gogithub.Client, error) {
+		caller, _ := ctx.Value(callerKey{}).(string)
+		return clients[caller], nil
+	}, time.Minute)
+	reg, err := NewEventsRegistry(backends, EventAccess{ToolConfigured: func(string) bool { return true }})
+	require.NoError(t, err)
+	as := func(caller string) context.Context {
+		return context.WithValue(context.Background(), callerKey{}, caller)
+	}
+
+	t.Run("a task one caller can read is not served to another", func(t *testing.T) {
+		f.set("owner|"+copilotTaskURL, copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", []string{copilotSession("s1", "in_progress", "")}))
+		raw, err := json.Marshal(copilotTaskArgs(copilotTask))
+		require.NoError(t, err)
+		_, err = reg.Poll(as("owner"), events.PollParams{Name: EventCopilotTaskUpdated, Arguments: raw})
+		require.NoError(t, err)
+		f.take()
+
+		_, err = reg.Poll(as("stranger"), events.PollParams{Name: EventCopilotTaskUpdated, Arguments: raw})
+		requireCopilotEventError(t, err, events.CodeNotFound)
+		assert.Len(t, f.take(), 1, "the second caller's own read is made, not answered from the first")
+	})
+
+	t.Run("a validator one caller was given is not used for another", func(t *testing.T) {
+		issue := "/repos/fixture/widgets/issues/7"
+		f.set(issue, `{"number":7}`)
+		// Both callers are given the same ETag for different timelines, so a body
+		// remembered for the first would answer the second one's 304.
+		f.setETagged("owner|"+issue+"/timeline", `[]`, `"same"`)
+		f.setETagged("stranger|"+issue+"/timeline", `[`+copilotTimelineFixture("cross-referenced", 10, "Copilot", "Bot", "fixture/widgets", true, "2026-12-01T10:00:00Z")+`]`, `"same"`)
+		raw, err := json.Marshal(issueArgs(7))
+		require.NoError(t, err)
+
+		first, err := reg.Poll(as("owner"), events.PollParams{Name: EventCopilotIssuePullRequestOpened, Arguments: raw})
+		require.NoError(t, err)
+		second, err := reg.Poll(as("stranger"), events.PollParams{Name: EventCopilotIssuePullRequestOpened, Arguments: raw, Cursor: &first.Cursor})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"copilot-pr:fixture/widgets#7:10"}, ids(second.Events))
+	})
+}
+
+func TestCopilotAutomationCreatedKeepsAutomationsThatShareAMoment(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+	list := "/agents/repos/fixture/widgets/automations"
+	const moment = "2026-12-01T10:00:00Z"
+	listing := func(items ...string) string { return `{"automations":[` + strings.Join(items, ",") + `]}` }
+	earlier := copilotAutomationFixture("a1", "2026-12-01T09:00:00Z")
+
+	f.set(list, listing(earlier, copilotAutomationFixture("x", moment)))
+	sub := subscribe(t, reg, EventCopilotAutomationCreated, copilotRepoArgs())
+	assert.Empty(t, sub.poll(0, 0).Events, "an automation that already shared the newest moment is not new")
+
+	// Two are created in the same second, and the batch ends between them.
+	f.set(list, listing(earlier, copilotAutomationFixture("z", moment), copilotAutomationFixture("x", moment), copilotAutomationFixture("y", moment)))
+	out := sub.poll(1, 0)
+	assert.Equal(t, []string{"automation:y:created"}, ids(out.Events), "ties are delivered in a fixed order")
+	assert.True(t, out.HasMore)
+	out = sub.poll(1, 0)
+	assert.Equal(t, []string{"automation:z:created"}, ids(out.Events))
+	assert.False(t, out.HasMore)
+	assert.Empty(t, sub.poll(0, 0).Events)
+}
+
+func TestCopilotIssuePullRequestOpenedRefusesMoreThanItCanFollow(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+	issue := "/repos/fixture/widgets/issues/7"
+	refs := func(to int) string {
+		var entries []string
+		for n := 1; n <= to; n++ {
+			entries = append(entries, copilotTimelineFixture("cross-referenced", n, "Copilot", "Bot", "fixture/widgets", true, fmt.Sprintf("2026-12-01T10:%02d:00Z", n)))
+		}
+		return `[` + strings.Join(entries, ",") + `]`
+	}
+	f.set(issue, `{"number":7}`)
+	raw, err := json.Marshal(issueArgs(7))
+	require.NoError(t, err)
+
+	f.set(issue+"/timeline", refs(maxCopilotSeenPullRequests+1))
+	_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotIssuePullRequestOpened, Arguments: raw})
+	requireCopilotEventError(t, err, events.CodeResourceExhausted)
+
+	f.set(issue+"/timeline", refs(maxCopilotSeenPullRequests))
+	full := subscribe(t, reg, EventCopilotIssuePullRequestOpened, issueArgs(7))
+	for range 3 {
+		assert.Empty(t, full.poll(1, 0).Events, "a pull request already known is not reported again")
+	}
+	f.set(issue+"/timeline", refs(maxCopilotSeenPullRequests+1))
+	_, err = full.pollErr(1, 0)
+	requireCopilotEventError(t, err, events.CodeResourceExhausted)
+
+	// What fits is delivered before the one that does not is refused.
+	f.set(issue+"/timeline", refs(maxCopilotSeenPullRequests-1))
+	nearly := subscribe(t, reg, EventCopilotIssuePullRequestOpened, issueArgs(7))
+	f.set(issue+"/timeline", refs(maxCopilotSeenPullRequests+1))
+	out := nearly.poll(5, 0)
+	assert.Equal(t, []string{fmt.Sprintf("copilot-pr:fixture/widgets#7:%d", maxCopilotSeenPullRequests)}, ids(out.Events))
+	assert.True(t, out.HasMore)
+	_, err = nearly.pollErr(5, 0)
+	requireCopilotEventError(t, err, events.CodeResourceExhausted)
+}
+
+func TestCopilotCodeReviewCompletedWaitsForAPendingCopilotReview(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+	reviews := "/repos/fixture/widgets/pulls/9/reviews"
+	bot := "copilot-pull-request-reviewer[bot]"
+	list := func(items ...string) string { return `[` + strings.Join(items, ",") + `]` }
+
+	f.set(reviews, list(copilotReviewBody(100, bot, "Bot", "COMMENTED", "2026-12-01T09:00:00Z")))
+	sub := subscribe(t, reg, EventCopilotCodeReviewCompleted, map[string]any{"owner": "fixture", "repo": "widgets", "pull_number": 9})
+
+	// A pending review keeps its ID when it is submitted, so the position stays
+	// before it and the review submitted after it waits.
+	f.set(reviews, list(
+		copilotReviewBody(100, bot, "Bot", "COMMENTED", "2026-12-01T09:00:00Z"),
+		copilotReviewBody(102, bot, "Bot", "PENDING", "2026-12-01T10:02:00Z"),
+		copilotReviewBody(103, bot, "Bot", "COMMENTED", "2026-12-01T10:03:00Z")))
+	assert.Empty(t, sub.poll(0, 0).Events)
+	assert.Empty(t, sub.poll(0, 0).Events)
+
+	f.set(reviews, list(
+		copilotReviewBody(100, bot, "Bot", "COMMENTED", "2026-12-01T09:00:00Z"),
+		copilotReviewBody(102, bot, "Bot", "COMMENTED", "2026-12-01T10:04:00Z"),
+		copilotReviewBody(103, bot, "Bot", "COMMENTED", "2026-12-01T10:03:00Z")))
+	assert.Equal(t, []string{"copilot-review:102", "copilot-review:103"}, ids(sub.poll(0, 0).Events))
+	assert.Empty(t, sub.poll(0, 0).Events)
+
+	// Someone else's pending review has nothing to do with Copilot's.
+	f.set(reviews, list(
+		copilotReviewBody(103, bot, "Bot", "COMMENTED", "2026-12-01T10:03:00Z"),
+		copilotReviewBody(104, "octocat", "User", "PENDING", "2026-12-01T10:05:00Z"),
+		copilotReviewBody(105, bot, "Bot", "COMMENTED", "2026-12-01T10:06:00Z")))
+	assert.Equal(t, []string{"copilot-review:105"}, ids(sub.poll(0, 0).Events))
+}
+
+func TestCopilotTaskPullRequestOpenedRefusesMoreThanItCanFollow(t *testing.T) {
+	t.Parallel()
+	f, client := newCopilotFake(t)
+	reg := copilotRegistry(t, client, 0)
+	body := func(pulls int) string {
+		artifacts := []string{copilotBranch}
+		for i := 1; i <= pulls; i++ {
+			artifacts = append(artifacts, copilotPull(int64(i), fmt.Sprintf("PR_%d", i)))
+		}
+		return copilotTaskBody("in_progress", "2026-12-01T10:00:00Z", nil, artifacts...)
+	}
+	raw, err := json.Marshal(copilotTaskArgs(copilotTask))
+	require.NoError(t, err)
+
+	f.set(copilotTaskURL, body(maxCopilotTaskPullRequests+1))
+	_, err = reg.Poll(context.Background(), events.PollParams{Name: EventCopilotTaskPullRequestOpened, Arguments: raw})
+	requireCopilotEventError(t, err, events.CodeResourceExhausted)
+
+	f.set(copilotTaskURL, body(maxCopilotTaskPullRequests))
+	sub := subscribe(t, reg, EventCopilotTaskPullRequestOpened, copilotTaskArgs(copilotTask))
+	for range 3 {
+		assert.Empty(t, sub.poll(1, 0).Events, "a pull request already known is not reported again")
+	}
+	f.set(copilotTaskURL, body(maxCopilotTaskPullRequests+1))
+	_, err = sub.pollErr(1, 0)
+	requireCopilotEventError(t, err, events.CodeResourceExhausted)
 }
 
 func TestCopilotEventsFollowTheirToolsOverMCP(t *testing.T) {

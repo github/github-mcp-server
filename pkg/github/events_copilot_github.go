@@ -28,6 +28,10 @@ const (
 	// review. Both are bots.
 	copilotAgentLogin    = "Copilot"
 	copilotReviewerLogin = "copilot-pull-request-reviewer[bot]"
+	// copilotAgentAppSlug is the GitHub App the coding agent works through. A
+	// pull request it opens for a person can be authored by that person, so the
+	// app is what then identifies the agent.
+	copilotAgentAppSlug = "copilot-swe-agent"
 )
 
 // restCopilotGitHubPollers serve the events about Copilot work on issues and
@@ -50,6 +54,9 @@ type copilotTimelineEntry struct {
 				Login string `json:"login"`
 				Type  string `json:"type"`
 			} `json:"user"`
+			PerformedViaGitHubApp *struct {
+				Slug string `json:"slug"`
+			} `json:"performed_via_github_app"`
 			Repository struct {
 				FullName string `json:"full_name"`
 			} `json:"repository"`
@@ -58,13 +65,17 @@ type copilotTimelineEntry struct {
 }
 
 // copilotPullRequest returns the pull request a timeline entry reports when
-// the Copilot coding agent opened it in the given repository.
+// the Copilot coding agent opened it in the given repository. The agent is
+// recognised by the app the pull request was made through, or by being its
+// bot author; any other pull request that references the issue is not its.
 func (e copilotTimelineEntry) copilotPullRequest(owner, repo string) (int, bool) {
 	issue := e.Source.Issue
 	if e.Event != "cross-referenced" || issue == nil || issue.PullRequest == nil || issue.Number < 1 {
 		return 0, false
 	}
-	if issue.User.Login != copilotAgentLogin || issue.User.Type != "Bot" {
+	byApp := issue.PerformedViaGitHubApp != nil && issue.PerformedViaGitHubApp.Slug == copilotAgentAppSlug
+	byBot := issue.User.Login == copilotAgentLogin && issue.User.Type == "Bot"
+	if !byApp && !byBot {
 		return 0, false
 	}
 	if !strings.EqualFold(issue.Repository.FullName, owner+"/"+repo) {
@@ -171,6 +182,15 @@ func (p *restCopilotGitHubPollers) issuePullRequestOpened() events.TypedPoller[C
 				if !ok || slices.Contains(state.Seen, number) {
 					continue
 				}
+				if len(state.Seen) >= maxCopilotSeenPullRequests {
+					// Forgetting one would report it again, so what fits has
+					// been delivered and the one that does not is refused.
+					if len(result.Events) == 0 {
+						return events.PollResult{}, copilotPullRequestLimitError("issue", maxCopilotSeenPullRequests)
+					}
+					result.HasMore = true
+					break scan
+				}
 				if !floor.IsZero() && entry.CreatedAt.Before(floor) {
 					result.Truncated = true
 				} else {
@@ -192,9 +212,6 @@ func (p *restCopilotGitHubPollers) issuePullRequestOpened() events.TypedPoller[C
 				break
 			}
 			page = read.NextPage
-		}
-		if len(state.Seen) > maxCopilotSeenPullRequests {
-			state.Seen = state.Seen[len(state.Seen)-maxCopilotSeenPullRequests:]
 		}
 		state.Page = lastPage
 		result.State = encodeEventState(state)
@@ -225,14 +242,20 @@ func (p *restCopilotGitHubPollers) issueBaseline(ctx context.Context, args Copil
 		}
 		for _, entry := range entries {
 			if number, ok := entry.copilotPullRequest(args.Owner, args.Repo); ok && !slices.Contains(state.Seen, number) {
+				if len(state.Seen) >= maxCopilotSeenPullRequests {
+					return events.PollResult{}, copilotPullRequestLimitError("issue", maxCopilotSeenPullRequests)
+				}
 				state.Seen = append(state.Seen, number)
 			}
 		}
 	}
-	if len(state.Seen) > maxCopilotSeenPullRequests {
-		state.Seen = state.Seen[len(state.Seen)-maxCopilotSeenPullRequests:]
-	}
 	return events.PollResult{State: encodeEventState(state)}, nil
+}
+
+// copilotPullRequestLimitError refuses a subscription that cannot remember
+// every pull request it has reported: forgetting one would report it again.
+func copilotPullRequestLimitError(subject string, ceiling int) error {
+	return events.ResourceExhausted("the "+subject+" has more Copilot pull requests than a subscription can follow", "pullRequests", ceiling)
 }
 
 type copilotReviewEntry struct {
@@ -245,13 +268,20 @@ type copilotReviewEntry struct {
 	} `json:"user"`
 }
 
+func (r copilotReviewEntry) fromCopilot() bool {
+	return r.User.Login == copilotReviewerLogin && r.User.Type == "Bot"
+}
+
 func (r copilotReviewEntry) byCopilot() bool {
-	return r.User.Login == copilotReviewerLogin && r.User.Type == "Bot" && r.State != "PENDING"
+	return r.fromCopilot() && r.State != "PENDING"
 }
 
 // codeReviewCompleted serves copilot.code_review.completed from the pull
 // request's reviews. They are listed oldest first and their IDs only grow, so
-// every Copilot review after the last consumed ID is new.
+// every Copilot review after the last consumed ID is new. A review keeps the ID
+// it was created with when it is submitted, so the position never moves past a
+// Copilot review that is still pending: reviews after it wait until it is
+// submitted or deleted.
 func (p *restCopilotGitHubPollers) codeReviewCompleted() events.TypedPoller[CopilotCodeReviewCompletedArgs] {
 	return func(ctx context.Context, args CopilotCodeReviewCompletedArgs, req events.PollRequest) (events.PollResult, error) {
 		path := repositoryPath(args.Owner, args.Repo) + "/pulls/" + strconv.Itoa(args.PullNumber) + "/reviews"
@@ -304,6 +334,9 @@ func (p *restCopilotGitHubPollers) codeReviewCompleted() events.TypedPoller[Copi
 			for _, entry := range entries {
 				if entry.ID <= lastID {
 					continue
+				}
+				if entry.fromCopilot() && entry.State == "PENDING" {
+					break scan
 				}
 				if entry.byCopilot() {
 					if !floor.IsZero() && entry.SubmittedAt.Before(floor) {

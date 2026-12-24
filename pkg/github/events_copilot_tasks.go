@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -118,7 +119,10 @@ func (s *copilotTaskSnapshot) pullRequests() []copilotTaskArtifact {
 // about the same task shares one read: concurrent and near-simultaneous polls
 // are answered from a single request. The API sends no validators, so there is
 // nothing for a conditional request to use; the shared read is what keeps
-// several interests in one task from each spending a request.
+// several interests in one task from each spending a request. A read is shared
+// only between polls made with the same client: what a caller may read is
+// decided by GitHub for that caller, so one caller's read never answers
+// another's.
 type copilotTaskReader struct {
 	client eventsClientFunc
 	http   *conditionalGetter
@@ -126,7 +130,13 @@ type copilotTaskReader struct {
 	now    func() time.Time
 
 	mu    sync.Mutex
-	reads map[string]*copilotTaskRead
+	reads map[copilotTaskReadKey]*copilotTaskRead
+}
+
+// copilotTaskReadKey names a task as read by one client.
+type copilotTaskReadKey struct {
+	client *gogithub.Client
+	taskID string
 }
 
 type copilotTaskRead struct {
@@ -137,22 +147,27 @@ type copilotTaskRead struct {
 }
 
 func newCopilotTaskReader(client eventsClientFunc, http *conditionalGetter, ttl time.Duration) *copilotTaskReader {
-	return &copilotTaskReader{client: client, http: http, ttl: ttl, now: time.Now, reads: map[string]*copilotTaskRead{}}
+	return &copilotTaskReader{client: client, http: http, ttl: ttl, now: time.Now, reads: map[copilotTaskReadKey]*copilotTaskRead{}}
 }
 
-// read returns the task, reusing a read that is in flight or finished within
-// copilotTaskReadTTL. Failures are shared with the polls waiting on them but
-// never remembered, so the next poll reads again.
+// read returns the task, reusing a read that the same client has in flight or
+// finished within copilotTaskReadTTL. Failures are shared with the polls
+// waiting on them but never remembered, so the next poll reads again.
 func (r *copilotTaskReader) read(ctx context.Context, taskID string) (*copilotTaskSnapshot, error) {
+	client, err := r.client.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := copilotTaskReadKey{client: client, taskID: taskID}
 	for attempt := 0; ; attempt++ {
 		r.mu.Lock()
-		read, ok := r.reads[taskID]
+		read, ok := r.reads[key]
 		if !ok || r.expired(read) {
 			read = &copilotTaskRead{done: make(chan struct{})}
 			r.evictLocked()
-			r.reads[taskID] = read
+			r.reads[key] = read
 			r.mu.Unlock()
-			r.fetch(ctx, taskID, read)
+			r.fetch(ctx, client, key, read)
 			return read.snapshot, read.err
 		}
 		r.mu.Unlock()
@@ -203,27 +218,22 @@ func (r *copilotTaskReader) evictLocked() {
 	}
 }
 
-func (r *copilotTaskReader) fetch(ctx context.Context, taskID string, read *copilotTaskRead) {
+func (r *copilotTaskReader) fetch(ctx context.Context, client *gogithub.Client, key copilotTaskReadKey, read *copilotTaskRead) {
 	defer func() {
 		read.at = r.now()
 		close(read.done)
 		if read.err != nil {
 			r.mu.Lock()
-			if r.reads[taskID] == read {
-				delete(r.reads, taskID)
+			if r.reads[key] == read {
+				delete(r.reads, key)
 			}
 			r.mu.Unlock()
 		}
 	}()
 
-	client, err := r.client.resolve(ctx)
-	if err != nil {
-		read.err = err
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, copilotTaskStatusTimeout)
 	defer cancel()
-	request, err := newAgentAutomationHTTPRequest(ctx, client, agentAutomationRequest{method: http.MethodGet, path: "agents/tasks/" + taskID})
+	request, err := newAgentAutomationHTTPRequest(ctx, client, agentAutomationRequest{method: http.MethodGet, path: "agents/tasks/" + key.taskID})
 	if err != nil {
 		read.err = fmt.Errorf("creating Copilot task request: %w", err)
 		return
@@ -233,18 +243,26 @@ func (r *copilotTaskReader) fetch(ctx context.Context, taskID string, read *copi
 		read.err = eventsAPIError("reading Copilot task", "Copilot task", resp, err)
 		return
 	}
-	read.snapshot, read.err = decodeCopilotTaskSnapshot(taskID, page.Body)
+	read.snapshot, read.err = decodeCopilotTaskSnapshot(key.taskID, page.Body)
 }
 
 // conditionalGetter issues GET requests that revalidate what an earlier
 // response said with its ETag, so an unchanged resource answers 304, which
 // GitHub does not count against the rate limit. Only responses that carry an
 // ETag are remembered, so an endpoint without validators is simply read each
-// time. It is owned by one set of event backends, which serve one caller.
+// time. A response is remembered for the client that read it and is only
+// revalidated for that client, so callers that share a getter never see each
+// other's responses.
 type conditionalGetter struct {
 	mu      sync.Mutex
-	entries map[string]conditionalEntry
-	order   []string
+	entries map[conditionalKey]conditionalEntry
+	order   []conditionalKey
+}
+
+// conditionalKey names a resource as read by one client.
+type conditionalKey struct {
+	client *gogithub.Client
+	url    string
 }
 
 type conditionalEntry struct {
@@ -264,14 +282,14 @@ type conditionalPage struct {
 const maxConditionalEntries = 128
 
 func newConditionalGetter() *conditionalGetter {
-	return &conditionalGetter{entries: map[string]conditionalEntry{}}
+	return &conditionalGetter{entries: map[conditionalKey]conditionalEntry{}}
 }
 
-// get sends the request, revalidating when the same URL was read before, and
-// returns the body, which is limited to limit bytes. On failure the response,
-// when there is one, is returned for error translation.
+// get sends the request, revalidating when the same client read the same URL
+// before, and returns the body, which is limited to limit bytes. On failure the
+// response, when there is one, is returned for error translation.
 func (g *conditionalGetter) get(client *gogithub.Client, req *http.Request, limit int64) (conditionalPage, *gogithub.Response, error) {
-	key := req.URL.String()
+	key := conditionalKey{client: client, url: req.URL.String()}
 	g.mu.Lock()
 	cached, haveCached := g.entries[key]
 	g.mu.Unlock()
@@ -310,7 +328,7 @@ func (g *conditionalGetter) get(client *gogithub.Client, req *http.Request, limi
 	return page, resp, nil
 }
 
-func (g *conditionalGetter) remember(key string, entry conditionalEntry) {
+func (g *conditionalGetter) remember(key conditionalKey, entry conditionalEntry) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, ok := g.entries[key]; !ok {
@@ -323,12 +341,12 @@ func (g *conditionalGetter) remember(key string, entry conditionalEntry) {
 	g.entries[key] = entry
 }
 
-func (g *conditionalGetter) forget(key string) {
+func (g *conditionalGetter) forget(key conditionalKey) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, ok := g.entries[key]; ok {
 		delete(g.entries, key)
-		g.order = slices.DeleteFunc(g.order, func(k string) bool { return k == key })
+		g.order = slices.DeleteFunc(g.order, func(k conditionalKey) bool { return k == key })
 	}
 }
 
@@ -367,9 +385,16 @@ func decodeCopilotCursor[S any](raw json.RawMessage, what string) (S, error) {
 
 func (c copilotStateCursor) valid() bool { return len(c.State) <= maxCopilotStateLength }
 
-func sessionDigest(id string) string {
+func copilotIDDigest(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return hex.EncodeToString(sum[:4])
+}
+
+// copilotSessionTime is when a session last changed state as far as the task
+// reports it: when it completed, else when it was last updated, else when it
+// was created.
+func copilotSessionTime(session copilotTaskSessionStatus) time.Time {
+	return firstCopilotTime(session.CompletedAt, session.UpdatedAt, &session.CreatedAt)
 }
 
 // pollFloor is the oldest occurrence a poll with a maxAge may deliver.
@@ -485,12 +510,18 @@ func (p *copilotTaskPollers) sessionCompleted() events.TypedPoller[CopilotTaskAr
 		}
 
 		floor := pollFloor(req)
+		// Oldest first, whatever order the task lists its sessions in, so a
+		// small maxEvents never delivers a newer end before an older one.
+		sessions := slices.Clone(task.Sessions)
+		slices.SortStableFunc(sessions, func(a, b copilotTaskSessionStatus) int {
+			return cmp.Or(copilotSessionTime(a).Compare(copilotSessionTime(b)), cmp.Compare(a.ID, b.ID))
+		})
 		var terminal []string
-		for _, session := range task.Sessions {
+		for _, session := range sessions {
 			if !isTerminalCopilotState(session.State) {
 				continue
 			}
-			digest := sessionDigest(session.ID)
+			digest := copilotIDDigest(session.ID)
 			if baseline || reported[digest] {
 				terminal = append(terminal, digest)
 				continue
@@ -501,7 +532,7 @@ func (p *copilotTaskPollers) sessionCompleted() events.TypedPoller[CopilotTaskAr
 				continue
 			}
 			terminal = append(terminal, digest)
-			at := firstCopilotTime(session.CompletedAt, session.UpdatedAt, &session.CreatedAt)
+			at := copilotSessionTime(session)
 			if !floor.IsZero() && at.Before(floor) {
 				result.Truncated = true
 				continue
@@ -582,6 +613,10 @@ func (p *copilotTaskPollers) pullRequestOpened() events.TypedPoller[CopilotTaskA
 			return events.PollResult{}, err
 		}
 		pulls := task.pullRequests()
+		if len(pulls) > maxCopilotTaskPullRequests {
+			// Forgetting one would report it again on every poll.
+			return events.PollResult{}, copilotPullRequestLimitError("task", maxCopilotTaskPullRequests)
+		}
 		result := events.PollResult{NextPoll: taskPollInterval(task.State)}
 
 		var known []int64
@@ -613,9 +648,6 @@ func (p *copilotTaskPollers) pullRequestOpened() events.TypedPoller[CopilotTaskA
 			result.Events = append(result.Events, newCopilotOccurrence(EventCopilotTaskPullRequestOpened,
 				CopilotTaskPullRequestEventID(args.TaskID, pull.Data.ID), at,
 				CopilotTaskPullRequestOpenedData{TaskID: args.TaskID, PullRequestID: pull.Data.ID, PullRequestNodeID: pull.Data.GlobalID}))
-		}
-		if len(remembered) > maxCopilotTaskPullRequests {
-			remembered = remembered[len(remembered)-maxCopilotTaskPullRequests:]
 		}
 		result.State = encodeEventState(copilotPullRequestsCursor{Pulls: remembered})
 		if result.HasMore {

@@ -75,12 +75,20 @@ task and session events above to follow the run.
 - `copilot.issue.pull_request_opened` fires when the Copilot coding agent opens a
   pull request in the same repository that references the issue, as happens
   after `assign_copilot_to_issue` or `assign_copilot_to_issue_with_intent`. It
-  reads the issue timeline for cross-references from a pull request authored by
-  `Copilot`. Subscribing to a pull request number fails with `NotFound`.
+  reads the issue timeline for cross-references from a pull request in the same
+  repository that the agent opened. The agent is recognised by the GitHub App
+  the pull request was created through (`copilot-swe-agent`), which is how a
+  real agent pull request appears: the person who assigned the work is the
+  timeline actor and the pull request's author, so the author is not what marks
+  it. A pull request authored by the `Copilot` bot account is accepted too. Any
+  other cross-reference, including a pull request made by a person or another
+  app, is ignored. Subscribing to a pull request number fails with `NotFound`.
 - `copilot.code_review.completed` fires once per review Copilot code review
   submits on a pull request, as happens after `request_copilot_review`. A review
-  requested later reports again, under its own review ID. Pending reviews are
-  skipped.
+  requested later reports again, under its own review ID. A review keeps the ID
+  it was created with when it is submitted, so while a Copilot review is pending
+  (only its author can see one, so this is rare) the reviews after it wait, and
+  all are reported once it is submitted or deleted.
 
 ### Automations
 
@@ -135,6 +143,27 @@ validators today, so every poll of those costs a request; the tasks endpoint is
 rate limited to about 60 requests a minute. While a task is `queued` or
 `in_progress`, `nextPollMs` is 15 seconds. Rate limiting is reported as
 `ResourceExhausted`.
+
+The shared reads and the `ETag` validators are kept per caller: they are keyed
+by the GitHub client that made the request, so one token never receives another
+token's cached response. They last as long as the event sources do, which is the
+life of the process for the stdio server. A host that builds new event sources,
+and a new client, for each request starts with empty caches on every poll, so
+there each poll costs the requests described above.
+
+## Limits
+
+A cursor stays small, so a subscription that would have to drop something to fit
+fails with `ResourceExhausted` instead of silently missing or repeating events.
+Events already found are delivered first. These are the limits:
+
+- more than 32 Copilot pull requests referencing one issue;
+- more than 64 pull request artifacts on one task.
+
+Events are delivered oldest first. Automations created at the same moment are
+ordered by ID, and sessions are ordered by when they ended. A cursor holds only
+the newest creation time and ID, so an automation that first appears with the
+same creation time as one already reported and a lower ID is missed.
 
 ## What is not covered, and why
 
