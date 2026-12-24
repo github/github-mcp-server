@@ -6,20 +6,21 @@ package github
 // events_accounts_forwarding.go.
 
 // accountEventDefinitions gate each event on the tool that reads the same data,
-// so a connection that cannot read it is never offered the event. The
-// organization events have no read tool of their own, so they follow the
-// toolset that reads organizations and teams.
+// so a connection that cannot read it is never offered the event.
+// orgs.my_membership.changed is the exception: no tool lists the caller's own
+// organization memberships, so it follows search_orgs, the closest organization
+// reader.
 var accountEventDefinitions = []eventDefinition{
 	{contract: NotificationsInboxUpdatedContract, reader: "list_notifications"},
 	{contract: NotificationsInboxReadContract, reader: "list_notifications"},
 	{contract: NotificationsThreadChangedContract, reader: "get_notification_details"},
 	{contract: NotificationsRepositorySubscriptionChangedContract, reader: "list_notifications"},
-	{contract: OrgsMembershipChangedContract, reader: "search_orgs"},
+	{contract: OrgsMembershipChangedContract, reader: "list_org_members"},
 	{contract: OrgsMyMembershipChangedContract, reader: "search_orgs"},
 	{contract: TeamsTeamChangedContract, reader: "get_teams"},
 	{contract: TeamsMembershipChangedContract, reader: "get_team_members"},
 	{contract: TeamsMyMembershipChangedContract, reader: "get_teams"},
-	{contract: TeamsRepositoryChangedContract, reader: "get_teams"},
+	{contract: TeamsRepositoryChangedContract, reader: "list_team_repositories"},
 	{contract: RulesetChangedContract, reader: "repository_ruleset_read"},
 	{contract: RuleSuiteEvaluatedContract, reader: "repository_ruleset_read"},
 	{contract: CustomPropertyChangedContract, reader: "custom_properties_read"},

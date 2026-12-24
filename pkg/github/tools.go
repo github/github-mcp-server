@@ -227,6 +227,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GetMe(t),
 		GetTeams(t),
 		GetTeamMembers(t),
+		ListTeamRepositories(t),
 
 		// Repository tools
 		SearchRepositories(t),
@@ -279,6 +280,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 
 		// Organization tools
 		SearchOrgs(t),
+		ListOrgMembers(t),
 
 		// Governance tools
 		RepositoryRulesetRead(t),

@@ -10,7 +10,7 @@ type toolRequirements struct {
 var requirements = map[string]toolRequirements{
 	"account-and-team-context": {
 		required: [][]string{{"get_me"}},
-		optional: []string{"get_teams", "get_team_members", "list_repository_collaborators", "search_users"},
+		optional: []string{"get_teams", "get_team_members", "list_team_repositories", "list_org_members", "list_repository_collaborators", "search_users"},
 	},
 	"codebase-exploration": {
 		required: [][]string{{"get_file_contents"}, {"search_code"}},

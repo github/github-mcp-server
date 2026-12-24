@@ -58,9 +58,19 @@ func TestAccountEventsFollowTheToolsetsThatReadTheirData(t *testing.T) {
 		{name: "governance", toolsets: []string{"governance"}, want: accountGovernanceEvents},
 		{name: "repositories only", toolsets: []string{"repos"}},
 		{
-			name: "excluding the team reader keeps the member reader's event", toolsets: []string{"context"},
+			name: "excluding the team reader keeps the readers of the other team events", toolsets: []string{"context"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"get_teams"}) },
-			want: []string{EventTeamsMembershipChanged, EventUsersProfileChanged},
+			want: []string{EventTeamsMembershipChanged, EventTeamsRepositoryChanged, EventUsersProfileChanged},
+		},
+		{
+			name: "excluding the team repository reader withdraws only its event", toolsets: []string{"context"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"list_team_repositories"}) },
+			want: []string{EventTeamsTeamChanged, EventTeamsMembershipChanged, EventTeamsMyMembershipChanged, EventUsersProfileChanged},
+		},
+		{
+			name: "excluding the member reader withdraws only the organization's membership event", toolsets: []string{"orgs"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"list_org_members"}) },
+			want: []string{EventOrgsMyMembershipChanged},
 		},
 		{
 			name: "excluding the notification list withdraws three of its events", toolsets: []string{"notifications"},

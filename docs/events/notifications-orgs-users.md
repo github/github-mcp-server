@@ -24,12 +24,14 @@ to the connection, so toolset selection, allowlists, exclusions, read-only mode
 and token-scope filtering apply as they do to tools. Enabling another tool of
 the toolset does not offer the event.
 
-An event follows the closest tool that reads the same kind of data, which is
-not always the same data: the organization events follow `search_orgs`, and
-the team events `get_teams` and `get_team_members`, although no tool lists an
-organization's members or invitations or a team's repositories. What an event
-reports is still bounded by the caller's own token: the API answers with what
-that token may read, and `403` or `404` otherwise.
+An event follows the tool that reads the same data. `orgs.membership.changed`
+follows `list_org_members`, which lists members by role and, with
+`state: pending`, invitations, and `teams.repository.changed` follows
+`list_team_repositories`. `orgs.my_membership.changed` is the exception: no
+tool lists the caller's own organization memberships, so it follows
+`search_orgs`, the closest organization reader. What an event reports is still
+bounded by the caller's own token: the API answers with what that token may
+read, and `403` or `404` otherwise.
 
 ### Notifications (`notifications` toolset)
 
@@ -73,7 +75,7 @@ The notifications API is built for polling and these pollers follow it:
 
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
 |-------|------------------------|-------------------|-----------|------------|--------|
-| `orgs.membership.changed` | `org`, optional `username` | `org`, `action` (`invited`, `added`, `removed`, `invitation_closed`, `role_changed`), `user_id` or `invitation_id`, `login`, `role` | `org-membership:<org>:<u<id>|i<id>|login>:<action>:<batch>` | `search_orgs` | `GET /orgs/{org}/members?role=all` and `role=admin`, `GET /orgs/{org}/invitations`; with `username`, `GET /orgs/{org}/memberships/{username}` |
+| `orgs.membership.changed` | `org`, optional `username` | `org`, `action` (`invited`, `added`, `removed`, `invitation_closed`, `role_changed`), `user_id` or `invitation_id`, `login`, `role` | `org-membership:<org>:<u<id>|i<id>|login>:<action>:<batch>` | `list_org_members` | `GET /orgs/{org}/members?role=all` and `role=admin`, `GET /orgs/{org}/invitations`; with `username`, `GET /orgs/{org}/memberships/{username}` |
 | `orgs.my_membership.changed` | none | `org_id`, `org`, `action` (as above), `role` | `my-org-membership:<org_id>:<action>:<batch>` | `search_orgs` | `GET /user/memberships/orgs` |
 
 An accepted invitation is reported as `invitation_closed` for the invitation and
@@ -94,7 +96,7 @@ as everyone having left.
 | `teams.team.changed` | `org` | `org`, `team_id`, `slug`, `action` (`created`, `updated`, `deleted`) | `team:<org>:<team_id>:<action>:<batch>` | `get_teams` | `GET /orgs/{org}/teams` |
 | `teams.membership.changed` | `org`, `team_slug`, optional `username` | `org`, `team_slug`, `action` (as for organizations), `user_id` or `invitation_id`, `login`, `role` (`member`, `maintainer`) | `team-membership:<org/team>:<…>:<action>:<batch>` | `get_team_members` | `GET /orgs/{org}/teams/{slug}/members?role=all` and `role=maintainer`, `…/invitations`; with `username`, `…/memberships/{username}` |
 | `teams.my_membership.changed` | none | `team_id`, `org`, `slug`, `action` (`added`, `removed`) | `my-team-membership:<team_id>:<action>:<batch>` | `get_teams` | `GET /user/teams` |
-| `teams.repository.changed` | `org`, `team_slug` | `org`, `team_slug`, `action` (`added`, `removed`, `permission_changed`), `repository_id`, `repository`, `permission` | `team-repository:<org/team>:<repository_id>:<action>:<batch>` | `get_teams` | `GET /orgs/{org}/teams/{slug}/repos` |
+| `teams.repository.changed` | `org`, `team_slug` | `org`, `team_slug`, `action` (`added`, `removed`, `permission_changed`), `repository_id`, `repository`, `permission` | `team-repository:<org/team>:<repository_id>:<action>:<batch>` | `list_team_repositories` | `GET /orgs/{org}/teams/{slug}/repos` |
 
 `teams.team.changed` reports a team edit (name, description, privacy,
 notification setting, permission or parent) as `updated`. Members of child teams
@@ -103,7 +105,9 @@ count as members of the parent, as in the API.
 `teams.membership.changed` reports `role` for members and for a person added or
 removed, but not for an invitation: the role the API gives a team invitation is
 the person's role in the organization, which says nothing of their role in the
-team. When a team is deleted, its members, its invitations and its repositories
+team. It follows `get_team_members` only to decide whether the event is offered;
+it reads the roster itself, page by page, so it is not limited to the first 100
+members that tool returns. When a team is deleted, its members, its invitations and its repositories
 are listed as not found; the next poll of `teams.membership.changed` and
 `teams.repository.changed` reports every one of them as removed or closed
 instead of failing with `NotFound` (the first poll of a team that does not

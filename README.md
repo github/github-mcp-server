@@ -804,6 +804,13 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - **OAuth Challenge Scopes**: `read:org`
   - `user`: Username to get teams for. If not provided, uses the authenticated user. (string, optional)
 
+- **list_team_repositories** - List team repositories
+  - **OAuth Challenge Scopes**: `read:org`
+  - `org`: Organization login (owner) that contains the team. (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `team_slug`: Team slug (string, required)
+
 - **ui_get** - Get UI data
   - **OAuth Challenge Scopes**: `repo`, `read:org`
   - `method`: The type of data to fetch (string, required)
@@ -1256,6 +1263,14 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 <details>
 
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="pkg/octicons/icons/organization-dark.png"><source media="(prefers-color-scheme: light)" srcset="pkg/octicons/icons/organization-light.png"><img src="pkg/octicons/icons/organization-light.png" width="20" height="20" alt="organization"></picture> Organizations</summary>
+
+- **list_org_members** - List organization members
+  - **OAuth Challenge Scopes**: `read:org`
+  - `org`: Organization login (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `role`: Filter active members by role: 'admin' (owners), 'member' (non-owners) or 'all' (default). Members are then reported with that role; with 'all' no role is reported. Ignored for pending invitations. (string, optional)
+  - `state`: 'active' lists the members (default). 'pending' lists invitations that have not been accepted, which only organization owners can read. (string, optional)
 
 - **search_orgs** - Search organizations
   - **OAuth Challenge Scopes**: `read:org`
