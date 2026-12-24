@@ -53,8 +53,8 @@ type PullRequestArtifactWriteInput struct {
 	PullRequestArtifactCoordinates
 	Method         string  `json:"method" jsonschema:"Write operation: publish, update, or delete"`
 	ArtifactNumber int     `json:"artifact_number,omitempty" jsonschema:"Positive PR-scoped artifact number; required for update and delete"`
-	Name           string  `json:"name,omitempty" jsonschema:"Exact artifact name for publish; mutually exclusive with name_key. Do not copy sanitized display names from read results"`
-	NameKey        string  `json:"name_key,omitempty" jsonschema:"Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name"`
+	Name           string  `json:"name,omitempty" jsonschema:"Exact artifact name for publish; mutually exclusive with name_key. At most 231 characters; start with a Unicode letter or number and use only Unicode letters and numbers with optional combining marks separated by spaces, periods, hyphens, or underscores. Must not end with a separator or consist only of ASCII digits. Do not copy sanitized display names from read results"`
+	NameKey        string  `json:"name_key,omitempty" jsonschema:"Lossless name key returned by artifact reads or writes for publish; mutually exclusive with name. Pass verbatim without decoding. The decoded name must satisfy the same restrictions as name"`
 	Type           string  `json:"type,omitempty" jsonschema:"Artifact type for publish: generic or embedded_html; omission defaults to generic"`
 	Body           *string `json:"body,omitempty" jsonschema:"Nonempty artifact content; required for publish, optional for update"`
 	CommitOID      *string `json:"commit_oid,omitempty" jsonschema:"Full commit OID to associate with the written version; optional for publish and update. Update keeps the previous association when omitted"`
