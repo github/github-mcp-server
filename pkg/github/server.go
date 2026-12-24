@@ -8,17 +8,22 @@ import (
 	"strings"
 	"time"
 
-	gherrors "github.com/github/github-mcp-server/pkg/errors"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/octicons"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	gherrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/octicons"
+	"github.com/github/github-mcp-server/v2/pkg/skills"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type MCPServerConfig struct {
 	// Version of the server
 	Version string
+
+	// IconBaseURL is the public directory URL serving the bundled icon PNGs.
+	// Leave empty to advertise inline icons.
+	IconBaseURL string
 
 	// GitHub Host to target for API requests (e.g. github.com or github.enterprise.com)
 	Host string
@@ -63,6 +68,11 @@ type MCPServerConfig struct {
 	// or they are explicitly listed in EnabledTools.
 	ExcludeTools []string
 
+	// SkillsSource overrides the bundled skill catalog when skills are enabled.
+	// Extend catalog.Source() with Registry.WithSkills to add integrator skills.
+	// The catalog is filtered against this request's configured tools.
+	SkillsSource *skills.Registry
+
 	// TokenScopes contains the OAuth scopes available to the token.
 	// When non-nil, tools requiring scopes not in this list will be hidden.
 	// This is used for PAT scope filtering where we can't issue scope challenges.
@@ -71,6 +81,11 @@ type MCPServerConfig struct {
 	// TokenProvider, when non-nil, supplies the GitHub token for each API
 	// request instead of the static Token.
 	TokenProvider func() string
+
+	// LogToolCalls enables tool completion events for this server instance.
+	// It is disabled by default. Hosted integrations with existing MCP request
+	// logging should leave it disabled to avoid duplicate telemetry.
+	LogToolCalls bool
 
 	// ToolHandlerMiddleware wraps every registered tool handler. Unlike MCP
 	// receiving middleware, these wrappers execute inside Server.callTool, so
@@ -84,6 +99,10 @@ type MCPServerConfig struct {
 type MCPServerOption func(*mcp.ServerOptions)
 
 func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependencies, inv *inventory.Inventory, middleware ...mcp.Middleware) (*mcp.Server, error) {
+	ctx = inv.WithFeatureState(ctx)
+	if cfg.IconBaseURL != "" {
+		ctx = octicons.WithBaseURL(ctx, cfg.IconBaseURL)
+	}
 	// Create the MCP server
 	serverOpts := &mcp.ServerOptions{
 		Instructions:      inv.Instructions(),
@@ -108,21 +127,67 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		o(serverOpts)
 	}
 
-	ghServer := NewServer(cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
+	if deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) {
+		if serverOpts.Capabilities == nil {
+			serverOpts.Capabilities = &mcp.ServerCapabilities{}
+		}
+		if serverOpts.Capabilities.Extensions == nil {
+			serverOpts.Capabilities.Extensions = map[string]any{}
+		}
+		serverOpts.Capabilities.Extensions[filesExtensionID] = map[string]any{}
+	}
 
-	// Add middlewares. Order matters - for example, the error context middleware should be applied last so that it runs FIRST (closest to the handler) to ensure all errors are captured,
-	// and any middleware that needs to read or modify the context should be before it.
-	ghServer.AddReceivingMiddleware(middleware...)
-	ghServer.AddReceivingMiddleware(injectFeatureStateMiddleware(inv))
-	ghServer.AddReceivingMiddleware(InjectDepsMiddleware(deps))
-	ghServer.AddReceivingMiddleware(addGitHubAPIErrorToContext)
+	publisher, err := skillsPublisher(ctx, cfg, deps, inv)
+	if err != nil {
+		return nil, err
+	}
+	if publisher != nil {
+		serverOpts.Instructions = ""
+		setCacheable := serverOpts.SetCacheable
+		serverOpts.SetCacheable = func(ctx context.Context, req mcp.Request, c *mcp.Cacheable) {
+			if setCacheable != nil {
+				setCacheable(ctx, req, c)
+			}
+			switch req.(type) {
+			case *mcp.ListResourcesRequest, *mcp.ReadResourceRequest:
+				c.CacheScope = "private"
+			}
+		}
+		if serverOpts.Capabilities == nil {
+			serverOpts.Capabilities = &mcp.ServerCapabilities{}
+		}
+		publisher.DeclareCapability(serverOpts.Capabilities)
+	}
+
+	ghServer := newServer(ctx, cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
+	if publisher != nil {
+		if err := publisher.Install(ghServer); err != nil {
+			return nil, fmt.Errorf("install skills extension: %w", err)
+		}
+	}
 
 	if unrecognized := inv.UnrecognizedToolsets(); len(unrecognized) > 0 {
 		cfg.Logger.Warn("Warning: unrecognized toolsets ignored", "toolsets", strings.Join(unrecognized, ", "))
 	}
 
 	// Register GitHub tools/resources/prompts from the inventory.
-	inv.RegisterAll(ctx, ghServer, deps, cfg.ToolHandlerMiddleware...)
+	toolHandlerMiddleware := cfg.ToolHandlerMiddleware
+	if cfg.LogToolCalls {
+		// Keep logging outermost so its duration and outcome include configured
+		// middleware, which may short-circuit (for example during OAuth).
+		toolHandlerMiddleware = append([]inventory.ToolHandlerMiddleware{ToolCallLoggingMiddleware()}, toolHandlerMiddleware...)
+	}
+	inv.RegisterAll(ctx, ghServer, deps, toolHandlerMiddleware...)
+
+	// Add request middleware after registering tools so it wraps the protocol
+	// adapter. Preflight and legacy typed calls then receive the same request
+	// context as modern typed calls.
+	// Middleware order matters: the error context wrapper is applied last so it
+	// runs first and can observe errors from every inner middleware.
+	ghServer.AddReceivingMiddleware(middleware...)
+	ghServer.AddReceivingMiddleware(injectFeatureStateMiddleware(inv))
+	ghServer.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+	ghServer.AddReceivingMiddleware(addGitHubAPIErrorToContext)
 
 	// Register MCP App UI resources whenever the embedded UI assets are
 	// available. The resources are static HTML referenced by tools' _meta.ui
@@ -175,6 +240,10 @@ func addGitHubAPIErrorToContext(next mcp.MethodHandler) mcp.MethodHandler {
 // name, display title, and options. If name or title are empty the defaults
 // "github-mcp-server" and "GitHub MCP Server" are used.
 func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
+	return newServer(context.Background(), version, name, title, opts)
+}
+
+func newServer(ctx context.Context, version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
 	if opts == nil {
 		opts = &mcp.ServerOptions{}
 	}
@@ -191,7 +260,7 @@ func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server
 		Name:    name,
 		Title:   title,
 		Version: version,
-		Icons:   octicons.Icons("mark-github"),
+		Icons:   octicons.Resolve(ctx, octicons.Icons("mark-github")),
 	}, opts)
 
 	return s
@@ -209,7 +278,9 @@ func CompletionsHandler(getClient GetClientFn) func(ctx context.Context, req *mc
 			}
 			return nil, fmt.Errorf("unsupported resource URI: %s", req.Params.Ref.URI)
 		case "ref/prompt":
-			return nil, nil
+			return &mcp.CompleteResult{
+				Completion: mcp.CompletionResultDetails{Values: []string{}},
+			}, nil
 		default:
 			return nil, fmt.Errorf("unsupported ref type: %s", req.Params.Ref.Type)
 		}

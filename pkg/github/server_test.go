@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/lockdown"
-	"github.com/github/github-mcp-server/pkg/observability"
-	"github.com/github/github-mcp-server/pkg/observability/metrics"
-	"github.com/github/github-mcp-server/pkg/raw"
-	"github.com/github/github-mcp-server/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/lockdown"
+	"github.com/github/github-mcp-server/v2/pkg/observability"
+	"github.com/github/github-mcp-server/v2/pkg/observability/metrics"
+	"github.com/github/github-mcp-server/v2/pkg/raw"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
@@ -194,6 +194,69 @@ func TestNewMCPServer_CreatesSuccessfully(t *testing.T) {
 	// is already tested in pkg/github/*_test.go.
 }
 
+func TestNewMCPServerTypedLegacyPreflightAndHandlerReceiveDependencies(t *testing.T) {
+	type output struct {
+		OK bool `json:"ok"`
+	}
+	deps := stubDeps{obsv: stubExporters()}
+	tool := NewToolWithSchemaOptions[struct{}, output](
+		inventory.ToolsetMetadata{ID: inventory.ToolsetID("test"), Description: "Test"},
+		mcp.Tool{Name: "typed_dependency_tool"},
+		inventory.ScopeAccess{},
+		inventory.TypedSchemaOptions{
+			Preflight: func(ctx context.Context, _ *mcp.CallToolRequest) (context.Context, *mcp.CallToolResult, error) {
+				if _, ok := DepsFromContext(ctx); !ok {
+					return ctx, nil, errors.New("dependencies missing in preflight")
+				}
+				return ctx, nil, nil
+			},
+		},
+		func(ctx context.Context, handlerDeps ToolDependencies, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, output, error) {
+			if _, ok := DepsFromContext(ctx); !ok || handlerDeps == nil {
+				return nil, output{}, errors.New("dependencies missing in handler")
+			}
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "legacy text"}},
+			}, output{OK: true}, nil
+		},
+	)
+	inv, err := inventory.NewBuilder().
+		SetTools([]inventory.ServerTool{tool}).
+		WithToolsets([]string{"all"}).
+		Build()
+	require.NoError(t, err)
+	cfg := MCPServerConfig{
+		Version:    "test",
+		Translator: translations.NullTranslationHelper,
+		Logger:     slog.New(slog.DiscardHandler),
+	}
+	server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+	require.NoError(t, err)
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "legacy-test", Version: "1"}, nil)
+	clientSession, err := client.Connect(context.Background(), clientTransport, &mcp.ClientSessionOptions{
+		ProtocolVersion: "2025-11-25",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = clientSession.Close() })
+
+	list, err := clientSession.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, list.Tools, 1)
+	assert.Nil(t, list.Tools[0].OutputSchema)
+
+	result, err := clientSession.CallTool(context.Background(), &mcp.CallToolParams{Name: "typed_dependency_tool"})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	assert.Nil(t, result.StructuredContent)
+	require.Len(t, result.Content, 1)
+	assert.Equal(t, "legacy text", result.Content[0].(*mcp.TextContent).Text)
+}
+
 func TestFeatureStateMiddlewareCachesHandlerChecks(t *testing.T) {
 	var calls int
 	checker := func(_ context.Context, flag string) (bool, error) {
@@ -235,6 +298,50 @@ func advertisedServerCapabilities(t *testing.T, server *mcp.Server) *mcp.ServerC
 	result := clientSession.InitializeResult()
 	require.NotNil(t, result, "expected an initialize result")
 	return result.Capabilities
+}
+
+func TestNewMCPServerExcludesDeprecatedAliasFromToolsList(t *testing.T) {
+	listToolNames := func(t *testing.T, excluded []string) []string {
+		t.Helper()
+		translator := translations.NullTranslationHelper
+		inv, err := NewInventory(translator).
+			WithDeprecatedAliases(DeprecatedToolAliases).
+			WithToolsets([]string{"actions"}).
+			WithExcludeTools(excluded).
+			Build()
+		require.NoError(t, err)
+
+		deps := stubDeps{t: translator, obsv: stubExporters()}
+		cfg := MCPServerConfig{
+			Version:           "test",
+			Translator:        translator,
+			Logger:            slog.New(slog.DiscardHandler),
+			ContentWindowSize: 5000,
+		}
+		server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+		require.NoError(t, err)
+
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = serverSession.Close() })
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.1"}, nil)
+		clientSession, err := client.Connect(context.Background(), clientTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = clientSession.Close() })
+
+		list, err := clientSession.ListTools(context.Background(), nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(list.Tools))
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	require.Contains(t, listToolNames(t, nil), "actions_run_trigger")
+	require.NotContains(t, listToolNames(t, []string{"run_workflow"}), "actions_run_trigger")
 }
 
 // TestNewMCPServer_AdvertisedCapabilities locks in the capability contract set by
@@ -389,6 +496,10 @@ func TestNewServer_NameAndTitleViaTranslation(t *testing.T) {
 			require.NotNil(t, got.result.ServerInfo)
 			assert.Equal(t, tt.expectedName, got.result.ServerInfo.Name)
 			assert.Equal(t, tt.expectedTitle, got.result.ServerInfo.Title)
+			require.Len(t, got.result.ServerInfo.Icons, 2)
+			for _, icon := range got.result.ServerInfo.Icons {
+				assert.Contains(t, icon.Source, "data:image/png;base64,")
+			}
 		})
 	}
 }
@@ -462,6 +573,61 @@ func TestCompletionsHandler_RejectsMissingRef(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Contains(t, err.Error(), "missing required parameter: ref")
+		})
+	}
+}
+
+func TestCompletionsHandler(t *testing.T) {
+	clientErr := errors.New("client error")
+	tests := []struct {
+		name       string
+		ref        *mcp.CompleteReference
+		wantErr    string
+		wantClient bool
+	}{
+		{
+			name: "prompt completion",
+			ref:  &mcp.CompleteReference{Type: "ref/prompt"},
+		},
+		{
+			name:       "repository resource completion",
+			ref:        &mcp.CompleteReference{Type: "ref/resource", URI: "repo://{owner}/{repo}/contents/{path}"},
+			wantErr:    clientErr.Error(),
+			wantClient: true,
+		},
+		{
+			name:    "unsupported resource URI",
+			ref:     &mcp.CompleteReference{Type: "ref/resource", URI: "unsupported://resource"},
+			wantErr: "unsupported resource URI: unsupported://resource",
+		},
+		{
+			name:    "unsupported ref type",
+			ref:     &mcp.CompleteReference{Type: "unsupported"},
+			wantErr: "unsupported ref type: unsupported",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clientCalled := false
+			handler := CompletionsHandler(func(context.Context) (*gogithub.Client, error) {
+				clientCalled = true
+				return nil, clientErr
+			})
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{Ref: tt.ref},
+			})
+			assert.Equal(t, tt.wantClient, clientCalled)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, []string{}, result.Completion.Values)
+			data, err := json.Marshal(result)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"completion":{"values":[]}}`, string(data))
 		})
 	}
 }

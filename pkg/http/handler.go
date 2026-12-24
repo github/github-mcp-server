@@ -7,15 +7,15 @@ import (
 	"net/http"
 	"slices"
 
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
-	"github.com/github/github-mcp-server/pkg/github"
-	"github.com/github/github-mcp-server/pkg/http/headers"
-	"github.com/github/github-mcp-server/pkg/http/middleware"
-	"github.com/github/github-mcp-server/pkg/http/oauth"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/scopes"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/http/headers"
+	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
+	"github.com/github/github-mcp-server/v2/pkg/http/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/go-chi/chi/v5"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -46,6 +46,7 @@ type Handler struct {
 	oauthCfg               *oauth.Config
 	scopeFetcher           scopes.FetcherInterface
 	schemaCache            *mcp.SchemaCache
+	iconRoutesRegistered   bool
 }
 
 type HandlerOptions struct {
@@ -226,9 +227,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, &github.MCPServerConfig{
 		Version:           h.config.Version,
+		IconBaseURL:       h.iconBaseURL(r),
 		Translator:        h.t,
 		ContentWindowSize: h.config.ContentWindowSize,
 		Logger:            h.logger,
+		LogToolCalls:      h.config.LogToolCalls,
 		RepoAccessTTL:     h.config.RepoAccessCacheTTL,
 		// Capabilities (no list-changed advertising) are set by NewMCPServer;
 		// here we only supply the remote-specific schema cache.
@@ -315,6 +318,11 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 	for i := range staticTools {
 		validToolNames[staticTools[i].Tool.Name] = true
 	}
+	for alias, canonical := range github.DeprecatedToolAliases {
+		if validToolNames[canonical] {
+			validToolNames[alias] = true
+		}
+	}
 
 	return func(r *http.Request) (*inventory.Inventory, error) {
 		b := inventory.NewBuilder().
@@ -399,11 +407,14 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 	opts := []github.ToolOption{github.WithHost(hostType)}
 	tools := github.AllTools(t, opts...)
 	filterUnavailable := func(tools []inventory.ServerTool) []inventory.ServerTool {
-		if !cfg.disableDeleteRepository {
+		if !cfg.disableDeleteRepository && !cfg.disableDeleteAutomation {
 			return tools
 		}
 		return slices.DeleteFunc(tools, func(tool inventory.ServerTool) bool {
-			return tool.Tool.Name == github.DeleteRepositoryToolName
+			if cfg.disableDeleteRepository && tool.Tool.Name == github.DeleteRepositoryToolName {
+				return true
+			}
+			return cfg.disableDeleteAutomation && tool.Tool.Name == "delete_automation"
 		})
 	}
 
@@ -415,6 +426,7 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
 		SetPrompts(github.AllPrompts(t)).
+		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
 

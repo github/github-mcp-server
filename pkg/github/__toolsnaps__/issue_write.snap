@@ -125,6 +125,17 @@
         ],
         "type": "string"
       },
+      "status": {
+        "description": "Initial planning status (create only). Only open statuses are supported. Draft and Backlog are backlog; Todo is planned; In progress and In review are started. Omit to use the default status, Backlog.",
+        "enum": [
+          "Draft",
+          "Backlog",
+          "Todo",
+          "In progress",
+          "In review"
+        ],
+        "type": "string"
+      },
       "title": {
         "description": "Issue title",
         "type": "string"
@@ -149,5 +160,107 @@
     ],
     "type": "object"
   },
-  "name": "issue_write"
+  "name": "issue_write",
+  "outputSchema": {
+    "additionalProperties": false,
+    "oneOf": [
+      {
+        "properties": {
+          "reason": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "status": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "method",
+          "issue"
+        ]
+      },
+      {
+        "properties": {
+          "issue": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "method": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "status",
+          "reason"
+        ]
+      }
+    ],
+    "properties": {
+      "issue": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status_warning": {
+            "additionalProperties": false,
+            "properties": {
+              "applied": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "requested": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "requested",
+              "applied",
+              "message"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url"
+        ],
+        "type": [
+          "null",
+          "object"
+        ]
+      },
+      "method": {
+        "enum": [
+          "create",
+          "update"
+        ],
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "awaiting_user_submission"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  }
 }

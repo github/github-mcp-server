@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/github/github-mcp-server/pkg/sanitize"
-	"github.com/github/github-mcp-server/pkg/utils"
+	"github.com/github/github-mcp-server/v2/pkg/sanitize"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -213,7 +213,7 @@ func formatGitHubValidationError(resp *github.Response, err error) error {
 		return err
 	}
 
-	parts := make([]string, 0, len(ghErr.Errors)+1)
+	var parts []string
 	if summary := sanitizeGitHubValidationText(ghErr.Message); summary != "" {
 		parts = append(parts, summary)
 	}

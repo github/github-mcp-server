@@ -9,25 +9,110 @@ import (
 	"regexp"
 	"strings"
 
-	ghErrors "github.com/github/github-mcp-server/pkg/errors"
-	"github.com/github/github-mcp-server/pkg/utils"
+	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func hasFilter(query, filterType string) bool {
-	// Match filter at start of string, after whitespace, or after non-word characters like '('
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
-	return matched
+	return hasSearchFilter(query, filterType, "")
 }
 
 func hasSpecificFilter(query, filterType, filterValue string) bool {
-	// Match specific filter:value at start, after whitespace, or after non-word characters
-	// End with word boundary, whitespace, or non-word characters like ')'
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
-	return matched
+	return hasSearchFilter(query, filterType, filterValue)
+}
+
+func hasSearchFilter(query, filterType, filterValue string) bool {
+	for i := 0; i < len(query); i++ {
+		if query[i] == '"' {
+			if isSearchQuoteEscaped(query, i) {
+				continue
+			}
+			// A qualifier-looking string inside a quoted phrase is free text.
+			end := findSearchQuoteEnd(query, i)
+			if end < 0 {
+				return false
+			}
+			i = end
+			continue
+		}
+
+		if i > 0 && query[i-1] != '(' && !isSearchSpace(query[i-1]) {
+			continue
+		}
+		if len(query)-i <= len(filterType) || !strings.EqualFold(query[i:i+len(filterType)], filterType) || query[i+len(filterType)] != ':' {
+			continue
+		}
+
+		valueStart := i + len(filterType) + 1
+		if valueStart == len(query) {
+			continue
+		}
+		if query[valueStart] == '"' {
+			end := findSearchQuoteEnd(query, valueStart)
+			if end < 0 {
+				return false
+			}
+			if filterValue == "" && end > valueStart+1 {
+				return true
+			}
+			if filterValue != "" && strings.EqualFold(query[valueStart+1:end], filterValue) && isSearchFilterValueBoundary(query, end+1) {
+				return true
+			}
+			i = end
+			continue
+		}
+
+		if filterValue == "" {
+			if !isSearchSpace(query[valueStart]) {
+				return true
+			}
+			continue
+		}
+		valueEnd := valueStart + len(filterValue)
+		if valueEnd <= len(query) && strings.EqualFold(query[valueStart:valueEnd], filterValue) && isSearchFilterValueBoundary(query, valueEnd) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func findSearchQuoteEnd(query string, start int) int {
+	for i := start + 1; i < len(query); i++ {
+		if query[i] == '"' && !isSearchQuoteEscaped(query, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSearchQuoteEscaped(query string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && query[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
+}
+
+func isSearchFilterValueBoundary(query string, index int) bool {
+	if index == len(query) {
+		return true
+	}
+	char := query[index]
+	return !isSearchWordByte(char)
+}
+
+func isSearchSpace(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\v' || char == '\f'
+}
+
+func isSearchWordByte(char byte) bool {
+	return char == '_' ||
+		char >= 'a' && char <= 'z' ||
+		char >= 'A' && char <= 'Z' ||
+		char >= '0' && char <= '9'
 }
 
 func hasRepoFilter(query string) bool {
@@ -51,6 +136,17 @@ type searchConfig struct {
 	fields     []string
 	fieldsTool string
 	fieldsDeps ToolDependencies
+}
+
+type SearchIssuesInput struct {
+	Query   string   `json:"query"`
+	Owner   string   `json:"owner,omitempty"`
+	Repo    string   `json:"repo,omitempty"`
+	Sort    string   `json:"sort,omitempty"`
+	Order   string   `json:"order,omitempty"`
+	Fields  []string `json:"fields,omitempty"`
+	Page    *int     `json:"page,omitempty"`
+	PerPage *int     `json:"perPage,omitempty"`
 }
 
 type searchOption func(*searchConfig)
@@ -87,50 +183,33 @@ const (
 // prepareSearchArgs resolves the search query string and REST search options from the tool args,
 // applying the standard is:<type> / repo:<owner>/<repo> munging shared by search_issues and
 // search_pull_requests.
-func prepareSearchArgs(args map[string]any, targetType string, mode searchMode) (string, *github.SearchOptions, error) {
-	query, err := RequiredParam[string](args, "query")
-	if err != nil {
-		return "", nil, err
+func prepareSearchArgs(input SearchIssuesInput, targetType string, mode searchMode) (string, *github.SearchOptions, error) {
+	query := input.Query
+	if query == "" {
+		return "", nil, fmt.Errorf("missing required parameter: query")
 	}
 
 	if !hasSpecificFilter(query, "is", targetType) {
 		query = fmt.Sprintf("is:%s %s", targetType, query)
 	}
 
-	owner, err := OptionalParam[string](args, "owner")
-	if err != nil {
-		return "", nil, err
+	if input.Owner != "" && input.Repo != "" && !hasRepoFilter(query) {
+		query = fmt.Sprintf("repo:%s/%s %s", input.Owner, input.Repo, query)
 	}
 
-	repo, err := OptionalParam[string](args, "repo")
-	if err != nil {
-		return "", nil, err
+	pagination := PaginationParams{Page: 1, PerPage: 30}
+	if input.Page != nil {
+		pagination.Page = *input.Page
 	}
-
-	if owner != "" && repo != "" && !hasRepoFilter(query) {
-		query = fmt.Sprintf("repo:%s/%s %s", owner, repo, query)
-	}
-
-	sort, err := OptionalParam[string](args, "sort")
-	if err != nil {
-		return "", nil, err
-	}
-	order, err := OptionalParam[string](args, "order")
-	if err != nil {
-		return "", nil, err
-	}
-	pagination, err := OptionalPaginationParams(args)
-	if err != nil {
-		return "", nil, err
+	if input.PerPage != nil {
+		pagination.PerPage = *input.PerPage
 	}
 
 	opts := &github.SearchOptions{
-		Sort:  sort,
-		Order: order,
-		ListOptions: github.ListOptions{
-			Page:    pagination.Page,
-			PerPage: pagination.PerPage,
-		},
+		Sort:    input.Sort,
+		Order:   input.Order,
+		Page:    pagination.Page,
+		PerPage: pagination.PerPage,
 	}
 
 	// field.<name>:<value> qualifiers require the advanced search API.
@@ -172,36 +251,37 @@ func applySemanticSearch(query string, opts *github.SearchOptions) string {
 func searchHandler(
 	ctx context.Context,
 	getClient GetClientFn,
-	args map[string]any,
+	input SearchIssuesInput,
 	targetType string,
 	errorPrefix string,
 	options ...searchOption,
-) (*mcp.CallToolResult, error) {
+) (*mcp.CallToolResult, SearchIssuesResponse, error) {
+	var output SearchIssuesResponse
 	cfg := searchConfig{}
 	for _, opt := range options {
 		opt(&cfg)
 	}
-	query, opts, err := prepareSearchArgs(args, targetType, searchModeLexical)
+	query, opts, err := prepareSearchArgs(input, targetType, searchModeLexical)
 	if err != nil {
-		return utils.NewToolResultError(err.Error()), nil
+		return utils.NewToolResultError(err.Error()), output, nil
 	}
 
 	client, err := getClient(ctx)
 	if err != nil {
-		return utils.NewToolResultErrorFromErr(errorPrefix+": failed to get GitHub client", err), nil
+		return utils.NewToolResultErrorFromErr(errorPrefix+": failed to get GitHub client", err), output, nil
 	}
 	result, resp, err := client.Search.Issues(ctx, query, opts)
 	if err != nil {
-		return utils.NewToolResultErrorFromErr(errorPrefix, err), nil
+		return utils.NewToolResultErrorFromErr(errorPrefix, err), output, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
-			return utils.NewToolResultErrorFromErr(errorPrefix+": failed to read response body", err), nil
+			return utils.NewToolResultErrorFromErr(errorPrefix+": failed to read response body", err), output, nil
 		}
-		return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, errorPrefix, resp, body), nil
+		return ghErrors.NewGitHubAPIStatusErrorResponse(ctx, errorPrefix, resp, body), output, nil
 	}
 
 	// result.Issues are raw *github.Issue objects marshaled directly below rather than through
@@ -215,7 +295,7 @@ func searchHandler(
 	if len(cfg.fields) > 0 {
 		filteredItems, err := filterEachField(result.Issues, cfg.fields)
 		if err != nil {
-			return utils.NewToolResultErrorFromErr(errorPrefix+": failed to filter results", err), nil
+			return utils.NewToolResultErrorFromErr(errorPrefix+": failed to filter results", err), output, nil
 		}
 		payload = map[string]any{
 			"total_count":        result.Total,
@@ -227,7 +307,7 @@ func searchHandler(
 
 	r, err := json.Marshal(payload)
 	if err != nil {
-		return utils.NewToolResultErrorFromErr(errorPrefix+": failed to marshal response", err), nil
+		return utils.NewToolResultErrorFromErr(errorPrefix+": failed to marshal response", err), output, nil
 	}
 
 	if cfg.fieldsTool != "" {
@@ -238,5 +318,13 @@ func searchHandler(
 	if cfg.postProcess != nil {
 		cfg.postProcess(ctx, result, callResult)
 	}
-	return callResult, nil
+	output = SearchIssuesResponse{
+		Total:             result.Total,
+		IncompleteResults: result.IncompleteResults,
+		Items:             make([]SearchIssueResult, 0, len(result.Issues)),
+	}
+	for _, issue := range result.Issues {
+		output.Items = append(output.Items, SearchIssueResult{Issue: issue})
+	}
+	return callResult, output, nil
 }

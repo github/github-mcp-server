@@ -11,6 +11,42 @@
         "description": "Cursor for pagination. Use the cursor from the previous response.",
         "type": "string"
       },
+      "fields": {
+        "description": "Subset of fields to return for each alert. If omitted, all fields are returned. Supports dot notation for nested fields (for example 'dependency.package.name'). Use this to reduce response size when you only need specific fields; omitting advisory prose fields in particular drops the largest per-alert data.",
+        "items": {
+          "enum": [
+            "number",
+            "state",
+            "dependency",
+            "security_advisory",
+            "security_vulnerability",
+            "html_url",
+            "created_at",
+            "updated_at",
+            "dismissed_reason",
+            "dismissed_comment",
+            "dependency.package",
+            "dependency.package.name",
+            "dependency.package.ecosystem",
+            "dependency.manifest_path",
+            "dependency.scope",
+            "security_advisory.ghsa_id",
+            "security_advisory.cve_id",
+            "security_advisory.summary",
+            "security_advisory.description",
+            "security_advisory.severity",
+            "security_advisory.classification",
+            "security_vulnerability.package",
+            "security_vulnerability.package.name",
+            "security_vulnerability.package.ecosystem",
+            "security_vulnerability.severity",
+            "security_vulnerability.vulnerable_version_range",
+            "security_vulnerability.first_patched_version"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
       "owner": {
         "description": "The owner of the repository.",
         "type": "string"
@@ -53,5 +89,233 @@
     ],
     "type": "object"
   },
-  "name": "list_dependabot_alerts"
+  "name": "list_dependabot_alerts",
+  "outputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "alerts": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "created_at": {
+              "description": "Alert creation time (RFC 3339).",
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "dependency": {
+              "additionalProperties": false,
+              "properties": {
+                "manifest_path": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "package": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "ecosystem": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "type": [
+                    "null",
+                    "object"
+                  ]
+                },
+                "scope": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "type": [
+                "null",
+                "object"
+              ]
+            },
+            "dismissed_comment": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "dismissed_reason": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "html_url": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "number": {
+              "type": [
+                "null",
+                "integer"
+              ]
+            },
+            "security_advisory": {
+              "additionalProperties": false,
+              "properties": {
+                "classification": {
+                  "description": "GitHub advisory classification, such as malware or general.",
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "cve_id": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "description": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "ghsa_id": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "severity": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "summary": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "type": [
+                "null",
+                "object"
+              ]
+            },
+            "security_vulnerability": {
+              "additionalProperties": false,
+              "properties": {
+                "first_patched_version": {
+                  "description": "Earliest version fixing the affected package.",
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "package": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "ecosystem": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "type": [
+                    "null",
+                    "object"
+                  ]
+                },
+                "severity": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "vulnerable_version_range": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "type": [
+                "null",
+                "object"
+              ]
+            },
+            "state": {
+              "type": [
+                "null",
+                "string"
+              ]
+            },
+            "updated_at": {
+              "description": "Alert last update time (RFC 3339).",
+              "type": [
+                "null",
+                "string"
+              ]
+            }
+          },
+          "type": [
+            "null",
+            "object"
+          ]
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "pageInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "hasNextPage": {
+            "type": "boolean"
+          },
+          "hasPreviousPage": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "prevCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hasNextPage",
+          "hasPreviousPage"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "alerts",
+      "pageInfo"
+    ],
+    "type": "object"
+  }
 }

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -49,7 +49,7 @@ func IssueToFixWorkflowPrompt(t translations.TranslationHelperFunc) inventory.Se
 				},
 			},
 		},
-		func(_ context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		func(ctx context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			owner := request.Params.Arguments["owner"]
 			repo := request.Params.Arguments["repo"]
 			title := request.Params.Arguments["title"]
@@ -101,6 +101,11 @@ func IssueToFixWorkflowPrompt(t translations.TranslationHelperFunc) inventory.Se
 					Role:    "assistant",
 					Content: &mcp.TextContent{Text: "Excellent plan! Here's what I'll do:\n\n1. ✅ Create the issue with all specified details\n2. 🤖 Assign to Copilot coding agent for automated fix\n3. 📋 Monitor progress and notify when PR is created\n4. 🔍 Provide PR details for your review\n\nLet me start by creating the issue."},
 				},
+			}
+			if inventory.ResolveFeature(ctx, nil, inventory.FeatureFlag(FeatureFlagIssueToFixReview)) {
+				messages[2].Content = &mcp.TextContent{Text: fmt.Sprintf("I'll help you create the issue '%s' in %s/%s and then coordinate with Copilot to generate a fix. Let me start by drafting the issue from the provided details so you can review it.", title, owner, repo)}
+				messages[3].Content = &mcp.TextContent{Text: "Please:\n1. Show me the full issue (title, description, labels, and assignees) and the Copilot launch details (base branch and full custom instructions), and wait for my agreement\n2. Once I agree, create the issue and assign it to Copilot coding agent to generate a solution\n3. Monitor the process and let me know when the PR is ready for review"}
+				messages[4].Content = &mcp.TextContent{Text: "I will:\n\n1. Show you the full issue and the Copilot launch details, and wait for your agreement\n2. Create the issue with the agreed details\n3. Assign it to Copilot coding agent\n4. Monitor progress and notify when a PR is created\n5. Provide PR details for your review\n\nI will start by drafting the issue."}
 			}
 			return &mcp.GetPromptResult{
 				Messages: messages,

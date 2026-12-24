@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/github/github-mcp-server/internal/oauth"
-	"github.com/github/github-mcp-server/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/internal/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -215,6 +215,9 @@ func startMultiRoundTripAuthorization(ctx context.Context, mgr oauthAuthenticato
 func resumeMultiRoundTripAuthorization(ctx context.Context, mgr oauthAuthenticator, next mcp.ToolHandler, req *mcp.CallToolRequest, flowID string, response *mcp.ElicitResult, logger *slog.Logger) (*mcp.CallToolResult, error) {
 	if response == nil || response.Action != "accept" {
 		if !mgr.Cancel(flowID) {
+			if mgr.HasToken() {
+				return next(ctx, req)
+			}
 			return expiredAuthorizationResult(), nil
 		}
 		return &mcp.CallToolResult{

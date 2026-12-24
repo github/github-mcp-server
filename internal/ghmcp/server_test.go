@@ -3,6 +3,7 @@ package ghmcp
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/github/github-mcp-server/pkg/github"
-	"github.com/github/github-mcp-server/pkg/observability"
-	"github.com/github/github-mcp-server/pkg/observability/metrics"
-	"github.com/github/github-mcp-server/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/observability"
+	"github.com/github/github-mcp-server/v2/pkg/observability/metrics"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -248,4 +249,66 @@ func TestStdioGraphQLUserAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateGitHubClientsRESTVaryIsolation(t *testing.T) {
+	t.Parallel()
+
+	var ifNoneMatches []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inm := r.Header.Get("If-None-Match")
+		ifNoneMatches = append(ifNoneMatches, inm)
+		w.Header().Set("Vary", "Accept, Authorization")
+		if r.Header.Get("Accept") == "application/vnd.github+json" {
+			w.Header().Set("ETag", `"json-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			if inm == `"json-v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":1}`)
+			return
+		}
+		w.Header().Set("ETag", `"diff-v1"`)
+		w.Header().Set("Content-Type", "text/plain")
+		if inm == `"diff-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "diff --git a/f b/f")
+	}))
+	defer api.Close()
+
+	cfg := github.MCPServerConfig{Version: "v1.2.3", Token: "fixture-token"}
+	clients, err := createGitHubClients(cfg, newStaticAPIHostResolver(t, api.URL))
+	require.NoError(t, err)
+
+	do := func(accept string) (string, string) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL+"/repos/owner/repo/pulls/1", nil)
+		require.NoError(t, err)
+		req.Header.Set("Accept", accept)
+		resp, err := clients.rest.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.Header.Get("Content-Type"), string(body)
+	}
+
+	ct1, body1 := do("application/vnd.github+json")
+	assert.Equal(t, "application/json", ct1)
+	assert.Equal(t, `{"id":1}`, body1)
+
+	ct2, body2 := do("application/vnd.github.diff")
+	assert.Equal(t, "text/plain", ct2)
+	assert.Equal(t, "diff --git a/f b/f", body2)
+
+	ct3, body3 := do("application/vnd.github.diff")
+	assert.Equal(t, "text/plain", ct3)
+	assert.Equal(t, "diff --git a/f b/f", body3)
+
+	assert.Equal(t, []string{"", "", `"diff-v1"`}, ifNoneMatches)
 }

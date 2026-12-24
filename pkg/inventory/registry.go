@@ -7,7 +7,8 @@ import (
 	"slices"
 	"sort"
 
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/octicons"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -60,6 +61,8 @@ type Inventory struct {
 	unrecognizedToolsets []string
 	// server instructions hold high-level instructions for agents to use the server effectively
 	instructions string
+	// configuration preserves tool availability before per-method registration narrowing.
+	configuration *Inventory
 }
 
 // UnrecognizedToolsets returns toolset IDs that were passed to WithToolsets but don't
@@ -105,6 +108,7 @@ func (r *Inventory) ForMCPRequest(method string, itemName string) *Inventory {
 	// Note: lazy-init maps (toolsByName, etc.) are NOT copied - the new Registry
 	// will initialize its own maps on first use if needed
 	result := &Inventory{
+		configuration:        r,
 		tools:                r.tools,
 		resourceTemplates:    r.resourceTemplates,
 		prompts:              r.prompts,
@@ -195,6 +199,16 @@ func (r *Inventory) ToolsForRegistration(ctx context.Context) []ServerTool {
 	return tools
 }
 
+// ConfiguredTools returns the tools available under the configured filters,
+// independently of ForMCPRequest's registration optimization. Extensions that
+// depend on tools must use this view even on resource and discovery requests.
+func (r *Inventory) ConfiguredTools(ctx context.Context) []ServerTool {
+	if r.configuration != nil {
+		return r.configuration.ConfiguredTools(ctx)
+	}
+	return r.ToolsForRegistration(ctx)
+}
+
 // RequiredFeatures returns the deduplicated feature flags used to expose the
 // inventory's current tools, resources, and prompts.
 func (r *Inventory) RequiredFeatures() []FeatureFlag {
@@ -244,14 +258,45 @@ func shouldStripMCPAppsMetadata(ctx context.Context) bool {
 // Schema definitions must remain immutable and be reused across registrations.
 // Their encodings are retained process-wide, keyed by source schema identity.
 func (r *Inventory) RegisterTools(ctx context.Context, s *mcp.Server, deps any, middleware ...ToolHandlerMiddleware) {
+	r.registerTools(ctx, s, deps, ProtocolEraDynamic, middleware...)
+}
+
+// RegisterToolsForProtocolEra registers a preselected protocol-compatible
+// variant. Remote stateless servers should use this to select schemas before
+// registering their request-scoped server.
+func (r *Inventory) RegisterToolsForProtocolEra(ctx context.Context, s *mcp.Server, deps any, era ProtocolEra, middleware ...ToolHandlerMiddleware) {
+	r.registerTools(ctx, s, deps, era, middleware...)
+}
+
+func (r *Inventory) registerTools(ctx context.Context, s *mcp.Server, deps any, era ProtocolEra, middleware ...ToolHandlerMiddleware) {
 	tools := r.ToolsForRegistration(ctx)
 	addToolAvailabilityMiddleware(s, tools)
 	schemas := make(map[string]listedToolSchemas, len(tools))
+	registrations := make(map[string]*typedToolRegistration, len(tools))
 	for _, tool := range tools {
-		registered := tool.register(s, deps, middleware...)
+		toolCopy := tool.Tool
+		if len(toolCopy.Icons) == 0 {
+			toolCopy.Icons = tool.Toolset.Icons()
+		}
+		toolCopy.Icons = octicons.Resolve(ctx, toolCopy.Icons)
+		AnnotateHeaderParams(&toolCopy)
+		registration := tool.typedRegistration(&toolCopy)
+		registration.fixedEra = era
+		registrations[tool.Tool.Name] = registration
+	}
+	if len(tools) > 0 {
+		s.AddReceivingMiddleware(typedOutputMiddleware(&typedToolRegistrationSet{byName: registrations}))
+	}
+	for _, tool := range tools {
+		registered := tool.register(s, deps, era, registrations[tool.Tool.Name], middleware...)
+		sourceSchema := tool.Tool.InputSchema
+		if sourceSchema == nil {
+			sourceSchema = registered.InputSchema
+		}
 		schemas[registered.Name] = listedToolSchemas{
-			source:     tool.Tool.InputSchema,
-			registered: registered,
+			source:       sourceSchema,
+			outputSource: tool.Tool.OutputSchema,
+			registered:   registered,
 		}
 	}
 	s.AddReceivingMiddleware(encodedToolSchemasMiddleware(schemas))
@@ -269,6 +314,7 @@ func (r *Inventory) RegisterResourceTemplates(ctx context.Context, s *mcp.Server
 		if len(templateCopy.Icons) == 0 {
 			templateCopy.Icons = res.Toolset.Icons()
 		}
+		templateCopy.Icons = octicons.Resolve(ctx, templateCopy.Icons)
 		s.AddResourceTemplate(&templateCopy, res.Handler(deps))
 	}
 }
@@ -285,6 +331,7 @@ func (r *Inventory) RegisterPrompts(ctx context.Context, s *mcp.Server) {
 		if len(promptCopy.Icons) == 0 {
 			promptCopy.Icons = prompt.Toolset.Icons()
 		}
+		promptCopy.Icons = octicons.Resolve(ctx, promptCopy.Icons)
 		s.AddPrompt(&promptCopy, prompt.Handler)
 	}
 }

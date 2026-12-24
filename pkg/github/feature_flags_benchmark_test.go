@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -87,7 +87,7 @@ func BenchmarkFeatureInventory(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
-					_ = inv.ForMCPRequest(inventory.MCPMethodToolsCall, "get_file_blame").ToolsForRegistration(context.Background())
+					_ = inv.ForMCPRequest(inventory.MCPMethodToolsCall, "issue_dependency_read").ToolsForRegistration(context.Background())
 				}
 				b.ReportMetric(float64(calls.Load())/float64(b.N), "checks/op")
 			})
@@ -147,7 +147,6 @@ func featureBenchmarkDistributions() []featureBenchmarkDistribution {
 			name: "mixed",
 			enabled: map[string]bool{
 				FeatureFlagCSVOutput:         true,
-				FeatureFlagFileBlame:         true,
 				FeatureFlagIssuesGranular:    true,
 				FeatureFlagIssueDependencies: true,
 			},

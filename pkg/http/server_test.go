@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
-	"github.com/github/github-mcp-server/pkg/github"
-	"github.com/github/github-mcp-server/pkg/http/middleware"
-	"github.com/github/github-mcp-server/pkg/http/oauth"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/utils"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/github"
+	"github.com/github/github-mcp-server/v2/pkg/http/middleware"
+	"github.com/github/github-mcp-server/v2/pkg/http/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,6 +49,53 @@ func TestRunHTTPServerRejectsInvalidStaticTools(t *testing.T) {
 			assert.ErrorContains(t, err, "failed to build inventory")
 		})
 	}
+}
+
+func TestHTTPLogLevel(t *testing.T) {
+	tests := []struct {
+		name        string
+		configured  string
+		logFilePath string
+		want        slog.Level
+		wantErr     bool
+	}{
+		{name: "default to info on stderr", want: slog.LevelInfo},
+		{name: "default to debug with log file", logFilePath: "server.log", want: slog.LevelDebug},
+		{name: "debug", configured: "debug", want: slog.LevelDebug},
+		{name: "info overrides log file default", configured: "info", logFilePath: "server.log", want: slog.LevelInfo},
+		{name: "warn", configured: "warn", want: slog.LevelWarn},
+		{name: "error", configured: "error", want: slog.LevelError},
+		{name: "invalid level", configured: "trace", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			level, err := httpLogLevel(tt.configured, tt.logFilePath)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "must be debug, info, warn, or error")
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, level)
+		})
+	}
+}
+
+func TestHTTPLogLevelFiltersRecords(t *testing.T) {
+	level, err := httpLogLevel("warn", "")
+	require.NoError(t, err)
+
+	var output strings.Builder
+	logger := slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: level}))
+	logger.Info("session connected")
+	logger.Warn("request warning")
+	logger.Error("request failed")
+
+	assert.NotContains(t, output.String(), "session connected")
+	assert.Contains(t, output.String(), "request warning")
+	assert.Contains(t, output.String(), "request failed")
 }
 
 func TestNewOAuthConfig(t *testing.T) {
@@ -347,7 +394,8 @@ func TestInitGlobalToolScopeMapUsesHost(t *testing.T) {
 			require.NoError(t, initGlobalToolScopeMap(translator, tt.hostType))
 
 			tool := github.SearchIssues(translator, github.WithHost(tt.hostType))
-			assert.Equal(t, tt.want, tool.Tool.Description)
+			assert.True(t, strings.HasPrefix(tool.Tool.Description, tt.want))
+			assert.Contains(t, tool.Tool.Description, "status:")
 		})
 	}
 }
@@ -517,12 +565,13 @@ func TestResolveListenAddress(t *testing.T) {
 func TestConfigureRequestState(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	t.Run("missing key disables delete repository", func(t *testing.T) {
+	t.Run("missing key disables protected mutation tools", func(t *testing.T) {
 		cfg := &ServerConfig{}
 		sealer, err := configureRequestState(cfg, logger)
 		require.NoError(t, err)
 		assert.Nil(t, sealer)
 		assert.True(t, cfg.disableDeleteRepository)
+		assert.True(t, cfg.disableDeleteAutomation)
 	})
 
 	t.Run("valid key configures sealer", func(t *testing.T) {
@@ -533,6 +582,7 @@ func TestConfigureRequestState(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, sealer)
 		assert.False(t, cfg.disableDeleteRepository)
+		assert.False(t, cfg.disableDeleteAutomation)
 
 		token, err := sealer.Seal(context.Background(), []byte("state"))
 		require.NoError(t, err)

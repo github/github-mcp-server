@@ -3,8 +3,8 @@ package github
 import (
 	"testing"
 
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,8 +74,8 @@ func Test_searchIssuesTool_descriptionMatchesEngine(t *testing.T) {
 	require.Equal(t, "search_issues", semantic.Tool.Name)
 	require.Equal(t, "search_issues", lexical.Tool.Name)
 
-	assert.Equal(t, searchIssuesSemanticDescription, semantic.Tool.Description)
-	assert.Equal(t, searchIssuesLexicalDescription, lexical.Tool.Description)
+	assert.Equal(t, searchIssuesSemanticDescription+" "+searchIssuesStatusDescription(), semantic.Tool.Description)
+	assert.Equal(t, searchIssuesLexicalDescription+" "+searchIssuesStatusDescription(), lexical.Tool.Description)
 
 	semanticSchema, ok := semantic.Tool.InputSchema.(*jsonschema.Schema)
 	require.True(t, ok)

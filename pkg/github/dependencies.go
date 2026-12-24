@@ -7,15 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 
-	ghcontext "github.com/github/github-mcp-server/pkg/context"
-	"github.com/github/github-mcp-server/pkg/http/transport"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/lockdown"
-	"github.com/github/github-mcp-server/pkg/observability"
-	"github.com/github/github-mcp-server/pkg/observability/metrics"
-	"github.com/github/github-mcp-server/pkg/raw"
-	"github.com/github/github-mcp-server/pkg/translations"
-	"github.com/github/github-mcp-server/pkg/utils"
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
+	"github.com/github/github-mcp-server/v2/pkg/http/transport"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/lockdown"
+	"github.com/github/github-mcp-server/v2/pkg/observability"
+	"github.com/github/github-mcp-server/v2/pkg/observability/metrics"
+	"github.com/github/github-mcp-server/v2/pkg/raw"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
+	"github.com/github/github-mcp-server/v2/pkg/utils"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
@@ -98,7 +98,9 @@ type ToolDependencies interface {
 
 	// Logger returns the structured logger, optionally enriched with
 	// request-scoped data from ctx. Integrators provide their own slog.Handler
-	// to control where logs are sent.
+	// to control where logs are sent. Implementations can use
+	// observability.LoggerFromContext(ctx) to retrieve the request-scoped
+	// logger when present, falling back to their configured logger otherwise.
 	Logger(ctx context.Context) *slog.Logger
 
 	// Metrics returns the metrics client
@@ -188,7 +190,10 @@ func (d BaseDeps) GetFlags(_ context.Context) FeatureFlags { return d.Flags }
 func (d BaseDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d BaseDeps) Logger(_ context.Context) *slog.Logger {
+func (d BaseDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.Obsv.Logger()
 }
 
@@ -214,8 +219,17 @@ func (d BaseDeps) IsFeatureEnabled(ctx context.Context, flag string) bool {
 // This avoids creating closures at registration time, which is important for performance
 // in servers that create a new server instance per request (like the remote server).
 //
+// Use concrete input and output structs for migrated tools; registration then
+// delegates schema inference and validation to mcp.AddTool. For example, define
+// `type SearchInput struct { Query string `json:"query"` }` and a concrete
+// `SearchOutput`, then use `NewTool[SearchInput, SearchOutput](...)`. Keep Out
+// as any for tools that must retain the raw registration path. A final optional
+// inventory.InputNormalizer argument can canonicalize legacy wire values
+// (such as case-insensitive enums) before strict SDK schema validation.
+//
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
+// Owner and repo arguments are validated before preflight or input decoding.
 //
 // scopeAccess controls fixed-token visibility and per-call OAuth challenges.
 func NewTool[In, Out any](
@@ -223,17 +237,42 @@ func NewTool[In, Out any](
 	tool mcp.Tool,
 	scopeAccess inventory.ScopeAccess,
 	handler func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error),
+	inputNormalizers ...inventory.InputNormalizer,
 ) inventory.ServerTool {
-	st := inventory.NewServerToolWithContextHandler(tool, toolset, func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error) {
+	return NewToolWithSchemaOptions(
+		toolset,
+		tool,
+		scopeAccess,
+		inventory.TypedSchemaOptions{},
+		handler,
+		inputNormalizers...,
+	)
+}
+
+// NewToolWithSchemaOptions is like NewTool, with options for schema inference,
+// runtime-only input validation schemas, and pre-decode compatibility checks.
+// The original tool schema remains the schema advertised to clients.
+// Owner and repo arguments are validated before preflight or input decoding.
+func NewToolWithSchemaOptions[In, Out any](
+	toolset inventory.ToolsetMetadata,
+	tool mcp.Tool,
+	scopeAccess inventory.ScopeAccess,
+	schemaOptions inventory.TypedSchemaOptions,
+	handler func(ctx context.Context, deps ToolDependencies, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error),
+	inputNormalizers ...inventory.InputNormalizer,
+) inventory.ServerTool {
+	st := inventory.NewServerToolWithContextHandlerAndSchemaOptions(tool, toolset, func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, Out, error) {
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req, args)
-	})
+	}, schemaOptions, inputNormalizers...)
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }
 
 // NewToolFromHandler creates a ServerTool that retrieves ToolDependencies from context at call time.
 // Use this when you have a handler that conforms to mcp.ToolHandler directly.
+// Owner and repo arguments are validated before invoking the handler.
 //
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
@@ -249,6 +288,7 @@ func NewToolFromHandler(
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req)
 	})
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }
@@ -471,7 +511,10 @@ func (d *RequestDeps) GetFlags(ctx context.Context) FeatureFlags {
 func (d *RequestDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d *RequestDeps) Logger(_ context.Context) *slog.Logger {
+func (d *RequestDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.obsv.Logger()
 }
 

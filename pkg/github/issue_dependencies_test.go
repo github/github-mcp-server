@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/github/github-mcp-server/internal/toolsnaps"
-	"github.com/github/github-mcp-server/pkg/inventory"
-	"github.com/github/github-mcp-server/pkg/translations"
+	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,6 +150,20 @@ func Test_IssueDependencyRead(t *testing.T) {
 
 func Test_IssueDependencyRead_Errors(t *testing.T) {
 	serverTool := IssueDependencyRead(translations.NullTranslationHelper)
+
+	t.Run("unknown method lists supported methods", func(t *testing.T) {
+		client := mustNewGHClient(t, NewMockedHTTPClient())
+		deps := BaseDeps{Client: client}
+		request := createMCPRequest(map[string]any{
+			"method":       "invalid",
+			"owner":        "owner",
+			"repo":         "repo",
+			"issue_number": float64(123),
+		})
+		result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		assert.Equal(t, "unknown method: invalid. Supported methods are: get_blocked_by, get_blocking", getErrorResult(t, result).Text)
+	})
 
 	t.Run("missing required param", func(t *testing.T) {
 		client := mustNewGHClient(t, NewMockedHTTPClient())
@@ -332,6 +346,22 @@ func Test_IssueDependencyWrite(t *testing.T) {
 func Test_IssueDependencyWrite_Validation(t *testing.T) {
 	serverTool := IssueDependencyWrite(translations.NullTranslationHelper)
 
+	t.Run("unknown method lists supported methods", func(t *testing.T) {
+		client := mustNewGHClient(t, NewMockedHTTPClient())
+		deps := BaseDeps{Client: client}
+		request := createMCPRequest(map[string]any{
+			"method":               "INVALID",
+			"type":                 "blocked_by",
+			"owner":                "owner",
+			"repo":                 "repo",
+			"issue_number":         float64(1),
+			"related_issue_number": float64(2),
+		})
+		result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		assert.Equal(t, "unknown method: invalid. Supported methods are: add, remove", getErrorResult(t, result).Text)
+	})
+
 	cases := []struct {
 		name string
 		args map[string]any
@@ -370,4 +400,16 @@ func Test_IssueDependencyWrite_Validation(t *testing.T) {
 			getErrorResult(t, result)
 		})
 	}
+}
+
+func TestWriteIssueDependency_UnknownMethod(t *testing.T) {
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatch(endpointGetIssue, map[string]any{"id": 123}),
+	))
+	result, output, err := writeIssueDependency(context.Background(), client, "invalid",
+		issueCoordinate{owner: "owner", repo: "repo", number: 1},
+		issueCoordinate{owner: "owner", repo: "repo", number: 2})
+	require.NoError(t, err)
+	assert.Nil(t, output)
+	assert.Equal(t, "unknown method: invalid. Supported methods are: add, remove", getErrorResult(t, result).Text)
 }
