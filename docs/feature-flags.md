@@ -277,12 +277,14 @@ IDs, so they could not be used directly), the two never disagree, and a client
 can switch between them mid-stream. What changes is when the API is read:
 
 - While a repository's link is up, a poll that no delivery has touched, whose
-  cursor is the one the last read returned, is answered without any API request,
-  and `nextPollMs` is 5 seconds, or longer while an interval GitHub asked for
-  (such as `X-Poll-Interval`) is running.
+  cursor is the one the last read returned, is answered without any API request.
+  `nextPollMs` is 5 seconds, or the interval GitHub asked for with the last
+  read (such as `X-Poll-Interval`) when that is longer.
 - A delivery that may change a subscription makes that subscription's next
-  poll read the API, once any interval GitHub asked for with the previous read
-  has passed. Each area's page lists the deliveries it reacts to.
+  poll read the API. Each area's page lists the deliveries it reacts to.
+- Where GitHub asked for an interval, the subscription is read again each time
+  it passes, deliveries or not, and a delivery waits for it: a sooner read could
+  not see more, and such feeds can lag behind the deliveries.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.

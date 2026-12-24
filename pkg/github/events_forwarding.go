@@ -129,14 +129,19 @@ type eventWatcher interface {
 //   - the repository's link is up, and under the same connection (epoch) as at
 //     the subscription's last read, so no delivery can have been lost to a
 //     reconnect;
-//   - no relevant delivery has arrived since that read began, or the interval
-//     the source's upstream asked for with that read (a positive NextPoll that
-//     is not Paced, such as GitHub's X-Poll-Interval) has not yet passed, as a
-//     sooner read could not see the change;
+//   - what that read saw still stands. When the source's upstream asked for an
+//     interval with it (a positive NextPoll that is not Paced, such as
+//     GitHub's X-Poll-Interval), that is until the interval passes, deliveries
+//     or not: a sooner read could not see more, and the upstream may lag
+//     behind the deliveries announcing a change, so it is read again then.
+//     Otherwise it is until a relevant delivery arrives after the read began,
+//     or forwardedReconcileInterval passes;
 //   - that read reached the newest events;
 //   - the client's cursor is the one that read returned, so no other position
-//     needs serving;
-//   - the last read is no older than forwardedReconcileInterval.
+//     needs serving.
+//
+// Every poll under a link, read or not, recommends the longer of
+// forwardedPollInterval and that upstream interval.
 //
 // Reads of one subscription may overlap. Only the outcome of the one that
 // began last is kept, so a slow read cannot replace a newer one's position or
@@ -167,11 +172,28 @@ type forwardedSub struct {
 	began, kept uint64
 	// more reports that the last kept read stopped short of the newest events.
 	more bool
-	// retryAt is when the interval the source's upstream asked for with the
-	// last kept read has passed.
-	retryAt time.Time
-	readAt  time.Time
-	usedAt  time.Time
+	// upstream is the interval the source's upstream asked for with the last
+	// kept read, or zero.
+	upstream time.Duration
+	readAt   time.Time
+	usedAt   time.Time
+}
+
+// fresh reports whether what the last kept read saw still stands.
+func (sub *forwardedSub) fresh(now time.Time) bool {
+	age := now.Sub(sub.readAt)
+	if sub.upstream > 0 {
+		return age < sub.upstream
+	}
+	return sub.readHints == sub.hints && age < forwardedReconcileInterval
+}
+
+// upstreamInterval is the interval a result's upstream asked for, or zero.
+func upstreamInterval(result events.PollResult) time.Duration {
+	if result.Paced {
+		return 0
+	}
+	return max(result.NextPoll, 0)
 }
 
 // forwardedRead identifies a read from the API, so its outcome is only kept
@@ -252,8 +274,10 @@ func (p *forwardedPoller) Poll(ctx context.Context, sub events.Subscription, req
 	}
 	result, err := p.read.Poll(ctx, sub, req)
 	ef.read(sub.Key, read, epoch, result, err)
-	if err == nil && epoch != 0 && !result.HasMore && (result.NextPoll <= 0 || result.Paced) {
-		result.NextPoll = forwardedPollInterval
+	// Under a link polls are cheap, so forwarding sets their pace, but never
+	// below an interval the upstream asked for.
+	if err == nil && epoch != 0 && !result.HasMore {
+		result.NextPoll = max(upstreamInterval(result), forwardedPollInterval)
 	}
 	return result, err
 }
@@ -277,11 +301,8 @@ func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMess
 	sub.usedAt = now
 
 	if status.Up && sub.epoch == status.Epoch && !sub.more && state != nil &&
-		bytes.Equal(sub.state, state) && now.Sub(sub.readAt) < forwardedReconcileInterval &&
-		(sub.readHints == sub.hints || now.Before(sub.retryAt)) {
-		// Until the source's interval passes no read can see more, so there
-		// is no point polling sooner.
-		return max(forwardedPollInterval, sub.retryAt.Sub(now)), forwardedRead{}, true
+		bytes.Equal(sub.state, state) && sub.fresh(now) {
+		return max(sub.upstream, forwardedPollInterval), forwardedRead{}, true
 	}
 	sub.began++
 	return 0, forwardedRead{sub: sub, seq: sub.began, hints: sub.hints}, false
@@ -301,13 +322,8 @@ func (ef *EventForwarding) read(key string, read forwardedRead, epoch uint64, re
 		sub.epoch = 0
 		return
 	}
-	now := ef.now()
-	sub.epoch, sub.state, sub.readAt = epoch, result.State, now
-	sub.readHints, sub.more = read.hints, result.HasMore
-	sub.retryAt = time.Time{}
-	if result.NextPoll > 0 && !result.Paced {
-		sub.retryAt = now.Add(result.NextPoll)
-	}
+	sub.epoch, sub.state, sub.readAt = epoch, result.State, ef.now()
+	sub.readHints, sub.more, sub.upstream = read.hints, result.HasMore, upstreamInterval(result)
 }
 
 func (ef *EventForwarding) evictOldest() {

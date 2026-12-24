@@ -452,6 +452,22 @@ func (g *gatedForwarding) Poll(context.Context, events.Subscription, events.Poll
 	return <-answer, nil
 }
 
+// clock gives the forwarding a fake clock and returns what advances it.
+func (g *gatedForwarding) clock() func(time.Duration) {
+	var mu sync.Mutex
+	now := time.Now()
+	g.ef.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	return func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
+}
+
 func (g *gatedForwarding) deliver() {
 	g.ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "thing"})
 }
@@ -535,35 +551,50 @@ func TestOverlappingReadsCannotHideADelivery(t *testing.T) {
 func TestForwardingKeepsTheUpstreamsInterval(t *testing.T) {
 	t.Parallel()
 	g := newGatedForwarding(t)
-	var mu sync.Mutex
-	clock := time.Now()
-	g.ef.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return clock
-	}
-	advance := func(d time.Duration) {
-		mu.Lock()
-		defer mu.Unlock()
-		clock = clock.Add(d)
-	}
+	advance := g.clock()
 
 	out := g.read("0", "nothing has been read yet").finish(events.PollResult{State: json.RawMessage(`1`), NextPoll: time.Minute})
 	assert.Equal(t, time.Minute, out.NextPoll, "a read passes on the interval its upstream asked for")
-	assert.Equal(t, time.Minute, g.covered("1", "nothing was delivered").NextPoll)
+	assert.Equal(t, time.Minute, g.covered("1", "nothing was delivered").NextPoll, "and so does every poll answered from memory")
 
 	// An early delivery waits for the interval: a read before it could not
 	// see the change, but would settle the delivery.
 	advance(10 * time.Second)
 	g.deliver()
-	assert.Equal(t, 50*time.Second, g.covered("1", "the upstream's interval has not passed").NextPoll)
+	assert.Equal(t, time.Minute, g.covered("1", "the upstream's interval has not passed").NextPoll)
 	advance(50 * time.Second)
-	out = g.read("1", "the interval has passed and a delivery is pending").finish(positionedAt("2"))
-	assert.Equal(t, forwardedPollInterval, out.NextPoll, "a source with no interval of its own is polled at forwarding's pace")
+	out = g.read("1", "the interval has passed and a delivery is pending").finish(events.PollResult{State: json.RawMessage(`2`), NextPoll: time.Second})
+	assert.Equal(t, forwardedPollInterval, out.NextPoll, "forwarding's pace applies when the upstream asks for less")
+	assert.Equal(t, forwardedPollInterval, g.covered("2", "the upstream's shorter interval has not passed").NextPoll)
+
+	advance(time.Second)
+	g.read("2", "the upstream's interval has passed").finish(positionedAt("2"))
+	assert.Equal(t, forwardedPollInterval, g.covered("2", "with no interval, only a delivery prompts a read").NextPoll)
 
 	g.deliver()
 	g.read("2", "nothing holds the delivery back").finish(events.PollResult{State: json.RawMessage(`3`), NextPoll: time.Minute, Paced: true})
+	assert.Equal(t, forwardedPollInterval, g.covered("3", "a source's own pace is not an upstream interval").NextPoll)
 	g.deliver()
 	out = g.read("3", "a source's own pace does not hold back a delivery").finish(events.PollResult{State: json.RawMessage(`3`), NextPoll: time.Minute, Paced: true})
-	assert.Equal(t, forwardedPollInterval, out.NextPoll, "nor slow down polls that forwarding makes cheap")
+	assert.Equal(t, forwardedPollInterval, out.NextPoll, "nor slows down polls that forwarding makes cheap")
+}
+
+func TestALaggingUpstreamIsReadAgainOnceItsIntervalPasses(t *testing.T) {
+	t.Parallel()
+	g := newGatedForwarding(t)
+	advance := g.clock()
+	lagging := func(state string) events.PollResult {
+		return events.PollResult{State: json.RawMessage(state), NextPoll: time.Minute}
+	}
+
+	g.read("0", "nothing has been read yet").finish(lagging("1"))
+	g.deliver()
+	advance(time.Minute)
+	// The upstream has not caught up with the delivery yet, and answers as
+	// before.
+	g.read("1", "a delivery is pending").finish(lagging("1"))
+	advance(time.Minute - time.Second)
+	g.covered("1", "the upstream's interval has not passed")
+	advance(time.Second)
+	g.read("1", "the change the delivery announced may not have been seen yet").finish(lagging("2"))
 }
