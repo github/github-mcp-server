@@ -33,8 +33,10 @@ number) and `action`. They omit titles, bodies, actors and branch names.
   mergeability. The poller waits for a known result and timestamps that change
   at observation because checks can change it without updating the PR.
 - Comments use `pull-comment:<comment_id>:<updated_at_seconds>`. Updates report
-  a new timestamp, not necessarily a body edit. Deleted comments disappear
-  from the list. REST exposes neither a deletion history nor a review thread's
+  a new timestamp, not necessarily a body edit. While draining `hasMore`, the
+  creation cutoff stays fixed so changing the batch size does not change a
+  comment's action. Deleted comments disappear from the list. REST exposes
+  neither a deletion history nor a review thread's
   resolved flag, so there are no deletion, resolved or unresolved occurrences.
   Use `pull_request_read` with `get_review_comments` for current thread state.
 - Snapshots cannot recover intermediate states between polls. Changes within
@@ -43,6 +45,13 @@ number) and `action`. They omit titles, bodies, actors and branch names.
   of 100 items per poll. Lifecycle polls look up at most five additional PRs to
   resolve IDs. Drain `hasMore` promptly and re-read state if `truncated` is set,
   for example when activity pushes a cursor outside a newest-first window.
+- Timeline polls check the saved page against the previous boundary and walk
+  back if entries moved. If the initial poll cannot establish the end of the
+  timeline within five pages, it returns `ResourceExhausted` rather than
+  replaying history. A later poll that cannot recover its boundary reports
+  `truncated`. Each feed tracks up to 24 distinct IDs at its checkpoint
+  second; exceeding that limit also reports `truncated` because a late event
+  with a lower ID could be missed.
 - With [forwarding](../feature-flags.md#webhook-forwarding-stdio-optional), pull
   request, review, review comment and review thread webhooks are wake-up hints
   only. Thread resolution may affect mergeability. Changes without a matching

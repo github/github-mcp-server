@@ -3,6 +3,7 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,12 +14,14 @@ import (
 )
 
 type pullTimelinePosition struct {
-	pullPosition
-	Page int `json:"p"`
+	pullFeedPosition
+	Page   int    `json:"p"`
+	Anchor string `json:"a,omitempty"`
 }
 
 type pullTimelineItem struct {
 	ID                int64                     `json:"id"`
+	SHA               string                    `json:"sha"`
 	Event             string                    `json:"event"`
 	State             string                    `json:"state"`
 	CreatedAt         time.Time                 `json:"created_at"`
@@ -30,11 +33,28 @@ type pullTimelineItem struct {
 }
 
 func (item pullTimelineItem) position() pullPosition {
-	at := item.CreatedAt
 	if item.Event == "reviewed" {
-		at = item.SubmittedAt
+		// Submissions have their own ID namespace. Sort them before
+		// dismissals when both happen in the same second.
+		return pullPosition{At: item.SubmittedAt.Unix(), ID: math.MinInt64 + item.ID}
 	}
-	return pullPosition{At: at.Unix(), ID: item.ID}
+	return pullPosition{At: item.CreatedAt.Unix(), ID: item.ID}
+}
+
+func (item pullTimelineItem) anchor() string {
+	if item.ID > 0 {
+		return fmt.Sprintf("%s:%d", item.Event, item.ID)
+	}
+	return item.SHA
+}
+
+type pullTimelinePage struct {
+	number, next, last int
+	validator          pullValidator
+	anchor             string
+	oldest, newest     int64
+	recovered          bool
+	items              []pullTimelineItem
 }
 
 func pollPullReviews(p *pullPoll) error {
@@ -45,69 +65,150 @@ func pollPullTimeline(p *pullPoll) error {
 	return p.timeline(false)
 }
 
-// The timeline is chronological. Jump to its tail on subscription and resume
-// on the last consumed page. Review IDs are assigned before submission, so a
-// high-water mark on review ID alone would miss late submissions.
+func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews bool) (*pullTimelinePage, error) {
+	page := &pullTimelinePage{number: number}
+	if number == state.Page {
+		page.validator = state.pullValidator
+	}
+	var batch []pullTimelineItem
+	path := fmt.Sprintf("issues/%d/timeline?per_page=100&page=%d", p.number, number)
+	resp, err := p.get(path, &page.validator, &batch)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, nil
+	}
+	page.next, page.last = resp.NextPage, resp.LastPage
+	if page.next != 0 && page.next <= number {
+		return nil, fmt.Errorf("invalid pull request timeline next page %d after %d", page.next, number)
+	}
+	if len(batch) == 100 || page.next != 0 || (len(batch) == 0 && number > 1) {
+		// Full and out-of-range pages can stay unchanged as the tail moves.
+		page.validator = pullValidator{}
+	}
+	for _, item := range batch {
+		// Also anchor quiet pages containing only unrelated activity.
+		if anchor := item.anchor(); anchor != "" {
+			page.anchor = anchor
+			if anchor == state.Anchor {
+				page.recovered = true
+			}
+		}
+		pos := item.position()
+		if pos.At > 0 {
+			if page.oldest == 0 || pos.At < page.oldest {
+				page.oldest = pos.At
+			}
+			page.newest = max(page.newest, pos.At)
+			if pos.At < state.At {
+				page.recovered = true
+			}
+		}
+		if reviews {
+			if item.Event != "review_dismissed" && (item.Event != "reviewed" || item.SubmittedAt.IsZero()) {
+				continue
+			}
+		} else if !slices.Contains(pullTimelineActions, item.Event) {
+			continue
+		}
+		if pos.At == state.At && slices.Contains(state.IDs, pos.ID) {
+			page.recovered = true
+		}
+		item.page = number
+		page.items = append(page.items, item)
+	}
+	return page, nil
+}
+
+// A force push can renumber even nonempty timeline pages. Cache pages only
+// for this poll so walking back to the boundary doesn't cost a second read
+// when we then walk forward in chronological order.
 func (p *pullPoll) timeline(reviews bool) error {
 	state := pullTimelinePosition{Page: 1}
 	if p.req.State != nil {
-		if err := json.Unmarshal(p.req.State, &state); err != nil || state.Page < 1 || state.ID < 0 {
+		if err := json.Unmarshal(p.req.State, &state); err != nil || state.Page < 1 {
 			return events.InvalidParams("invalid pull request timeline cursor")
 		}
 	}
-	var items []pullTimelineItem
-	page := state.Page
-	for i := range maxPullFeedPages {
-		var batch []pullTimelineItem
-		path := fmt.Sprintf("issues/%d/timeline?per_page=100&page=%d", p.number, page)
-		resp, err := p.get(path, &state.pullValidator, &batch)
+	pages := make(map[int]*pullTimelinePage)
+	read := func(number int) (*pullTimelinePage, error) {
+		if page := pages[number]; page != nil {
+			return page, nil
+		}
+		if len(pages) == maxPullFeedPages {
+			return nil, events.ResourceExhausted("cannot establish the pull request timeline boundary", "timelinePages", maxPullFeedPages)
+		}
+		page, err := p.timelinePage(number, state, reviews)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if resp.StatusCode == http.StatusNotModified {
-			p.result.State = p.req.State
-			return nil
+		pages[number] = page
+		return page, nil
+	}
+	page, err := read(state.Page)
+	if err != nil {
+		return err
+	}
+	if page == nil {
+		p.result.State = p.req.State
+		return nil
+	}
+	var items []pullTimelineItem
+	if p.req.State == nil {
+		// Never hand out a cursor from partway through existing history.
+		for page.next != 0 || page.last > page.number {
+			page, err = read(max(page.next, page.last))
+			if err != nil {
+				return err
+			}
 		}
-		if p.req.State == nil && resp.LastPage > page {
-			page = resp.LastPage
-			state.pullValidator = pullValidator{}
-			continue
-		}
-		if len(batch) == 0 && page > 1 && len(items) == 0 {
-			// A force push can shrink the timeline.
-			page--
-			p.result.Truncated = true
-			state.pullValidator = pullValidator{}
-			continue
-		}
-		for _, item := range batch {
-			// Don't let an unrelated (and often much larger) issue event
-			// ID hide a review submitted in the same second.
-			if reviews {
-				if item.Event != "reviewed" && item.Event != "review_dismissed" {
-					continue
+		// Unrelated records can establish a time boundary, never an ID
+		// boundary. Collect matching IDs tied across its preceding pages.
+		for previous := page; ; {
+			state.At = max(state.At, previous.newest)
+			for _, item := range previous.items {
+				if item.position().At == state.At {
+					items = append(items, item)
 				}
-			} else if !slices.Contains(pullTimelineActions, item.Event) {
-				continue
 			}
-			if item.position().compare(state.pullPosition) > 0 {
-				item.page = page
-				items = append(items, item)
+			if previous.number == 1 || (previous.oldest != 0 && previous.oldest < state.At) {
+				break
+			}
+			previous, err = read(previous.number - 1)
+			if err != nil {
+				return err
 			}
 		}
-		// A full page can stay byte-for-byte unchanged as a new page
-		// appears, so don't rely on its validator for the next poll.
-		if len(batch) == 100 || resp.NextPage != 0 {
-			state.pullValidator = pullValidator{}
+	} else {
+		for page.number > 1 && !page.recovered {
+			if len(pages) == maxPullFeedPages {
+				p.result.Truncated = true
+				break
+			}
+			page, err = read(page.number - 1)
+			if err != nil {
+				return err
+			}
 		}
-		if resp.NextPage == 0 {
-			break
+		for {
+			for _, item := range page.items {
+				if state.unseen(item.position()) {
+					items = append(items, item)
+				}
+			}
+			if page.next == 0 {
+				break
+			}
+			if len(pages) == maxPullFeedPages && pages[page.next] == nil {
+				p.result.HasMore = true
+				break
+			}
+			page, err = read(page.next)
+			if err != nil {
+				return err
+			}
 		}
-		if i == maxPullFeedPages-1 {
-			p.result.HasMore = true
-			break
-		}
-		page = resp.NextPage
 	}
 	// The timeline also serves issues. Check the PR and obtain its actual
 	// ID before accepting a subscription or emitting anything. An unchanged
@@ -116,8 +217,9 @@ func (p *pullPoll) timeline(reviews bool) error {
 	if err != nil {
 		return err
 	}
-	state.Page = page
-	slices.SortStableFunc(items, func(a, b pullTimelineItem) int { return a.position().compare(b.position()) })
+	state.Page, state.Anchor, state.pullValidator = page.number, page.anchor, page.validator
+	slices.SortFunc(items, func(a, b pullTimelineItem) int { return a.position().compare(b.position()) })
+	items = slices.CompactFunc(items, func(a, b pullTimelineItem) bool { return a.position() == b.position() })
 	// Once dismissed, a reviewed record shows only "dismissed". The
 	// corresponding dismissal retains the original submitted state.
 	beforeDismissal := make(map[int64]string)
@@ -126,13 +228,18 @@ func (p *pullPoll) timeline(reviews bool) error {
 			beforeDismissal[item.DismissedReview.GetReviewID()] = item.DismissedReview.GetState()
 		}
 	}
-	for _, item := range items {
+	for i, item := range items {
 		if p.req.State != nil && !p.emitTimelineItem(pr.GetID(), item, reviews, beforeDismissal) {
+			// A tie sorted by ID can straddle pages in either order.
 			state.Page = item.page
+			for _, pending := range items[i+1:] {
+				state.Page = min(state.Page, pending.page)
+			}
+			state.Anchor = ""
 			state.pullValidator = pullValidator{}
 			break
 		}
-		state.At, state.ID = item.position().At, item.ID
+		p.advance(&state.pullBoundary, item.position())
 	}
 	p.result.State = encodeEventState(state)
 	return nil

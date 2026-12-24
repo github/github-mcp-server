@@ -14,14 +14,14 @@ import (
 const (
 	maxPullFeedPages = 5
 	maxPullLookups   = 5
+	// Leave room in the 2 KiB cursor for two boundaries, their HTTP
+	// validators and the registry envelope, even with 19-digit IDs.
+	maxPullBoundaryIDs = 24
 )
 
-// Newest-first feeds are checkpointed independently. In particular, neither
-// issue event IDs nor issue IDs are pull request IDs.
 type pullPosition struct {
-	pullValidator
-	At int64 `json:"t"`
-	ID int64 `json:"i"`
+	At int64
+	ID int64
 }
 
 func (pos pullPosition) compare(other pullPosition) int {
@@ -29,6 +29,43 @@ func (pos pullPosition) compare(other pullPosition) int {
 		return c
 	}
 	return cmp.Compare(pos.ID, other.ID)
+}
+
+// IDs order a batch deterministically, not chronologically. In particular a
+// pending review or an older comment can surface later in the same second.
+type pullBoundary struct {
+	At      int64   `json:"t"`
+	IDs     []int64 `json:"s,omitempty"`
+	Through int64   `json:"i,omitempty"`
+}
+
+func (b pullBoundary) unseen(pos pullPosition) bool {
+	if pos.At != b.At {
+		return pos.At > b.At
+	}
+	return (b.Through == 0 || pos.ID > b.Through) && !slices.Contains(b.IDs, pos.ID)
+}
+
+func (p *pullPoll) advance(b *pullBoundary, pos pullPosition) {
+	if pos.At != b.At {
+		*b = pullBoundary{At: pos.At}
+	}
+	i, found := slices.BinarySearch(b.IDs, pos.ID)
+	if found {
+		return
+	}
+	b.IDs = slices.Insert(b.IDs, i, pos.ID)
+	if len(b.IDs) > maxPullBoundaryIDs {
+		// Collapse only the oldest part of the ID range. Don't replay
+		// discarded IDs or lose the rest of an ascending partial batch.
+		b.Through, b.IDs = b.IDs[0], b.IDs[1:]
+		p.result.Truncated = true
+	}
+}
+
+type pullFeedPosition struct {
+	pullValidator
+	pullBoundary
 }
 
 type pullFeedItem struct {
@@ -51,8 +88,9 @@ type pullFeedItem struct {
 
 // Read back to the cursor, then deliver oldest first. If new activity has
 // pushed the cursor beyond the bounded window, explicitly signal the gap.
-func (p *pullPoll) recent(path, sortBy string, pos *pullPosition) ([]pullFeedItem, error) {
+func (p *pullPoll) recent(path, sortBy string, pos *pullFeedPosition) ([]pullFeedItem, error) {
 	var items []pullFeedItem
+	cutoff := pos.At
 	for page := 1; ; page++ {
 		var validator *pullValidator
 		if page == 1 {
@@ -73,13 +111,24 @@ func (p *pullPoll) recent(path, sortBy string, pos *pullPosition) ([]pullFeedIte
 				at = item.UpdatedAt
 			}
 			item.position = pullPosition{At: at.Unix(), ID: item.ID}
-			if item.position.compare(*pos) > 0 {
-				items = append(items, item)
-			} else {
+			if p.req.State == nil && len(items) == 0 {
+				cutoff = item.position.At
+			}
+			if item.position.At < cutoff {
 				reached = true
+			} else if pos.unseen(item.position) {
+				items = append(items, item)
 			}
 		}
-		if p.req.State == nil || reached || resp.NextPage == 0 {
+		if reached {
+			break
+		}
+		// A boundary can span pages. An unchanged first page says
+		// nothing about late updates tied on the next page.
+		if len(batch) == 100 || resp.NextPage != 0 {
+			pos.pullValidator = pullValidator{}
+		}
+		if resp.NextPage == 0 {
 			break
 		}
 		if page == maxPullFeedPages {
@@ -89,26 +138,24 @@ func (p *pullPoll) recent(path, sortBy string, pos *pullPosition) ([]pullFeedIte
 	}
 	slices.SortFunc(items, func(a, b pullFeedItem) int { return a.position.compare(b.position) })
 	items = slices.CompactFunc(items, func(a, b pullFeedItem) bool { return a.position == b.position })
-	if p.req.State == nil && len(items) != 0 {
-		pos.advance(items[len(items)-1])
+	if p.req.State == nil {
+		for _, item := range items {
+			p.advance(&pos.pullBoundary, item.position)
+		}
 		return nil, nil
 	}
 	return items, nil
 }
 
-func (pos *pullPosition) advance(item pullFeedItem) {
-	pos.At, pos.ID = item.position.At, item.ID
-}
-
 type pullLifecyclePosition struct {
-	Opened pullPosition `json:"o"`
-	Issues pullPosition `json:"i"`
+	Opened pullFeedPosition `json:"o"`
+	Issues pullFeedPosition `json:"i"`
 }
 
 func pollPullLifecycle(p *pullPoll) error {
 	var state pullLifecyclePosition
 	if p.req.State != nil {
-		if err := json.Unmarshal(p.req.State, &state); err != nil || state.Opened.ID < 0 || state.Issues.ID < 0 {
+		if err := json.Unmarshal(p.req.State, &state); err != nil || state.Opened.Through < 0 || state.Issues.Through < 0 {
 			return events.InvalidParams("invalid pull request lifecycle cursor")
 		}
 	}
@@ -116,6 +163,7 @@ func pollPullLifecycle(p *pullPoll) error {
 	if err != nil {
 		return err
 	}
+	openingsTruncated := p.result.Truncated
 	changes, err := p.recent("issues/events?", "created", &state.Issues)
 	if err != nil {
 		return err
@@ -151,7 +199,7 @@ func pollPullLifecycle(p *pullPoll) error {
 			if !p.emit(fmt.Sprintf("pull:%d:opened", pr.ID), pr.CreatedAt, data) {
 				break
 			}
-			state.Opened.advance(pr)
+			p.advance(&state.Opened.pullBoundary, pr.position)
 			opened = opened[1:]
 			continue
 		}
@@ -167,6 +215,16 @@ func pollPullLifecycle(p *pullPoll) error {
 				if err != nil {
 					return err
 				}
+				// The PR can open and change between the two feed reads.
+				// Leave its transition pending so the next pull list can
+				// deliver the opening first and infer its original draft flag.
+				creation := pullPosition{At: pr.GetCreatedAt().Unix(), ID: pr.GetID()}
+				outsideWindow := openingsTruncated && len(opened) > 0 && creation.At <= opened[0].position.At
+				if !outsideWindow && state.Opened.unseen(creation) {
+					state.Opened.pullValidator = pullValidator{}
+					p.result.HasMore = true
+					break
+				}
 				pullIDs[number] = pr.GetID()
 				lookups++
 			}
@@ -177,7 +235,7 @@ func pollPullLifecycle(p *pullPoll) error {
 		} else if ok {
 			p.result.Truncated = true
 		}
-		state.Issues.advance(item)
+		p.advance(&state.Issues.pullBoundary, item.position)
 		changes = changes[1:]
 	}
 	if len(opened) > 0 {
@@ -212,14 +270,19 @@ func (item pullFeedItem) lifecycleChange() (PullRequestLifecycleChangedData, boo
 	return data, true
 }
 
+type pullCommentPosition struct {
+	pullFeedPosition
+	Start *pullBoundary `json:"c,omitempty"`
+}
+
 func pollPullComments(p *pullPoll) error {
-	var state pullPosition
+	var state pullCommentPosition
 	if p.req.State != nil {
-		if err := json.Unmarshal(p.req.State, &state); err != nil || state.ID < 0 {
+		if err := json.Unmarshal(p.req.State, &state); err != nil || state.Through < 0 {
 			return events.InvalidParams("invalid pull request review comment cursor")
 		}
 	}
-	comments, err := p.recent(fmt.Sprintf("pulls/%d/comments?", p.number), "updated", &state)
+	comments, err := p.recent(fmt.Sprintf("pulls/%d/comments?", p.number), "updated", &state.pullFeedPosition)
 	if err != nil {
 		return err
 	}
@@ -228,10 +291,16 @@ func pollPullComments(p *pullPoll) error {
 		if err != nil {
 			return err
 		}
-		start := state
+		// Classify creations against the same cutoff across every partial
+		// batch, independently of the moving update checkpoint.
+		if state.Start == nil {
+			start := state.pullBoundary
+			start.IDs = slices.Clone(start.IDs)
+			state.Start = &start
+		}
 		for _, comment := range comments {
 			action := "updated"
-			if (pullPosition{At: comment.CreatedAt.Unix(), ID: comment.ID}).compare(start) > 0 {
+			if state.Start.unseen(pullPosition{At: comment.CreatedAt.Unix(), ID: comment.ID}) {
 				action = "created"
 			}
 			data := PullRequestReviewCommentChangedData{
@@ -242,8 +311,11 @@ func pollPullComments(p *pullPoll) error {
 				state.pullValidator = pullValidator{}
 				break
 			}
-			state.advance(comment)
+			p.advance(&state.pullBoundary, comment.position)
 		}
+	}
+	if !p.result.HasMore {
+		state.Start = nil
 	}
 	p.result.State = encodeEventState(state)
 	return nil
