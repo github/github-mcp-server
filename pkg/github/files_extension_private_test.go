@@ -124,7 +124,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 		flagOff := signedMCPCall(t, newAPI(t, "private", ""), "", false, true, dirArgs)
 		noCapability := signedMCPCall(t, newAPI(t, "private", ""), "", true, false, dirArgs)
 		assert.Equal(t, flagOff, noCapability)
-		assert.Contains(t, flagOff, signedTestToken, "legacy behavior is intentionally unchanged")
+		assert.NotContains(t, flagOff, signedTestToken, "token-bearing URLs are redacted regardless of the flag")
 	})
 
 	t.Run("large file without a usable target", func(t *testing.T) {
@@ -145,7 +145,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 				flagOff := signedMCPCall(t, newAPI(t, tc.visibility, ""), tc.baseURL, false, true, bigArgs)
 				noCapability := signedMCPCall(t, newAPI(t, tc.visibility, ""), tc.baseURL, true, false, bigArgs)
 				assert.Equal(t, flagOff, noCapability)
-				assert.Contains(t, flagOff, signedTestToken, "legacy behavior is intentionally unchanged")
+				assert.NotContains(t, flagOff, signedTestToken, "token-bearing URLs are redacted regardless of the flag")
 			})
 		}
 	})
@@ -215,4 +215,54 @@ func TestFilesExtensionCommandLoggingRedactsGitHubURLs(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, logs.String(), signedTestToken)
 	assert.Contains(t, out.String(), signedTestToken, "the transmitted bytes are unchanged")
+}
+
+func TestTokenBearingDownloadURLRedactedRegardlessOfFlag(t *testing.T) {
+	const bigSize = 2 * 1024 * 1024
+	big := gitBlobSHA([]byte("big"))
+	public := "https://raw.githubusercontent.com/owner/repo/" + signedTestCommit + "/dir/a.txt"
+	cases := map[string]struct {
+		url       string
+		sensitive bool
+	}{
+		"raw token":       {signedTestURL("raw.githubusercontent.com"), true},
+		"LFS media token": {signedTestURL("media.githubusercontent.com"), true},
+		"other param":     {"https://example.test/f?access_token=" + signedTestToken, true},
+		"userinfo":        {"https://user:" + signedTestToken + "@example.test/f", true},
+		"anonymous":       {public, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/repos/owner/repo":
+					mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private","full_name":"owner/repo"}`)(w, r)
+				case strings.Contains(r.URL.Path, "/git/trees/"):
+					mockResponse(t, http.StatusOK, `{"tree":[{"path":"big.bin","type":"blob","mode":"100644","sha":"`+big+`"}]}`)(w, r)
+				case strings.HasSuffix(r.URL.Path, "/contents/dir"):
+					mockResponse(t, http.StatusOK, []*github.RepositoryContent{
+						{Type: new("file"), Name: new("a.txt"), Path: new("dir/a.txt"), SHA: &big, Size: new(3), DownloadURL: &tc.url},
+					})(w, r)
+				default:
+					mockResponse(t, http.StatusOK, &github.RepositoryContent{
+						Type: new("file"), Name: new("big.bin"), Path: new("big.bin"), SHA: &big, Size: new(bigSize),
+						Encoding: new("none"), DownloadURL: &tc.url,
+					})(w, r)
+				}
+			})
+			for _, args := range []map[string]any{
+				{"owner": "owner", "repo": "repo", "path": "dir", "sha": signedTestCommit},
+				{"owner": "owner", "repo": "repo", "path": "dir", "sha": signedTestCommit, "fields": []any{"name", "download_url"}},
+				{"owner": "owner", "repo": "repo", "path": "big.bin", "sha": signedTestCommit},
+			} {
+				flagOff := signedMCPCall(t, api, "", false, false, args)
+				if tc.sensitive {
+					assert.NotContains(t, flagOff, signedTestToken)
+					assert.True(t, strings.Contains(flagOff, "a.txt") || strings.Contains(flagOff, "big.bin"), "non-sensitive fields are preserved")
+				} else {
+					assert.Contains(t, flagOff, public, "anonymous URLs are preserved when the flag is off")
+				}
+			}
+		})
+	}
 }

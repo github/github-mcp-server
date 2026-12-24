@@ -1167,7 +1167,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					}
 					message := fmt.Sprintf("File %s is too large to display (%d bytes). Use the download URL to fetch the content: %s (SHA: %s)%s",
 						path, fileSize, fileContent.GetDownloadURL(), fileSHA, successNote)
-					if filesExtensionOptIn {
+					if filesExtensionOptIn || tokenBearingDownloadURL(fileContent.GetDownloadURL()) {
 						message = fmt.Sprintf("File %s is too large to display (%d bytes). Read it through the resource link (SHA: %s)%s",
 							path, fileSize, fileSHA, successNote)
 					}
@@ -1218,11 +1218,9 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 			} else if dirContent != nil {
 				// file content or file SHA is nil which means it's a directory
-				if filesExtensionOptIn {
-					for _, entry := range dirContent {
-						if entry != nil {
-							entry.DownloadURL = nil
-						}
+				for _, entry := range dirContent {
+					if entry != nil && (filesExtensionOptIn || tokenBearingDownloadURL(entry.GetDownloadURL())) {
+						entry.DownloadURL = nil
 					}
 				}
 				filtered := false

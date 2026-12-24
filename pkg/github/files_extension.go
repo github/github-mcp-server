@@ -170,3 +170,32 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 	}}
 	return result
 }
+
+// tokenBearingDownloadURL reports whether a Contents API download_url carries a
+// credential: a token-like query parameter, or any query on a githubusercontent.com
+// host. Such URLs are bearer credentials and must never reach a client, the
+// model, logs or telemetry. Unparseable non-empty URLs are treated as sensitive.
+func tokenBearingDownloadURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return true
+	}
+	if u.User != nil {
+		return true
+	}
+	if u.RawQuery == "" {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(u.Hostname()), "githubusercontent.com") {
+		return true
+	}
+	for key := range u.Query() {
+		if strings.Contains(strings.ToLower(key), "token") {
+			return true
+		}
+	}
+	return false
+}

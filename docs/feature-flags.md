@@ -60,13 +60,16 @@ A server-issued, user-bound, short-lived signed download URL for private files
 needs a proxy or staging endpoint that does not exist yet, so private
 downloads fail closed to inline content until it does.
 
-For requests that opted in (flag enabled and the client declared the download
-capability), `get_file_contents` also never puts a Contents API `download_url`
-in model-visible output in any repository: directory listings omit
-`download_url` from every entry (including when selected through `fields`),
-and the 1 MiB-or-larger message carries no URL. Without the flag or the
-capability, directory listings and the large-file message are unchanged and
-still contain the temporary URL.
+Regardless of the flag, `get_file_contents` never returns a token-bearing
+Contents API `download_url` (a token-like query parameter, any query on a
+`githubusercontent.com` host such as LFS media URLs, or userinfo). Directory
+entries drop `download_url` from both the text and structured output, including
+when selected through `fields`, and the 1 MiB-or-larger message points to the
+resource link instead of the URL. Anonymous `download_url` values without a
+token (for example in public repositories) and every other field are unchanged,
+and the tool schema is unchanged. For requests that opted in (flag enabled and
+the client declared the download capability), `download_url` is omitted from
+directory entries and the large-file message in every case.
 
 `--enable-command-logging` redacts URL query strings of `githubusercontent.com`
 URLs and `token=` style values from the logged copy of each message; the
