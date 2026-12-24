@@ -16,7 +16,7 @@ import (
 
 // WithScopeChallenge creates a new middleware that determines if an OAuth request contains sufficient scopes to
 // complete the request and returns a scope challenge if not. A tool call is held to its tool's scopes, and an
-// event poll to those of the tool that reads the event's data.
+// event poll to those of the tool that reads what the poll reads.
 func WithScopeChallenge(oauthCfg *oauth.Config, scopeFetcher scopes.FetcherInterface) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		fn := func(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +151,7 @@ func scopeAccessFor(info *ghcontext.MCPMethodInfo) (scopes.ToolScopeAccess, bool
 	case "tools/call":
 		return scopes.GetToolScopeAccess(info.ItemName)
 	case "events/poll":
-		return scopes.GetEventScopeAccess(info.ItemName)
+		return scopes.GetEventScopeAccess(info.ItemName, info.RawArguments)
 	}
 	return scopes.ToolScopeAccess{}, false
 }

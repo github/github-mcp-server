@@ -531,8 +531,8 @@ func TestIdleRepositoriesAreReleased(t *testing.T) {
 	fw.insecure = true
 	t.Cleanup(func() { _ = fw.Close(context.Background()) })
 
-	fw.Watch("octo", "widgets")
-	gh.conn(t)
+	// The link is watched until it is up, as a polling client would, so the
+	// short idle timeout cannot retire it while it connects.
 	waitUp(t, fw, "widgets")
 
 	require.Eventually(t, func() bool { return gh.hookCount() == 0 }, 5*time.Second, 5*time.Millisecond, "an unwatched repository's hook is released")
@@ -553,8 +553,6 @@ func TestARetiringLinkKeepsItsSlotUntilItsHookIsRemoved(t *testing.T) {
 	t.Cleanup(func() { _ = fw.Close(context.Background()) })
 	gh.holdDelete = hold
 
-	fw.Watch("octo", "one")
-	gh.conn(t)
 	waitUp(t, fw, "one")
 	fw.mu.Lock()
 	retiring := fw.links["octo/one"]
