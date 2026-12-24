@@ -3682,6 +3682,7 @@ type ListIssueOutput struct {
 	Comments    *int                 `json:"comments,omitempty"`
 	CreatedAt   *string              `json:"created_at,omitempty"`
 	UpdatedAt   *string              `json:"updated_at,omitempty"`
+	HTMLURL     *string              `json:"html_url,omitempty"`
 	FieldValues *[]MinimalFieldValue `json:"field_values,omitempty"`
 }
 
@@ -3725,6 +3726,9 @@ func structuredListIssuesOutput(response MinimalIssuesResponse, fields []string)
 		}
 		if selected("updated_at") && issue.UpdatedAt != "" {
 			item.UpdatedAt = new(issue.UpdatedAt)
+		}
+		if selected("html_url") && issue.HTMLURL != "" {
+			item.HTMLURL = new(issue.HTMLURL)
 		}
 		if selected("field_values") && len(issue.FieldValues) > 0 {
 			item.FieldValues = &issue.FieldValues
