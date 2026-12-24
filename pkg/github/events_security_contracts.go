@@ -93,6 +93,16 @@ type SecurityAlertArgs struct {
 	Actions []string `json:"actions,omitempty"`
 }
 
+// SecretScanningAlertArgs are the subscription arguments of
+// secret_scanning.alert.changed: those of the other alert events, and the
+// generic secret types to follow as well.
+type SecretScanningAlertArgs struct {
+	SecurityAlertArgs
+	// SecretTypes are generic secret types, such as password, which the API
+	// lists only when they are named. Its default patterns are always listed.
+	SecretTypes []string `json:"secret_types,omitempty"`
+}
+
 // CodeScanningAlertAppearedInBranchArgs are the subscription arguments of
 // code_scanning.alert.appeared_in_branch.
 type CodeScanningAlertAppearedInBranchArgs struct {
@@ -239,15 +249,16 @@ func CodeScanningAlertChangedEventID(owner, repo string, alertNumber int, action
 }
 
 // CodeScanningAlertAppearedInBranchEventID identifies an alert appearing on a
-// ref at a commit. generation counts how often alerts had left the ref when it
-// appeared, so an alert that leaves and returns at the same commit is a new
-// occurrence.
-func CodeScanningAlertAppearedInBranchEventID(owner, repo string, alertNumber int, ref, commitSHA string, generation int) string {
+// ref. GitHub dates no such appearance, so it is identified by the
+// subscription that saw it: epoch is when the subscription began, and
+// generation counts how often alerts had left the ref by then. An appearance
+// keeps its identifier when it is read again from the same cursor, whatever
+// the alert shows by then; an alert that leaves the ref and returns appears
+// under a new one, and so does the same alert to a subscription that began at
+// another time.
+func CodeScanningAlertAppearedInBranchEventID(owner, repo string, alertNumber int, ref string, epoch int64, generation int) string {
 	sum := sha256.Sum256([]byte(ref))
-	if commitSHA == "" {
-		commitSHA = "-"
-	}
-	return fmt.Sprintf("code-scanning-branch:%s/%s:%d:%s:%s:%d", strings.ToLower(owner), strings.ToLower(repo), alertNumber, hex.EncodeToString(sum[:4]), commitSHA, generation)
+	return fmt.Sprintf("code-scanning-branch:%s/%s:%d:%s:%d:%d", strings.ToLower(owner), strings.ToLower(repo), alertNumber, hex.EncodeToString(sum[:4]), epoch, generation)
 }
 
 // SecretScanningAlertChangedEventID identifies one transition of a secret
@@ -295,10 +306,10 @@ func NewCodeScanningAlertChangedOccurrence(data CodeScanningAlertChangedData, at
 
 // NewCodeScanningAlertAppearedInBranchOccurrence builds the occurrence for an
 // alert appearing on a ref. at is when it was observed, as GitHub dates no
-// such appearance, and generation is as for the event identifier.
-func NewCodeScanningAlertAppearedInBranchOccurrence(data CodeScanningAlertAppearedInBranchData, at time.Time, generation int) events.Occurrence {
+// such appearance, and epoch and generation are as for the event identifier.
+func NewCodeScanningAlertAppearedInBranchOccurrence(data CodeScanningAlertAppearedInBranchData, at time.Time, epoch int64, generation int) events.Occurrence {
 	return events.Occurrence{
-		EventID:   CodeScanningAlertAppearedInBranchEventID(data.Owner, data.Repo, data.AlertNumber, data.Ref, data.CommitSHA, generation),
+		EventID:   CodeScanningAlertAppearedInBranchEventID(data.Owner, data.Repo, data.AlertNumber, data.Ref, epoch, generation),
 		Name:      EventCodeScanningAlertAppearedInBranch,
 		Timestamp: at.UTC(),
 		Data:      data,
@@ -391,11 +402,11 @@ func normalizeActions(actions, allowed []string) ([]string, error) {
 	return out, nil
 }
 
-func securityAlertContract(name, title, description string, actions []string, payload map[string]*jsonschema.Schema, required ...string) *events.Contract {
+func securityAlertDefinition(name, title, description string, actions []string, payload map[string]*jsonschema.Schema, required ...string) events.Definition {
 	payload["owner"] = stringSchema("Repository owner")
 	payload["repo"] = stringSchema("Repository name")
 	payload["action"] = enumSchema("What happened to the alert", actions)
-	return events.MustContract(events.Definition{
+	return events.Definition{
 		Name:        name,
 		Title:       title,
 		Description: description,
@@ -408,13 +419,52 @@ func securityAlertContract(name, title, description string, actions []string, pa
 			"owner", "repo",
 		),
 		PayloadSchema: objectSchema(payload, append([]string{"owner", "repo", "action"}, required...)...),
-	}, func(a SecurityAlertArgs) (SecurityAlertArgs, error) {
-		if err := validateEventRepository(a.Owner, a.Repo); err != nil {
+	}
+}
+
+func normalizeSecurityAlertArgs(a SecurityAlertArgs, actions []string) (SecurityAlertArgs, error) {
+	if err := validateEventRepository(a.Owner, a.Repo); err != nil {
+		return a, err
+	}
+	var err error
+	a.Actions, err = normalizeActions(a.Actions, actions)
+	return a, err
+}
+
+func securityAlertContract(name, title, description string, actions []string, payload map[string]*jsonschema.Schema, required ...string) *events.Contract {
+	return events.MustContract(securityAlertDefinition(name, title, description, actions, payload, required...), func(a SecurityAlertArgs) (SecurityAlertArgs, error) {
+		return normalizeSecurityAlertArgs(a, actions)
+	})
+}
+
+const maxSecretTypes = 20
+
+var secretTypePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,99}$`)
+
+func secretScanningAlertContract(name, title, description string, actions []string, payload map[string]*jsonschema.Schema, required ...string) *events.Contract {
+	def := securityAlertDefinition(name, title, description, actions, payload, required...)
+	def.InputSchema.Properties["secret_types"] = &jsonschema.Schema{
+		Type: "array",
+		Description: "Generic secret types to follow as well, such as password. GitHub lists its default secret patterns " +
+			"for every subscription, and its generic patterns only when they are named.",
+		Items:       &jsonschema.Schema{Type: "string", Pattern: secretTypePattern.String()},
+		UniqueItems: true,
+	}
+	return events.MustContract(def, func(a SecretScanningAlertArgs) (SecretScanningAlertArgs, error) {
+		var err error
+		if a.SecurityAlertArgs, err = normalizeSecurityAlertArgs(a.SecurityAlertArgs, actions); err != nil {
 			return a, err
 		}
-		var err error
-		a.Actions, err = normalizeActions(a.Actions, actions)
-		return a, err
+		if len(a.SecretTypes) > maxSecretTypes {
+			return a, fmt.Errorf("secret_types takes at most %d types", maxSecretTypes)
+		}
+		for _, secretType := range a.SecretTypes {
+			if !secretTypePattern.MatchString(secretType) {
+				return a, fmt.Errorf("invalid secret type %q", secretType)
+			}
+		}
+		a.SecretTypes = slices.Compact(slices.Sorted(slices.Values(a.SecretTypes)))
+		return a, nil
 	})
 }
 
@@ -424,11 +474,11 @@ var (
 	CodeScanningAlertChangedContract = securityAlertContract(
 		EventCodeScanningAlertChanged,
 		"Code scanning alert changed",
-		"A code scanning alert on the default branch was created, fixed, dismissed or reopened. Alert contents are not included; read the alert with its number. reopened is reported for alerts among the most recently updated ones the subscription tracks, and an alert that is dismissed or fixed and reopened between two polls is not reported as either.",
+		"A code scanning alert on the default branch was created, fixed, dismissed or reopened. Alert contents are not included; read the alert with its number. reopened is reported for alerts among the most recently updated ones the subscription tracks, and an alert that is dismissed or fixed and reopened between two polls is not reported as either; such a poll is truncated.",
 		codeScanningActions,
 		map[string]*jsonschema.Schema{
 			"alert_number":     integerSchema("Number of the alert"),
-			"state":            enumSchema("State of the alert after the change", []string{"open", "fixed", "dismissed"}),
+			"state":            enumSchema("State of the alert when the poll read it; the later state, when the alert changed again since this transition", []string{"open", "fixed", "dismissed"}),
 			"severity":         enumSchema("Security severity level of the alert, or the rule's severity when it has none", codeScanningSeverity),
 			"dismissed_reason": enumSchema("Why the alert was dismissed, for dismissed", codeScanningDismissal),
 		},
@@ -441,7 +491,8 @@ var (
 		Name:  EventCodeScanningAlertAppearedInBranch,
 		Title: "Code scanning alert appeared in a branch",
 		Description: "An open code scanning alert appeared on a branch or pull request ref, whether it was just created or already existed elsewhere. " +
-			"Open alerts on the ref are tracked up to a limit; a ref with more fails with ResourceExhausted. Alerts that stop being open on the ref and later return are reported again.",
+			"Open alerts on the ref are tracked up to a limit; a ref with more fails with ResourceExhausted. Alerts that stop being open on the ref and later return are reported again. " +
+			"An appearance is observed when it is polled, so its timestamp is the time of the poll that saw it; an alert that appears and leaves between two polls is not seen. Its event ID is stable for a cursor, and differs between subscriptions begun at different times.",
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{
 				"owner": stringSchema("Repository owner"),
@@ -472,14 +523,14 @@ var (
 
 	// SecretScanningAlertChangedContract is the contract of
 	// secret_scanning.alert.changed.
-	SecretScanningAlertChangedContract = securityAlertContract(
+	SecretScanningAlertChangedContract = secretScanningAlertContract(
 		EventSecretScanningAlertChanged,
 		"Secret scanning alert changed",
 		"A secret scanning alert was created, resolved, reopened, had its validity change, or had push protection bypassed. The secret itself and where it was found are never included. reopened and validity_changed are reported for alerts among the most recently updated ones the subscription tracks.",
 		secretScanningActions,
 		map[string]*jsonschema.Schema{
 			"alert_number":      integerSchema("Number of the alert"),
-			"state":             enumSchema("State of the alert after the change", []string{"open", "resolved"}),
+			"state":             enumSchema("State of the alert when the poll read it; the later state, when the alert changed again since this transition", []string{"open", "resolved"}),
 			"secret_type":       stringSchema("Type of secret the alert is for, such as github_personal_access_token"),
 			"validity":          enumSchema("Whether the secret is known to be active", secretValidities),
 			"previous_validity": enumSchema("Validity before the change, for validity_changed", secretValidities),
@@ -497,7 +548,7 @@ var (
 		dependabotActions,
 		map[string]*jsonschema.Schema{
 			"alert_number":     integerSchema("Number of the alert"),
-			"state":            enumSchema("State of the alert after the change", []string{"open", "fixed", "dismissed", "auto_dismissed"}),
+			"state":            enumSchema("State of the alert when the poll read it; the later state, when the alert changed again since this transition", []string{"open", "fixed", "dismissed", "auto_dismissed"}),
 			"severity":         enumSchema("Severity of the advisory behind the alert", advisorySeverities),
 			"ecosystem":        stringSchema("Ecosystem of the affected package"),
 			"package":          stringSchema("Name of the affected package"),
@@ -516,7 +567,7 @@ var (
 		repositoryAdvisoryActions,
 		map[string]*jsonschema.Schema{
 			"ghsa_id":  stringSchema("GitHub security advisory ID"),
-			"state":    enumSchema("State of the advisory after the change", []string{"triage", "draft", "published", "closed", "withdrawn"}),
+			"state":    enumSchema("State of the advisory when the poll read it; the later state, when the advisory changed again since this transition", []string{"triage", "draft", "published", "closed", "withdrawn"}),
 			"severity": enumSchema("Severity of the advisory", advisorySeverities),
 		},
 		"ghsa_id", "state",
@@ -573,7 +624,7 @@ var (
 	CodeQualityFindingCreatedContract = events.MustContract(events.Definition{
 		Name:  EventCodeQualityFindingCreated,
 		Title: "Code quality finding created",
-		Description: "A new code quality finding was reported on the default branch. Only creation is reported: the findings API does not date dismissals, " +
+		Description: "A new code quality finding was reported on the default branch, whether it is still open or was dismissed before it was read. Only creation is reported: the findings API does not date dismissals, " +
 			"and does not return findings once they are fixed.",
 		InputSchema: objectSchema(
 			map[string]*jsonschema.Schema{
@@ -587,7 +638,7 @@ var (
 				"owner":          stringSchema("Repository owner"),
 				"repo":           stringSchema("Repository name"),
 				"finding_number": integerSchema("Number of the finding"),
-				"state":          enumSchema("State of the finding", []string{"open", "dismissed"}),
+				"state":          enumSchema("State of the finding when the poll read it", []string{"open", "dismissed"}),
 				"severity":       stringSchema("Severity of the finding's rule"),
 			},
 			"owner", "repo", "finding_number", "state",

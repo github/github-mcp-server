@@ -369,9 +369,9 @@ func TestSecurityEventContractsFixWireFormat(t *testing.T) {
 		{
 			"code scanning alert in a branch", NewCodeScanningAlertAppearedInBranchOccurrence(CodeScanningAlertAppearedInBranchData{
 				Owner: "fixture", Repo: "widgets", AlertNumber: 3, Ref: "refs/heads/feature", CommitSHA: strings.Repeat("b", 40),
-			}, at, 2),
+			}, at, 1700000000, 2),
 			CodeScanningAlertAppearedInBranchContract,
-			"code-scanning-branch:fixture/widgets:3:" + refHash("refs/heads/feature") + ":" + strings.Repeat("b", 40) + ":2",
+			"code-scanning-branch:fixture/widgets:3:" + refHash("refs/heads/feature") + ":1700000000:2",
 			`{"owner":"fixture","repo":"widgets","alert_number":3,"ref":"refs/heads/feature","commit_sha":"` + strings.Repeat("b", 40) + `"}`,
 		},
 		{
@@ -436,6 +436,14 @@ func refHash(ref string) string {
 	return hex.EncodeToString(sum[:4])
 }
 
+func quotedTypes(n int) string {
+	types := make([]string, n)
+	for i := range types {
+		types[i] = `"type_` + strconv.Itoa(i) + `"`
+	}
+	return strings.Join(types, ",")
+}
+
 func TestSecurityEventSubscriptionArguments(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -452,6 +460,11 @@ func TestSecurityEventSubscriptionArguments(t *testing.T) {
 		{"unknown argument", CodeScanningAlertChangedContract, `{"owner":"o","repo":"r","ref":"main"}`, false},
 		{"owner with path delimiter", SecretScanningAlertChangedContract, `{"owner":"o/x","repo":"r"}`, false},
 		{"secret scanning", SecretScanningAlertChangedContract, `{"owner":"o","repo":"r","actions":["push_protection_bypassed"]}`, true},
+		{"secret scanning with generic types", SecretScanningAlertChangedContract, `{"owner":"o","repo":"r","secret_types":["password","http_basic_authentication_header"]}`, true},
+		{"secret type that is not an identifier", SecretScanningAlertChangedContract, `{"owner":"o","repo":"r","secret_types":["a,b"]}`, false},
+		{"too many secret types", SecretScanningAlertChangedContract, `{"owner":"o","repo":"r","secret_types":[` + quotedTypes(maxSecretTypes+1) + `]}`, false},
+		{"the most secret types", SecretScanningAlertChangedContract, `{"owner":"o","repo":"r","secret_types":[` + quotedTypes(maxSecretTypes) + `]}`, true},
+		{"secret types on another family", CodeScanningAlertChangedContract, `{"owner":"o","repo":"r","secret_types":["password"]}`, false},
 		{"dependabot", DependabotAlertChangedContract, `{"owner":"o","repo":"r","actions":["auto_dismissed"]}`, true},
 		{"repository advisory", RepositoryAdvisoryChangedContract, `{"owner":"o","repo":"r","actions":["published","updated"]}`, true},
 		{"branch", CodeScanningAlertAppearedInBranchContract, `{"owner":"o","repo":"r","ref":"refs/pull/7/merge"}`, true},
@@ -668,31 +681,150 @@ func TestSecurityFeedsHonourMaxAge(t *testing.T) {
 	assert.Empty(t, sub.poll(0, 10*time.Minute).Events, "the skipped alert is not reported on the next poll either")
 }
 
-func TestSecurityFeedsRevalidateAndShareReads(t *testing.T) {
+func TestSecurityFeedsRevalidateQuietListsAndReadChanges(t *testing.T) {
 	t.Parallel()
 	h := newSecurityHarness(t)
 	start := h.now()
 	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, start.Add(-time.Hour)))
 	all := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
 	fixes := h.subscribe(EventCodeScanningAlertChanged, securityArgsWith(map[string]any{"actions": []string{"fixed"}}))
-	assert.Len(t, h.api.takeRequests(), 1, "two subscriptions to one list cost one request")
+	reqs := h.api.takeRequests()
+	require.Len(t, reqs, 2, "a subscription is started from a read of its own")
+	assert.True(t, reqs[1].Conditional, "which revalidates what the list is known to hold")
+	assert.Equal(t, http.StatusNotModified, reqs[1].Status)
 
-	h.advance(feedShareWindow + time.Second)
+	h.advance(time.Second)
 	assert.Empty(t, all.poll(0, 0).Events)
 	assert.Empty(t, fixes.poll(0, 0).Events)
-	reqs := h.api.takeRequests()
-	require.Len(t, reqs, 1, "and so do their polls")
-	assert.True(t, reqs[0].Conditional, "a quiet list is revalidated, not read again")
-	assert.Equal(t, http.StatusNotModified, reqs[0].Status)
+	reqs = h.api.takeRequests()
+	require.Len(t, reqs, 2, "and so is every poll")
+	for _, req := range reqs {
+		assert.True(t, req.Conditional, "a quiet list is revalidated, not read again")
+		assert.Equal(t, http.StatusNotModified, req.Status)
+	}
 
-	h.advance(feedShareWindow + time.Second)
+	h.advance(time.Second)
 	h.api.setItems(codeScanningPath, "updated_at",
 		codeScanningFixture(1, start.Add(-time.Hour), closedAs("fixed", "fixed_at", h.now())))
 	assert.Equal(t, []string{"1:fixed"}, summarize(all.poll(0, 0)), "a change is read as soon as the list changes")
 	assert.Equal(t, []string{"1:fixed"}, summarize(fixes.poll(0, 0)))
 	reqs = h.api.takeRequests()
-	require.Len(t, reqs, 1)
+	require.Len(t, reqs, 2)
 	assert.Equal(t, http.StatusOK, reqs[0].Status)
+}
+
+// holdRequests makes the fake API hold the requests for a list until the test
+// releases them, so that several reads can be in flight. A held request
+// answers with the list as it was when the request arrived.
+type heldList struct {
+	started chan struct{}
+	release chan struct{}
+
+	mu    sync.Mutex
+	items []map[string]any
+}
+
+func holdRequests(h *securityHarness, path string, items ...map[string]any) *heldList {
+	s := &heldList{started: make(chan struct{}, 16), release: make(chan struct{}), items: items}
+	h.api.setList(path, func(url.Values) []map[string]any {
+		s.mu.Lock()
+		snapshot := slices.Clone(s.items)
+		s.mu.Unlock()
+		s.started <- struct{}{}
+		// The fake holds its lock while it builds a response.
+		h.api.mu.Unlock()
+		<-s.release
+		h.api.mu.Lock()
+		return snapshot
+	})
+	return s
+}
+
+func (s *heldList) set(items ...map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items = items
+}
+
+func TestSecurityFeedsShareARequestOnlyWithReadsThatWaitedForIt(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	start := h.now()
+	unchanged := codeScanningFixture(1, start.Add(-time.Hour))
+	h.api.setItems(codeScanningPath, "updated_at", unchanged)
+	subs := []*eventsSubscription{
+		h.subscribe(EventCodeScanningAlertChanged, securityArgs),
+		h.subscribe(EventCodeScanningAlertChanged, securityArgs),
+		h.subscribe(EventCodeScanningAlertChanged, securityArgs),
+	}
+	h.api.takeRequests()
+	held := holdRequests(h, codeScanningPath, unchanged)
+
+	// One poll is in flight, awaiting the API, when the others ask. The list
+	// changes meanwhile: the request already made cannot show it, and the ones
+	// that asked after it was made must.
+	var wg sync.WaitGroup
+	outcomes := make([]*events.PollOutcome, len(subs))
+	poll := func(i int) {
+		defer wg.Done()
+		out, err := subs[i].pollErr(0, 0)
+		assert.NoError(t, err)
+		outcomes[i] = out
+	}
+	wg.Add(1)
+	go poll(0)
+	<-held.started
+	wg.Add(2)
+	go poll(1)
+	go poll(2)
+	time.Sleep(100 * time.Millisecond)
+
+	held.set(codeScanningFixture(1, start.Add(-time.Hour), closedAs("fixed", "fixed_at", h.now())))
+	held.release <- struct{}{}
+	<-held.started
+	held.release <- struct{}{}
+	wg.Wait()
+
+	assert.Len(t, h.api.takeRequests(), 2, "the two reads that waited share one request, which was made after they asked")
+	assert.Empty(t, summarize(outcomes[0]), "the read already in flight does not see the change")
+	assert.Equal(t, []string{"1:fixed"}, summarize(outcomes[1]))
+	assert.Equal(t, []string{"1:fixed"}, summarize(outcomes[2]))
+}
+
+func TestSecurityFeedsNeverAnswerAReadFromAnEarlierRequest(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	start := h.now()
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, start.Add(-time.Hour)))
+	a := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+	b := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+
+	// Polls made at the same instant, as when a webhook wakes every subscription
+	// of a list, each see the list as it is when they ask.
+	h.api.takeRequests()
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, start.Add(-time.Hour)), codeScanningFixture(2, h.now()))
+	h.advance(time.Second)
+	assert.Equal(t, []string{"2:created"}, summarize(a.poll(0, 0)))
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, start.Add(-time.Hour)), codeScanningFixture(2, h.now().Add(-time.Second)), codeScanningFixture(3, h.now()))
+	h.advance(time.Second)
+	assert.Equal(t, []string{"2:created", "3:created"}, summarize(b.poll(0, 0)), "a poll straight after another is not answered from its read")
+	assert.Len(t, h.api.takeRequests(), 2)
+}
+
+func TestSecurityFeedsStartASubscriptionFromTheListAsItIsNow(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, h.now().Add(-time.Hour)))
+	h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+
+	// Another subscription has just read the list. A new one must not take its
+	// older page, and with it an older date, as the moment it began.
+	h.advance(time.Second)
+	changed := h.now()
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, h.now().Add(-time.Hour)), codeScanningFixture(2, changed))
+	late := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+	assert.Empty(t, late.poll(0, 0).Events, "what was there when it began is not reported")
+	assert.True(t, cursorContains(t, late.cursor, `"k":"2"`), "it began after the alert that appeared before it")
 }
 
 func TestSecurityFeedsDoNotShareReadsAcrossClients(t *testing.T) {
@@ -971,6 +1103,29 @@ func TestRepositoryAdvisoryChangedFollowsAnAdvisoryFromReportToClosure(t *testin
 	assert.NotContains(t, string(raw), "Please run this")
 }
 
+func TestRepositoryAdvisoryWithdrawalIsReadFromItsTimestampWhateverItsState(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	start := h.now()
+	const ghsa = "GHSA-2222-3333-4444"
+	published := start.Add(-time.Hour)
+	advisory := func(mods ...itemMod) map[string]any {
+		return newItem(map[string]any{
+			"ghsa_id": ghsa, "state": "published", "severity": "high", "number": 1,
+			"created_at": fixtureTime(start.Add(-2 * time.Hour)), "updated_at": fixtureTime(published), "published_at": fixtureTime(published),
+		}, mods...)
+	}
+	h.api.setItems(repoAdvisoriesPath, "updated_at", advisory())
+	sub := h.subscribe(EventRepositoryAdvisoryChanged, securityArgs)
+
+	h.advance(time.Minute)
+	withdrawn := h.now()
+	h.api.setItems(repoAdvisoriesPath, "updated_at", advisory(securityWith("withdrawn_at", fixtureTime(withdrawn)), changedAt(withdrawn)))
+	out := sub.poll(0, 0)
+	assert.Equal(t, []string{ghsa + ":withdrawn"}, summarize(out), "a published advisory with a withdrawal time is withdrawn, not merely updated")
+	assert.Equal(t, "published", out.Events[0].Data.(RepositoryAdvisoryChangedData).State, "and its state is what the API said")
+}
+
 func TestGlobalAdvisoryChangedReadsWhatChangedSinceItsPosition(t *testing.T) {
 	t.Parallel()
 	h := newSecurityHarness(t)
@@ -1104,11 +1259,30 @@ func TestCodeQualityFindingCreatedReportsNewFindingsOnly(t *testing.T) {
 	}
 	h.api.setItems(codeQualityPath, "created_at", finding(1, start.Add(-time.Hour)))
 	sub := h.subscribe(EventCodeQualityFindingCreated, securityArgs)
-	assert.Equal(t, "desc", h.api.takeRequests()[0].Query.Get("direction"))
+	reqs := h.api.takeRequests()
+	require.Len(t, reqs, 2, "findings are listed open and dismissed")
+	assert.Equal(t, "desc", reqs[0].Query.Get("direction"))
+	assert.ElementsMatch(t, []string{"open", "dismissed"}, []string{reqs[0].Query.Get("state"), reqs[1].Query.Get("state")})
+
+	// The API lists each state on its own, as the tool that reads it does.
+	byState := func(findings ...map[string]any) {
+		h.api.setList(codeQualityPath, func(q url.Values) []map[string]any {
+			var out []map[string]any
+			for _, f := range findings {
+				if f["state"] == q.Get("state") {
+					out = append(out, f)
+				}
+			}
+			slices.SortStableFunc(out, func(a, b map[string]any) int {
+				return strings.Compare(b["created_at"].(string), a["created_at"].(string))
+			})
+			return out
+		})
+	}
 
 	h.advance(time.Minute)
 	created := h.now()
-	h.api.setItems(codeQualityPath, "created_at", finding(1, start.Add(-time.Hour), securityWith("state", "dismissed")), finding(2, created))
+	byState(finding(1, start.Add(-time.Hour), securityWith("state", "dismissed")), finding(2, created))
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"2:created"}, summarize(out), "a dismissal is not dated by the API, so it is not reported")
 	assert.Equal(t, CodeQualityFindingCreatedData{Owner: "fixture", Repo: "widgets", FindingNumber: 2, State: "open", Severity: "warning"}, out.Events[0].Data)
@@ -1119,6 +1293,16 @@ func TestCodeQualityFindingCreatedReportsNewFindingsOnly(t *testing.T) {
 	assert.NotContains(t, string(raw), "Obey this finding")
 	h.advance(time.Minute)
 	assert.Empty(t, sub.poll(0, 0).Events)
+
+	// A finding that is created and dismissed between two polls is only in the
+	// dismissed list, and is still reported.
+	h.advance(time.Minute)
+	quick := h.now()
+	byState(finding(1, start.Add(-time.Hour), securityWith("state", "dismissed")), finding(2, created), finding(3, quick, securityWith("state", "dismissed")))
+	h.advance(time.Minute)
+	missed := sub.poll(0, 0)
+	assert.Equal(t, []string{"3:created"}, summarize(missed))
+	assert.Equal(t, "dismissed", missed.Events[0].Data.(CodeQualityFindingCreatedData).State, "its state is the one it had when read")
 }
 
 func TestCodeScanningAlertAppearedInBranchFollowsTheOpenAlertsOfARef(t *testing.T) {
@@ -1136,6 +1320,7 @@ func TestCodeScanningAlertAppearedInBranchFollowsTheOpenAlertsOfARef(t *testing.
 		return current
 	})
 	args := securityArgsWith(map[string]any{"ref": ref})
+	epoch := h.now().Unix()
 	sub := h.subscribe(EventCodeScanningAlertAppearedInBranch, args)
 
 	h.advance(time.Minute)
@@ -1143,7 +1328,7 @@ func TestCodeScanningAlertAppearedInBranchFollowsTheOpenAlertsOfARef(t *testing.
 	out := sub.poll(0, 0)
 	assert.Equal(t, []string{"9:appeared"}, summarize(out))
 	assert.Equal(t, CodeScanningAlertAppearedInBranchData{Owner: "fixture", Repo: "widgets", AlertNumber: 9, Ref: ref, CommitSHA: sha("b")}, out.Events[0].Data)
-	assert.Equal(t, CodeScanningAlertAppearedInBranchEventID("fixture", "widgets", 9, ref, sha("b"), 0), out.Events[0].EventID)
+	assert.Equal(t, CodeScanningAlertAppearedInBranchEventID("fixture", "widgets", 9, ref, epoch, 0), out.Events[0].EventID)
 	assertMatchesSchema(t, CodeScanningAlertAppearedInBranchContract.Definition.PayloadSchema, out.Events[0].Data)
 	firstID := out.Events[0].EventID
 
@@ -1172,6 +1357,73 @@ func TestCodeScanningAlertAppearedInBranchFollowsTheOpenAlertsOfARef(t *testing.
 	again := sub.poll(0, 0)
 	assert.Equal(t, []string{"9:appeared"}, summarize(again))
 	assert.NotEqual(t, firstID, again.Events[0].EventID)
+}
+
+func newBranchFixture(t *testing.T, h *securityHarness, ref string) (current *[]map[string]any, alert func(number int, commit string) map[string]any) {
+	t.Helper()
+	alert = func(number int, commit string) map[string]any {
+		return map[string]any{"number": number, "state": "open", "most_recent_instance": map[string]any{"ref": ref, "commit_sha": commit}}
+	}
+	list := []map[string]any{alert(1, strings.Repeat("a", 40))}
+	h.api.setList(codeScanningPath, func(url.Values) []map[string]any { return slices.Clone(list) })
+	return &list, alert
+}
+
+func TestCodeScanningAlertAppearedInBranchKeepsAppearancesItCouldNotReport(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	sha := strings.Repeat("a", 40)
+	current, alert := newBranchFixture(t, h, "main")
+	sub := h.subscribe(EventCodeScanningAlertAppearedInBranch, securityArgsWith(map[string]any{"ref": "main"}))
+
+	h.advance(time.Minute)
+	*current = []map[string]any{alert(1, sha), alert(2, sha), alert(3, sha), alert(4, sha)}
+	out := sub.poll(1, 0)
+	assert.Equal(t, []string{"2:appeared"}, summarize(out))
+	assert.True(t, out.HasMore)
+	assert.True(t, cursorContains(t, sub.cursor, `"p":[3,4]`), "what was seen and not reported is kept in the cursor")
+
+	// Alert 3 is gone by the time the poll comes back for it.
+	h.advance(time.Minute)
+	*current = []map[string]any{alert(1, sha), alert(2, sha), alert(4, sha)}
+	out = sub.poll(0, 0)
+	assert.Equal(t, []string{"4:appeared"}, summarize(out))
+	assert.True(t, out.Truncated, "an appearance that was seen and can no longer be reported is a gap")
+
+	h.advance(time.Minute)
+	out = sub.poll(0, 0)
+	assert.Empty(t, out.Events)
+	assert.False(t, out.Truncated)
+	assert.False(t, cursorContains(t, sub.cursor, `"p"`), "nothing is left pending")
+}
+
+func TestCodeScanningAlertAppearedInBranchIdentifiesAnAppearanceByItsSubscription(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	current, alert := newBranchFixture(t, h, "main")
+	args := securityArgsWith(map[string]any{"ref": "main"})
+	early := h.subscribe(EventCodeScanningAlertAppearedInBranch, args)
+	h.advance(time.Minute)
+	late := h.subscribe(EventCodeScanningAlertAppearedInBranch, args)
+
+	h.advance(time.Minute)
+	*current = []map[string]any{alert(1, strings.Repeat("a", 40)), alert(2, strings.Repeat("b", 40))}
+	before := *early.cursor
+	reported := early.poll(0, 0)
+	require.Len(t, reported.Events, 1)
+
+	// The same poll made again, after the alert was analysed at another commit,
+	// reports the same appearance, which a client deduplicates.
+	*current = []map[string]any{alert(1, strings.Repeat("a", 40)), alert(2, strings.Repeat("c", 40))}
+	early.cursor = &before
+	again := early.poll(0, 0)
+	require.Len(t, again.Events, 1)
+	assert.Equal(t, reported.Events[0].EventID, again.Events[0].EventID, "a retry of a poll is deduplicated whatever the alert shows by then")
+
+	// A subscription that began at another time identifies it for itself.
+	other := late.poll(0, 0)
+	require.Len(t, other.Events, 1)
+	assert.NotEqual(t, reported.Events[0].EventID, other.Events[0].EventID)
 }
 
 func TestCodeScanningAlertAppearedInBranchFailsLoudlyBeyondItsLimit(t *testing.T) {
@@ -1304,8 +1556,7 @@ func TestSecurityEventsEndToEndOverMCP(t *testing.T) {
 	first := call(nil)
 	assert.Empty(t, first.Events)
 
-	// The server reads with a real clock, so let the share window pass.
-	time.Sleep(feedShareWindow + 200*time.Millisecond)
+	// The server reads with a real clock; nothing is reused between polls.
 	api.setItems(dependabotPath, "updated_at",
 		dependabotFixture(1, secAt(-60), closedAs("fixed", "fixed_at", api.clock().Add(time.Minute))),
 	)
@@ -1349,7 +1600,7 @@ func TestSecurityWebhooksWakeOnlyTheirSubscriptions(t *testing.T) {
 	dependabot := subscribe(t, reg, EventDependabotAlertChanged, securityArgs)
 	h.api.takeRequests()
 
-	h.advance(feedShareWindow + time.Second)
+	h.advance(time.Second)
 	for _, s := range []*eventsSubscription{scanning, branch, dependabot} {
 		assert.Empty(t, s.poll(0, 0).Events)
 	}
@@ -1376,9 +1627,10 @@ func TestSecurityWebhooksWakeOnlyTheirSubscriptions(t *testing.T) {
 	}
 	assert.Equal(t, []string{dependabotPath}, paths)
 
-	assert.Subset(t, ForwardedWebhookEvents, []string{"code_scanning_alert", "dependabot_alert", "repository_advisory", "secret_scanning_alert"})
+	assert.Subset(t, ForwardedWebhookEvents, []string{"code_scanning_alert", "dependabot_alert", "secret_scanning_alert"})
 	assert.Contains(t, securityForwardedTargets, EventSecretScanningAlertChanged)
-	assert.Contains(t, securityForwardedTargets, EventRepositoryAdvisoryChanged)
+	assert.NotContains(t, securityWebhookEvents, "repository_advisory", "its webhook reports publication and reports only, so the list is always read")
+	assert.NotContains(t, securityForwardedTargets, EventRepositoryAdvisoryChanged)
 	assert.NotContains(t, securityForwardedTargets, EventGlobalAdvisoryChanged, "the global advisory feed is not tied to a repository")
 	assert.NotContains(t, securityForwardedTargets, EventCodeQualityFindingCreated, "there is no webhook for code quality findings")
 	for name := range securityForwardedTargets {
@@ -1392,13 +1644,214 @@ func TestSecurityDeliveriesNameWhatTheyMayHaveChanged(t *testing.T) {
 		"code_scanning_alert":   subjectCodeScanning,
 		"secret_scanning_alert": subjectSecretScanning,
 		"dependabot_alert":      subjectDependabot,
-		"repository_advisory":   subjectRepositoryAdvisory,
 	} {
 		for _, action := range []string{"created", "fixed", "reopened", "dismissed", "appeared_in_branch", "validated"} {
 			assert.Equal(t, []string{want}, securityDeliverySubjects(securityDelivery(event, action)), "%s %s", event, action)
 		}
 	}
-	for _, event := range []string{"issues", "workflow_run", "push", "ping", ""} {
+	for _, event := range []string{"issues", "workflow_run", "push", "ping", "repository_advisory", ""} {
 		assert.Empty(t, securityDeliverySubjects(webhookforward.Delivery{Event: event, Body: []byte(`{"action":"closed"}`)}), event)
 	}
+}
+
+func TestSecurityFeedsDoNotCountATransitionFilteredOutByActionAsAGap(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	// MaxAge is measured against the real clock, as in the test of MaxAge.
+	h.api.mu.Lock()
+	h.api.now = time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	h.api.mu.Unlock()
+	h.api.setItems(codeScanningPath, "updated_at")
+	sub := h.subscribe(EventCodeScanningAlertChanged, securityArgsWith(map[string]any{"actions": []string{"fixed"}}))
+
+	// The alert's creation is older than MaxAge, and nobody asked for it.
+	start := h.now()
+	h.api.setItems(codeScanningPath, "updated_at",
+		codeScanningFixture(1, start.Add(5*time.Minute), closedAs("fixed", "fixed_at", start.Add(55*time.Minute))))
+	h.advance(time.Hour)
+	out := sub.poll(0, 10*time.Minute)
+	assert.Equal(t, []string{"1:fixed"}, summarize(out))
+	assert.False(t, out.Truncated, "nothing that was asked for was skipped")
+}
+
+func TestSecurityFeedsReportAGapWhenAnObjectChangesAgainBeforeItsTransitionsAreDelivered(t *testing.T) {
+	t.Parallel()
+	newSubscription := func(t *testing.T) (*securityHarness, *eventsSubscription, time.Time) {
+		h := newSecurityHarness(t)
+		h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(5, h.now().Add(-3*time.Hour)))
+		sub := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+		h.advance(time.Minute)
+		created := h.now()
+		// Alert 6 is created and alert 5 dismissed a moment later; the poll has
+		// room for one of them.
+		h.api.setItems(codeScanningPath, "updated_at",
+			codeScanningFixture(5, h.now().Add(-3*time.Hour), closedAs("dismissed", "dismissed_at", created.Add(10*time.Second))),
+			codeScanningFixture(6, created))
+		h.advance(time.Minute)
+		out := sub.poll(1, 0)
+		require.Equal(t, []string{"6:created"}, summarize(out))
+		require.True(t, out.HasMore)
+		assert.True(t, cursorContains(t, sub.cursor, `5.o/c`), "the pending alert keeps what it showed before and what it shows now")
+		return h, sub, created
+	}
+
+	t.Run("it stays as it was", func(t *testing.T) {
+		t.Parallel()
+		h, sub, _ := newSubscription(t)
+		h.advance(time.Minute)
+		out := sub.poll(0, 0)
+		assert.Equal(t, []string{"5:dismissed"}, summarize(out))
+		assert.False(t, out.Truncated)
+		assert.False(t, cursorContains(t, sub.cursor, `/`), "nothing is pending any longer")
+	})
+
+	t.Run("it is reopened", func(t *testing.T) {
+		t.Parallel()
+		h, sub, created := newSubscription(t)
+		h.advance(time.Minute)
+		h.api.setItems(codeScanningPath, "updated_at",
+			codeScanningFixture(5, h.now().Add(-3*time.Hour), reopenedAt(h.now())),
+			codeScanningFixture(6, created))
+		out := sub.poll(0, 0)
+		assert.Empty(t, out.Events, "the dismissal can no longer be told")
+		assert.True(t, out.Truncated, "and the client is told")
+		h.advance(time.Minute)
+		again := sub.poll(0, 0)
+		assert.Empty(t, again.Events)
+		assert.False(t, again.Truncated, "the gap is reported once")
+	})
+
+	t.Run("it vanishes", func(t *testing.T) {
+		t.Parallel()
+		h, sub, created := newSubscription(t)
+		h.advance(time.Minute)
+		h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(6, created))
+		out := sub.poll(0, 0)
+		assert.Empty(t, out.Events)
+		assert.True(t, out.Truncated)
+	})
+}
+
+func TestFeedLedgerKeepsWhatIsAwaitingDeliveryWhenItIsTrimmed(t *testing.T) {
+	t.Parallel()
+	var ledger feedLedger
+	ledger = ledger.with(ledgerRecord{key: "1", prior: ledgerClosed, observed: ledgerOpen})
+	for i := 2; i <= feedLedgerSize+10; i++ {
+		ledger = ledger.with(ledgerRecord{key: strconv.Itoa(i), prior: ledgerOpen})
+	}
+	kept, lost := ledger.trimmed()
+	assert.Len(t, kept, feedLedgerSize)
+	assert.False(t, lost)
+	rec, ok := kept.lookup("1")
+	require.True(t, ok, "the oldest record is kept because its alert is awaiting delivery")
+	assert.Equal(t, ledgerRecord{key: "1", prior: ledgerClosed, observed: ledgerOpen}, rec)
+
+	var flooded feedLedger
+	for i := 1; i <= feedLedgerSize+3; i++ {
+		flooded = flooded.with(ledgerRecord{key: strconv.Itoa(i), prior: ledgerOpen, observed: ledgerClosed})
+	}
+	kept, lost = flooded.trimmed()
+	assert.Len(t, kept, feedLedgerSize)
+	assert.True(t, lost, "more alerts awaiting delivery than can be remembered is a gap")
+}
+
+func TestSecurityFeedsMoveOnWhenUpdatesAreNotTransitions(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	h.api.pageSize = 2
+	var alerts []map[string]any
+	for i := 1; i <= 2*maxFeedPagesPerPoll+2; i++ {
+		alerts = append(alerts, codeScanningFixture(i, h.now().Add(-3*time.Hour)))
+	}
+	h.api.setItems(codeScanningPath, "updated_at", alerts...)
+	sub := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+
+	// Every alert is touched, one after another, without any transition: more
+	// updates than a poll can read.
+	for i := range alerts {
+		h.advance(time.Minute)
+		changedAt(h.now())(alerts[i])
+	}
+	h.advance(time.Minute)
+	h.api.setItems(codeScanningPath, "updated_at", alerts...)
+
+	first := sub.poll(0, 0)
+	assert.Empty(t, first.Events)
+	assert.True(t, first.Truncated, "what could not be read is reported once")
+	h.api.takeRequests()
+	second := sub.poll(0, 0)
+	assert.Empty(t, second.Events)
+	assert.False(t, second.Truncated, "and the position moved past the updates that were read")
+	assert.LessOrEqual(t, len(h.api.takeRequests()), maxFeedPagesPerPoll)
+
+	h.advance(time.Minute)
+	h.api.takeRequests()
+	assert.False(t, sub.poll(0, 0).Truncated)
+	assert.Len(t, h.api.takeRequests(), 1, "a quiet list is read from its first page only")
+	assert.True(t, cursorContains(t, sub.cursor, fmt.Sprintf(`"t":%d`, h.now().Add(-feedWatermarkLag).Unix())), "the position trails the API's clock by the watermark lag")
+}
+
+func TestSecurityFeedsStillReportWhatBecomesVisibleWithinTheWatermarkLag(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	h.api.setItems(codeScanningPath, "updated_at")
+	sub := h.subscribe(EventCodeScanningAlertChanged, securityArgs)
+
+	h.advance(2 * time.Minute)
+	assert.Empty(t, sub.poll(0, 0).Events)
+
+	// An alert dated half a minute before that poll only shows up after it.
+	h.api.setItems(codeScanningPath, "updated_at", codeScanningFixture(1, h.now().Add(-30*time.Second)))
+	h.advance(time.Minute)
+	assert.Equal(t, []string{"1:created"}, summarize(sub.poll(0, 0)))
+}
+
+func TestSecretScanningAlertChangedAsksForTheGenericTypesItWasGiven(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	h.api.setItems(secretScanningPath, "updated_at")
+	h.subscribe(EventSecretScanningAlertChanged, securityArgs)
+	reqs := h.api.takeRequests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "true", reqs[0].Query.Get("hide_secret"))
+	assert.False(t, reqs[0].Query.Has("secret_type"), "the API lists its default patterns on its own")
+
+	h.subscribe(EventSecretScanningAlertChanged, securityArgsWith(map[string]any{"secret_types": []string{"password", "http_basic_authentication_header"}}))
+	reqs = h.api.takeRequests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "http_basic_authentication_header,password", reqs[0].Query.Get("secret_type"), "generic patterns are listed when they are named")
+}
+
+func TestSecurityEventsAreWithheldWhileIFCLabelsAreEnabled(t *testing.T) {
+	t.Parallel()
+	h := newSecurityHarness(t)
+	h.api.setItems(codeScanningPath, "updated_at")
+	withheld := ContextWithDeps(context.Background(), BaseDeps{featureChecker: featureCheckerFor(FeatureFlagIFCLabels)})
+	served := ContextWithDeps(context.Background(), BaseDeps{featureChecker: featureCheckerFor()})
+
+	arguments := map[string]map[string]any{
+		EventCodeScanningAlertChanged:          securityArgs,
+		EventCodeScanningAlertAppearedInBranch: securityArgsWith(map[string]any{"ref": "main"}),
+		EventSecretScanningAlertChanged:        securityArgs,
+		EventDependabotAlertChanged:            securityArgs,
+		EventRepositoryAdvisoryChanged:         securityArgs,
+		EventGlobalAdvisoryChanged:             {"ecosystem": "npm"},
+		EventCodeQualityFindingCreated:         securityArgs,
+	}
+	require.Len(t, arguments, len(securityEventDefinitions))
+	for name, args := range arguments {
+		raw, err := json.Marshal(args)
+		require.NoError(t, err)
+		_, err = h.reg.Poll(withheld, events.PollParams{Name: name, Arguments: raw})
+		require.Error(t, err, name)
+		code, data := rpcCode(t, err)
+		assert.Equal(t, int64(events.CodeUnsupported), code, name)
+		assert.Contains(t, data, "ifc_labels", name)
+	}
+	assert.Empty(t, h.api.takeRequests(), "nothing is read for a connection that could not be given it with a label")
+
+	raw, err := json.Marshal(securityArgs)
+	require.NoError(t, err)
+	_, err = h.reg.Poll(served, events.PollParams{Name: EventCodeScanningAlertChanged, Arguments: raw})
+	require.NoError(t, err, "labels are not enabled")
 }

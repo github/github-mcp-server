@@ -25,7 +25,7 @@ type restRepositoryAdvisory struct {
 func newRepositoryAdvisoriesPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
 	return newScanFeed(scanFeedSpec[SecurityAlertArgs]{
 		target: "repository security advisories",
-		list: func(args SecurityAlertArgs, page feedPage) string {
+		list: func(args SecurityAlertArgs, _ string, page feedPage) string {
 			return repoFeedURI(args.Owner, args.Repo, "security-advisories", alertListQuery(), page)
 		},
 		decode: func(args SecurityAlertArgs, body []byte) ([]feedItem, error) {
@@ -71,7 +71,7 @@ func repositoryAdvisoryItem(args SecurityAlertArgs, a restRepositoryAdvisory) (f
 				evs = append(evs, event(SecurityActionClosed, *a.ClosedAt, feedOrderClosed))
 				latest = laterOf(latest, *a.ClosedAt)
 			}
-			if state == "withdrawn" && a.WithdrawnAt != nil {
+			if a.WithdrawnAt != nil {
 				evs = append(evs, event(SecurityActionWithdrawn, *a.WithdrawnAt, feedOrderClosed))
 				latest = laterOf(latest, *a.WithdrawnAt)
 			}
@@ -125,7 +125,7 @@ func globalAdvisoryListQuery(args GlobalAdvisoryArgs) url.Values {
 func newGlobalAdvisoriesPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
 	return newScanFeed(scanFeedSpec[GlobalAdvisoryArgs]{
 		target: "global security advisories",
-		list: func(args GlobalAdvisoryArgs, page feedPage) string {
+		list: func(args GlobalAdvisoryArgs, _ string, page feedPage) string {
 			query := globalAdvisoryListQuery(args)
 			page.apply(query)
 			return "advisories?" + query.Encode()
@@ -133,7 +133,7 @@ func newGlobalAdvisoriesPoller(client eventsClientFunc, fetcher *feedFetcher) ev
 		// The API filters by update time, so a poll asks only for what changed
 		// since the position, which keeps the response small and, while nothing
 		// changes, the same URL to revalidate.
-		listSince: func(args GlobalAdvisoryArgs, since time.Time, page feedPage) string {
+		listSince: func(args GlobalAdvisoryArgs, _ string, since time.Time, page feedPage) string {
 			query := globalAdvisoryListQuery(args)
 			query.Set("updated", ">="+since.Format(time.RFC3339))
 			page.apply(query)
@@ -228,10 +228,12 @@ type restCodeQualityFinding struct {
 func newCodeQualityFindingsPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
 	return newScanFeed(scanFeedSpec[CodeQualityFindingArgs]{
 		target: "code quality findings",
-		// The findings API orders by creation time only, which is all a new
-		// finding needs.
-		list: func(args CodeQualityFindingArgs, page feedPage) string {
-			query := url.Values{"per_page": {strconv.Itoa(feedPerPage)}, "direction": {"desc"}}
+		// The findings API lists open findings unless asked for others, so a
+		// finding that was dismissed before a poll saw it is in the other list.
+		views: []string{"open", "dismissed"},
+		// It orders by creation time only, which is all a new finding needs.
+		list: func(args CodeQualityFindingArgs, state string, page feedPage) string {
+			query := url.Values{"per_page": {strconv.Itoa(feedPerPage)}, "direction": {"desc"}, "state": {state}}
 			return repoFeedURI(args.Owner, args.Repo, "code-quality/findings", query, page)
 		},
 		decode: func(args CodeQualityFindingArgs, body []byte) ([]feedItem, error) {

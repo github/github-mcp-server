@@ -20,16 +20,22 @@ const (
 	maxBranchPages = 2
 )
 
-// branchState is the open alerts a ref had at the last poll, by number, and
-// how many polls saw an alert leave the ref. The count makes the identifier of
-// an alert's return differ from that of its earlier appearance.
+// branchState is what a subscription knows of a ref: the open alerts it had at
+// the last poll and has reported, by number, those it saw appear and has yet to
+// report because the poll was full, and how many polls saw an alert leave the
+// ref. Epoch is when the subscription began. Together with the count it makes
+// the identifier of an alert's appearance depend on the subscription alone,
+// and differ from that of an earlier appearance of the same alert.
 type branchState struct {
 	Alerts     []int `json:"a"`
+	Pending    []int `json:"p,omitempty"`
 	Generation int   `json:"g,omitempty"`
+	Epoch      int64 `json:"e,omitempty"`
 }
 
 func (s branchState) valid() bool {
-	return len(s.Alerts) <= maxBranchAlerts && slices.IsSorted(s.Alerts) && s.Generation >= 0
+	return len(s.Alerts)+len(s.Pending) <= maxBranchAlerts && slices.IsSorted(s.Alerts) && slices.IsSorted(s.Pending) &&
+		s.Generation >= 0 && s.Epoch >= 0
 }
 
 // restBranchAlert is the part of an alert listed for a ref the event reads.
@@ -125,13 +131,20 @@ func (p *codeScanningBranchPoller) poll(ctx context.Context, args CodeScanningAl
 
 	result := events.PollResult{NextPoll: interval}
 	if req.State == nil {
-		result.State = encodeEventState(branchState{Alerts: numbers})
+		result.State = encodeEventState(branchState{Alerts: numbers, Epoch: date.Unix()})
 		return result, nil
 	}
 
-	// Alerts not yet delivered stay out of the position, so a later poll
-	// reports them.
+	// An appearance that was seen and could not be reported, because the poll
+	// was full, is kept in the cursor, so a later poll reports it while the alert
+	// is still on the ref and tells that it was lost when it is not.
+	for _, number := range state.Pending {
+		if _, there := current[number]; !there {
+			result.Truncated = true
+		}
+	}
 	known := make([]int, 0, len(numbers))
+	var pending []int
 	for _, number := range numbers {
 		if _, seen := slices.BinarySearch(state.Alerts, number); seen {
 			known = append(known, number)
@@ -139,16 +152,17 @@ func (p *codeScanningBranchPoller) poll(ctx context.Context, args CodeScanningAl
 		}
 		if len(result.Events) == req.MaxEvents {
 			result.HasMore = true
+			pending = append(pending, number)
 			continue
 		}
 		known = append(known, number)
 		result.Events = append(result.Events, NewCodeScanningAlertAppearedInBranchOccurrence(CodeScanningAlertAppearedInBranchData{
 			Owner: args.Owner, Repo: args.Repo, AlertNumber: number, Ref: args.Ref, CommitSHA: current[number],
-		}, date, state.Generation))
+		}, date, state.Epoch, state.Generation))
 	}
 	// An alert that left may return, and its return is a new occurrence, which
 	// needs an identifier of its own.
-	next := branchState{Alerts: known, Generation: state.Generation}
+	next := branchState{Alerts: known, Pending: pending, Generation: state.Generation, Epoch: state.Epoch}
 	for _, number := range state.Alerts {
 		if _, there := current[number]; !there {
 			next.Generation++

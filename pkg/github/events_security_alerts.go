@@ -77,7 +77,7 @@ type restCodeScanningAlert struct {
 func newCodeScanningAlertsPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
 	return newScanFeed(scanFeedSpec[SecurityAlertArgs]{
 		target: "code scanning alerts",
-		list: func(args SecurityAlertArgs, page feedPage) string {
+		list: func(args SecurityAlertArgs, _ string, page feedPage) string {
 			return repoFeedURI(args.Owner, args.Repo, "code-scanning/alerts", alertListQuery(), page)
 		},
 		decode: func(args SecurityAlertArgs, body []byte) ([]feedItem, error) {
@@ -168,27 +168,32 @@ func validityOfLetter(letter byte) string {
 }
 
 func newSecretScanningAlertsPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
-	return newScanFeed(scanFeedSpec[SecurityAlertArgs]{
+	return newScanFeed(scanFeedSpec[SecretScanningAlertArgs]{
 		target: "secret scanning alerts",
-		list: func(args SecurityAlertArgs, page feedPage) string {
+		list: func(args SecretScanningAlertArgs, _ string, page feedPage) string {
 			query := alertListQuery()
 			query.Set("hide_secret", "true")
+			// The API lists its default patterns, and the generic ones only when
+			// they are named.
+			if len(args.SecretTypes) > 0 {
+				query.Set("secret_type", strings.Join(args.SecretTypes, ","))
+			}
 			return repoFeedURI(args.Owner, args.Repo, "secret-scanning/alerts", query, page)
 		},
-		decode: func(args SecurityAlertArgs, body []byte) ([]feedItem, error) {
+		decode: func(args SecretScanningAlertArgs, body []byte) ([]feedItem, error) {
 			var alerts []restSecretScanningAlert
 			if err := json.Unmarshal(body, &alerts); err != nil {
 				return nil, err
 			}
 			items := make([]feedItem, 0, len(alerts))
 			for _, alert := range alerts {
-				if item, ok := secretScanningAlertItem(args, alert); ok {
+				if item, ok := secretScanningAlertItem(args.SecurityAlertArgs, alert); ok {
 					items = append(items, item)
 				}
 			}
 			return items, nil
 		},
-		actions: securityAlertActions,
+		actions: func(args SecretScanningAlertArgs) []string { return args.Actions },
 	}, client, fetcher)
 }
 
@@ -276,7 +281,7 @@ type restDependabotAlert struct {
 func newDependabotAlertsPoller(client eventsClientFunc, fetcher *feedFetcher) events.Poller {
 	return newScanFeed(scanFeedSpec[SecurityAlertArgs]{
 		target: "Dependabot alerts",
-		list: func(args SecurityAlertArgs, page feedPage) string {
+		list: func(args SecurityAlertArgs, _ string, page feedPage) string {
 			return repoFeedURI(args.Owner, args.Repo, "dependabot/alerts", alertListQuery(), page)
 		},
 		decode: func(args SecurityAlertArgs, body []byte) ([]feedItem, error) {

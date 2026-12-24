@@ -1,6 +1,8 @@
 package github
 
 import (
+	"context"
+
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
@@ -19,22 +21,39 @@ func init() {
 
 // restSecurityEventBackends polls the GitHub REST API for the security events.
 // The backends share one fetcher, so subscriptions that read the same list,
-// such as one per action of the same repository, cost one request, and quiet
-// lists are revalidated with conditional requests.
+// such as one per action of the same repository, are answered by one request
+// while it is in flight, and quiet lists are revalidated with conditional
+// requests.
 func restSecurityEventBackends(client eventsClientFunc) EventBackends {
 	return securityEventBackends(client, newFeedFetcher())
 }
 
 func securityEventBackends(client eventsClientFunc, fetcher *feedFetcher) EventBackends {
 	return EventBackends{
-		EventCodeScanningAlertChanged:          {Poller: newCodeScanningAlertsPoller(client, fetcher)},
-		EventCodeScanningAlertAppearedInBranch: {Poller: newCodeScanningBranchPoller(client, fetcher)},
-		EventSecretScanningAlertChanged:        {Poller: newSecretScanningAlertsPoller(client, fetcher)},
-		EventDependabotAlertChanged:            {Poller: newDependabotAlertsPoller(client, fetcher)},
-		EventRepositoryAdvisoryChanged:         {Poller: newRepositoryAdvisoriesPoller(client, fetcher)},
-		EventGlobalAdvisoryChanged:             {Poller: newGlobalAdvisoriesPoller(client, fetcher)},
-		EventCodeQualityFindingCreated:         {Poller: newCodeQualityFindingsPoller(client, fetcher)},
+		EventCodeScanningAlertChanged:          {Poller: withheldUnderIFC{newCodeScanningAlertsPoller(client, fetcher)}},
+		EventCodeScanningAlertAppearedInBranch: {Poller: withheldUnderIFC{newCodeScanningBranchPoller(client, fetcher)}},
+		EventSecretScanningAlertChanged:        {Poller: withheldUnderIFC{newSecretScanningAlertsPoller(client, fetcher)}},
+		EventDependabotAlertChanged:            {Poller: withheldUnderIFC{newDependabotAlertsPoller(client, fetcher)}},
+		EventRepositoryAdvisoryChanged:         {Poller: withheldUnderIFC{newRepositoryAdvisoriesPoller(client, fetcher)}},
+		EventGlobalAdvisoryChanged:             {Poller: withheldUnderIFC{newGlobalAdvisoriesPoller(client, fetcher)}},
+		EventCodeQualityFindingCreated:         {Poller: withheldUnderIFC{newCodeQualityFindingsPoller(client, fetcher)}},
 	}
+}
+
+// withheldUnderIFC answers no poll while information flow control labels are
+// enabled. The tools that read the same data label their results as private
+// security data, which is what keeps a client from passing it on; a poll
+// result carries no label yet, so serving it would hand that data to a client
+// that treats unlabelled results as public.
+type withheldUnderIFC struct{ events.Poller }
+
+func (p withheldUnderIFC) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	if deps, ok := DepsFromContext(ctx); ok && deps.IsFeatureEnabled(ctx, FeatureFlagIFCLabels) {
+		return events.PollResult{}, events.Unsupported(
+			"security events are not served while information flow control labels are enabled, because event results cannot carry them",
+			map[string]any{"reason": "ifc_labels"})
+	}
+	return p.Poller.Poll(ctx, sub, req)
 }
 
 // securityEventDefinitions tie each security event to the tool that reads the
@@ -55,22 +74,25 @@ var securityEventDefinitions = []eventDefinition{
 // Webhook subjects of the security events, which tie a delivery to the
 // subscriptions it may have changed.
 const (
-	subjectCodeScanning       = "security:code_scanning"
-	subjectSecretScanning     = "security:secret_scanning"
-	subjectDependabot         = "security:dependabot"
-	subjectRepositoryAdvisory = "security:repository_advisory"
+	subjectCodeScanning   = "security:code_scanning"
+	subjectSecretScanning = "security:secret_scanning"
+	subjectDependabot     = "security:dependabot"
 )
 
 // securityWebhookEvents are the webhook events that signal a change to the
-// lists the security events read. There is no webhook for code quality
-// findings, and none for the global advisory database, which is not tied to a
-// repository, so those events are always read from the API.
-var securityWebhookEvents = []string{"code_scanning_alert", "dependabot_alert", "repository_advisory", "secret_scanning_alert"}
+// lists the security events read. Repository security advisories have a
+// webhook for publication and for reports only, which leaves their drafts,
+// edits, closures and withdrawals unsignalled, so they are always read from the
+// API; so are code quality findings, which have no webhook, and the global
+// advisory database, which is not tied to a repository.
+var securityWebhookEvents = []string{"code_scanning_alert", "dependabot_alert", "secret_scanning_alert"}
 
 func repositoryTarget(subject string) forwardedTarget {
 	return func(sub events.Subscription) (string, string, string, bool) {
 		switch args := sub.Arguments.(type) {
 		case SecurityAlertArgs:
+			return args.Owner, args.Repo, subject, true
+		case SecretScanningAlertArgs:
 			return args.Owner, args.Repo, subject, true
 		case CodeScanningAlertAppearedInBranchArgs:
 			return args.Owner, args.Repo, subject, true
@@ -84,7 +106,6 @@ var securityForwardedTargets = map[string]forwardedTarget{
 	EventCodeScanningAlertAppearedInBranch: repositoryTarget(subjectCodeScanning),
 	EventSecretScanningAlertChanged:        repositoryTarget(subjectSecretScanning),
 	EventDependabotAlertChanged:            repositoryTarget(subjectDependabot),
-	EventRepositoryAdvisoryChanged:         repositoryTarget(subjectRepositoryAdvisory),
 }
 
 // securityDeliverySubjects names what a delivery of a security webhook may have
@@ -99,8 +120,6 @@ func securityDeliverySubjects(d webhookforward.Delivery) []string {
 		return []string{subjectSecretScanning}
 	case "dependabot_alert":
 		return []string{subjectDependabot}
-	case "repository_advisory":
-		return []string{subjectRepositoryAdvisory}
 	}
 	return nil
 }
