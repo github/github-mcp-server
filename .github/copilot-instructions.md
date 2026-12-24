@@ -283,5 +283,5 @@ server.json         - MCP server registry metadata
 3. **NEVER** use `script/tag-release` or push tags
 4. For specific test files, use `go test ./path -run TestName` not full suite
 5. Toolsnaps are API documentation - treat changes seriously
-6. Build/test/lint are very fast (~1s each) - run frequently
+6. Run builds, lint, and tests frequently; uncached full race tests can take several minutes.
 7. CI failures for docs-check or license-check have simple fixes (run the script)
