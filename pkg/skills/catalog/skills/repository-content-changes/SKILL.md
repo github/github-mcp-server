@@ -106,7 +106,6 @@ The rules that hold everywhere:
   branching fails. The first write must create a file on a branch directly.
 - **A file to be removed is already gone** — report it as already absent rather than
   reporting a removal that did not happen.
-- **A multi-file write fails partway** — report exactly which files landed and which
-  did not, and stop. Do not attempt to reverse it without agreement; a half-applied
-  change that is documented is recoverable, and one that is quietly patched over is
-  not.
+- **A multi-file write fails** — `push_files` publishes its files together, but may
+  create a branch or initialize an empty repository before failing; report verified
+  commits and branch state, then stop and get agreement before reversing changes.
