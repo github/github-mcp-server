@@ -326,6 +326,64 @@ func TestPullEventBoundaryOverflow(t *testing.T) {
 	assert.Empty(t, sub.poll(100, 0).Events)
 }
 
+func TestPullEventReviewOnEarlierPage(t *testing.T) {
+	t.Parallel()
+	const earlier = `{"event":"labeled","id":1,"created_at":"2026-01-01T00:00:00Z"}`
+	const late = `{"event":"reviewed","id":8,"state":"commented","submitted_at":"2026-01-01T00:00:01Z"}`
+	const tail = `[{"event":"reviewed","id":90,"state":"approved","submitted_at":"2026-01-01T00:00:01Z"}]`
+	for _, tag := range []string{"", `"unchanged"`} {
+		t.Run("etag="+tag, func(t *testing.T) {
+			api, client := newFakeGitHub(t)
+			pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+			setPages := func(first string) {
+				api.fail(pullRepoPath+"issues/9/timeline", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("page") == "1" {
+						w.Header().Set("Link", `<https://api.github.com/repo?page=2>; rel="next"`)
+						_, _ = w.Write([]byte(first))
+						return
+					}
+					if tag != "" && r.Header.Get("If-None-Match") == tag {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", tag)
+					_, _ = w.Write([]byte(tail))
+				})
+			}
+			setPages(`[` + earlier + `,{"event":"reviewed","id":8,"state":"pending"}]`)
+			sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewChange, pullArgs)
+			assert.Empty(t, sub.poll(0, 0).Events)
+			setPages(`[` + earlier + `,` + late + `]`)
+			assert.Equal(t, []string{"pull-review:8"}, ids(sub.poll(0, 0).Events))
+			assert.Empty(t, sub.poll(0, 0).Events)
+		})
+	}
+}
+
+func TestPullEventReviewTieBeyondWindow(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+	pullTimelinePages(api, `[]`)
+	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewChange, pullArgs)
+	var pages []string
+	for i := range maxPullFeedPages + 1 {
+		pages = append(pages, fmt.Sprintf(`[{"event":"reviewed","id":%d,"state":"approved","submitted_at":"2026-01-01T00:00:01Z"}]`, i+1))
+	}
+	pullTimelinePages(api, pages...)
+	first := sub.poll(0, 0)
+	assert.True(t, first.Truncated)
+	assert.True(t, first.HasMore)
+	assert.Len(t, first.Events, maxPullFeedPages)
+	last := sub.poll(0, 0)
+	assert.Len(t, last.Events, 1)
+	assert.False(t, last.HasMore)
+	quiet := sub.poll(0, 0)
+	assert.Empty(t, quiet.Events)
+	assert.False(t, quiet.HasMore)
+	assert.True(t, quiet.Truncated)
+}
+
 func TestPullEventTimelinePartialTie(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
@@ -405,6 +463,43 @@ func TestPullEventCommentBatchReplay(t *testing.T) {
 	require.False(t, second.HasMore)
 	assert.Equal(t, whole.Events, append(first.Events, second.Events...))
 	assert.Equal(t, whole.Cursor, second.Cursor)
+}
+
+func TestPullEventCommentEditedDuringDrain(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+	pullResponse(api, "pulls/9/comments", `[]`)
+	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewCommentChange, pullArgs)
+	const a = `{"id":1,"created_at":"2026-01-01T00:00:01Z","updated_at":`
+	const b = `{"id":2,"created_at":"2026-01-01T00:00:02Z","updated_at":"2026-01-01T00:00:02Z"}`
+	pullResponse(api, "pulls/9/comments", `[`+b+`,`+a+`"2026-01-01T00:00:01Z"}]`)
+	first := sub.poll(1, 0)
+	require.True(t, first.HasMore)
+	pullEventPayloads(t, PullRequestReviewCommentChangedContract, first, `{"pull_request_id":71,"comment_id":1,"action":"created"}`)
+	pullResponse(api, "pulls/9/comments", `[`+a+`"2026-01-01T00:00:03Z"},`+b+`]`)
+	pullEventPayloads(t, PullRequestReviewCommentChangedContract, sub.poll(1, 0), `{"pull_request_id":71,"comment_id":2,"action":"created"}`)
+	pullEventPayloads(t, PullRequestReviewCommentChangedContract, sub.poll(1, 0), `{"pull_request_id":71,"comment_id":1,"action":"updated"}`)
+	assert.Empty(t, sub.poll(1, 0).Events)
+}
+
+func TestPullEventCommentDrainCursorLimit(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+	pullResponse(api, "pulls/9/comments", `[]`)
+	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewCommentChange, pullArgs)
+	var batch []string
+	for i := 66; i > 0; i-- {
+		at := eventsTestEpoch.Add(time.Duration(i) * time.Second).Format(time.RFC3339)
+		batch = append(batch, fmt.Sprintf(`{"id":%d,"created_at":%q,"updated_at":%q}`, 9000000000000000000+int64(i), at, at))
+	}
+	pullResponse(api, "pulls/9/comments", `[`+strings.Join(batch, ",")+`]`)
+	first := sub.poll(63, 0)
+	assert.False(t, first.Truncated)
+	assert.LessOrEqual(t, len(first.Cursor), events.MaxCursorLength)
+	assert.True(t, sub.poll(1, 0).Truncated)
+	assert.Len(t, sub.poll(0, 0).Events, 2)
 }
 
 func TestPullEventLifecycleOpeningDraft(t *testing.T) {

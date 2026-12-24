@@ -53,8 +53,12 @@ type pullTimelinePage struct {
 	validator          pullValidator
 	anchor             string
 	oldest, newest     int64
-	recovered          bool
+	anchored           bool
 	items              []pullTimelineItem
+}
+
+func (page *pullTimelinePage) mayHaveEarlierTies(at int64) bool {
+	return page.number > 1 && (page.oldest == 0 || page.oldest >= at)
 }
 
 func pollPullReviews(p *pullPoll) error {
@@ -92,7 +96,7 @@ func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews 
 		if anchor := item.anchor(); anchor != "" {
 			page.anchor = anchor
 			if anchor == state.Anchor {
-				page.recovered = true
+				page.anchored = true
 			}
 		}
 		pos := item.position()
@@ -101,9 +105,6 @@ func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews 
 				page.oldest = pos.At
 			}
 			page.newest = max(page.newest, pos.At)
-			if pos.At < state.At {
-				page.recovered = true
-			}
 		}
 		if reviews {
 			if item.Event != "review_dismissed" && (item.Event != "reviewed" || item.SubmittedAt.IsZero()) {
@@ -111,9 +112,6 @@ func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews 
 			}
 		} else if !slices.Contains(pullTimelineActions, item.Event) {
 			continue
-		}
-		if pos.At == state.At && slices.Contains(state.IDs, pos.ID) {
-			page.recovered = true
 		}
 		item.page = number
 		page.items = append(page.items, item)
@@ -172,7 +170,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 					items = append(items, item)
 				}
 			}
-			if previous.number == 1 || (previous.oldest != 0 && previous.oldest < state.At) {
+			if !previous.mayHaveEarlierTies(state.At) {
 				break
 			}
 			previous, err = read(previous.number - 1)
@@ -181,7 +179,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 			}
 		}
 	} else {
-		for page.number > 1 && !page.recovered {
+		for page.mayHaveEarlierTies(state.At) && !page.anchored {
 			if len(pages) == maxPullFeedPages {
 				p.result.Truncated = true
 				break
@@ -217,7 +215,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 	if err != nil {
 		return err
 	}
-	state.Page, state.Anchor, state.pullValidator = page.number, page.anchor, page.validator
+	state.Page, state.Anchor, state.pullValidator = page.number, "", page.validator
 	slices.SortFunc(items, func(a, b pullTimelineItem) int { return a.position().compare(b.position()) })
 	items = slices.CompactFunc(items, func(a, b pullTimelineItem) bool { return a.position() == b.position() })
 	// Once dismissed, a reviewed record shows only "dismissed". The
@@ -235,11 +233,28 @@ func (p *pullPoll) timeline(reviews bool) error {
 			for _, pending := range items[i+1:] {
 				state.Page = min(state.Page, pending.page)
 			}
-			state.Anchor = ""
 			state.pullValidator = pullValidator{}
 			break
 		}
 		p.advance(&state.pullBoundary, item.position())
+	}
+	// A tail validator cannot vouch for ties on earlier pages. Resume at
+	// the page containing a strictly older timestamp, even on quiet polls.
+	resume := pages[state.Page]
+	for resume.mayHaveEarlierTies(state.At) && pages[resume.number-1] != nil {
+		resume = pages[resume.number-1]
+	}
+	if resume.number != page.number || resume.mayHaveEarlierTies(state.At) {
+		state.pullValidator = pullValidator{}
+		if resume.mayHaveEarlierTies(state.At) || (page.next != 0 && page.number-resume.number == maxPullFeedPages-1) {
+			// Keep the tail hint when the tie won't fit in one poll.
+			p.result.Truncated = true
+			if p.result.HasMore {
+				state.Anchor = pages[state.Page].anchor
+			}
+		} else {
+			state.Page = resume.number
+		}
 	}
 	p.result.State = encodeEventState(state)
 	return nil

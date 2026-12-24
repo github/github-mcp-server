@@ -272,7 +272,8 @@ func (item pullFeedItem) lifecycleChange() (PullRequestLifecycleChangedData, boo
 
 type pullCommentPosition struct {
 	pullFeedPosition
-	Start *pullBoundary `json:"c,omitempty"`
+	Start   *pullBoundary `json:"c,omitempty"`
+	Created []int64       `json:"d,omitempty"`
 }
 
 func pollPullComments(p *pullPoll) error {
@@ -300,7 +301,7 @@ func pollPullComments(p *pullPoll) error {
 		}
 		for _, comment := range comments {
 			action := "updated"
-			if state.Start.unseen(pullPosition{At: comment.CreatedAt.Unix(), ID: comment.ID}) {
+			if state.Start.unseen(pullPosition{At: comment.CreatedAt.Unix(), ID: comment.ID}) && !slices.Contains(state.Created, comment.ID) {
 				action = "created"
 			}
 			data := PullRequestReviewCommentChangedData{
@@ -311,11 +312,20 @@ func pollPullComments(p *pullPoll) error {
 				state.pullValidator = pullValidator{}
 				break
 			}
+			if action == "created" {
+				state.Created = append(state.Created, comment.ID)
+			}
 			p.advance(&state.pullBoundary, comment.position)
 		}
 	}
+	// Allow 64 full-width IDs plus both timestamps and the cursor envelope.
+	// If the drain outgrows that budget, resume from the update cutoff
+	// rather than reporting previous creations again.
 	if !p.result.HasMore {
-		state.Start = nil
+		state.Start, state.Created = nil, nil
+	} else if len(state.IDs)+len(state.Start.IDs)+len(state.Created) > 64 {
+		p.result.Truncated = true
+		state.Start, state.Created = nil, nil
 	}
 	p.result.State = encodeEventState(state)
 	return nil
