@@ -35,6 +35,7 @@ type RepoAccessCache struct {
 
 type repoAccessCacheEntry struct {
 	isPrivate  bool
+	expiresAt  time.Time       // absolute expiration for private entries (zero disables expiration)
 	knownUsers map[string]bool // normalized login -> has push access
 }
 
@@ -212,33 +213,41 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 	// so we publish a fresh entry with a cloned knownUsers map on every miss.
 	if cacheItem, err := c.cache.Value(key); err == nil {
 		entry := cacheItem.Data().(*repoAccessCacheEntry)
-		if cachedHasPush, known := entry.knownUsers[userKey]; known {
-			c.logDebug(ctx, fmt.Sprintf("repo access cache hit for user %s to %s/%s", username, owner, repo))
+		if entry.isPrivate {
+			if entry.expiresAt.IsZero() || time.Now().Before(entry.expiresAt) {
+				c.logDebug(ctx, fmt.Sprintf("repo access cache hit for private repo %s/%s", owner, repo))
+				return RepoAccessInfo{IsPrivate: true}, nil
+			}
+			c.logDebug(ctx, fmt.Sprintf("private repo cache entry expired for %s/%s, refreshing visibility", owner, repo))
+		} else {
+			if cachedHasPush, known := entry.knownUsers[userKey]; known {
+				c.logDebug(ctx, fmt.Sprintf("repo access cache hit for user %s to %s/%s", username, owner, repo))
+				return RepoAccessInfo{
+					IsPrivate:     entry.isPrivate,
+					HasPushAccess: cachedHasPush,
+				}, nil
+			}
+
+			c.logDebug(ctx, "known users cache miss, fetching permission")
+
+			hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
+			if pushErr != nil {
+				return RepoAccessInfo{}, pushErr
+			}
+
+			users := make(map[string]bool, len(entry.knownUsers)+1)
+			maps.Copy(users, entry.knownUsers)
+			users[userKey] = hasPush
+			c.cache.Add(key, c.ttl, &repoAccessCacheEntry{
+				isPrivate:  entry.isPrivate,
+				knownUsers: users,
+			})
+
 			return RepoAccessInfo{
 				IsPrivate:     entry.isPrivate,
-				HasPushAccess: cachedHasPush,
+				HasPushAccess: hasPush,
 			}, nil
 		}
-
-		c.logDebug(ctx, "known users cache miss, fetching permission")
-
-		hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
-		if pushErr != nil {
-			return RepoAccessInfo{}, pushErr
-		}
-
-		users := make(map[string]bool, len(entry.knownUsers)+1)
-		maps.Copy(users, entry.knownUsers)
-		users[userKey] = hasPush
-		c.cache.Add(key, c.ttl, &repoAccessCacheEntry{
-			isPrivate:  entry.isPrivate,
-			knownUsers: users,
-		})
-
-		return RepoAccessInfo{
-			IsPrivate:     entry.isPrivate,
-			HasPushAccess: hasPush,
-		}, nil
 	}
 
 	c.logDebug(ctx, fmt.Sprintf("repo access cache miss for user %s to %s/%s", username, owner, repo))
@@ -248,6 +257,18 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 		return RepoAccessInfo{}, queryErr
 	}
 	c.setViewerLogin(viewerLogin)
+
+	if isPrivate {
+		var expiresAt time.Time
+		if c.ttl > 0 {
+			expiresAt = time.Now().Add(c.ttl)
+		}
+		c.cache.Add(key, c.ttl, &repoAccessCacheEntry{
+			isPrivate: true,
+			expiresAt: expiresAt,
+		})
+		return RepoAccessInfo{IsPrivate: true}, nil
+	}
 
 	hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
 	if pushErr != nil {
