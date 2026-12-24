@@ -150,7 +150,9 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 	}
 	assert.Len(t, api.takeRequests(), 1, "one baseline read serves all feed interests")
 	now = now.Add(time.Second)
-	assert.Empty(t, subs[EventBranchPushed].poll(0, 0).Events)
+	quiet := subs[EventBranchPushed].poll(0, 0)
+	assert.Empty(t, quiet.Events)
+	assert.Equal(t, time.Minute, quiet.NextPoll, "covered polls keep the upstream interval")
 	assert.Empty(t, api.takeRequests(), "an early hint must respect X-Poll-Interval")
 
 	api.fail(repoEventPath+"/events", func(w http.ResponseWriter, r *http.Request) {
@@ -182,8 +184,19 @@ func TestRepositoryFeedSharingFilteringAndWakeups(t *testing.T) {
 		w.Header().Set("X-Poll-Interval", "60")
 		w.WriteHeader(http.StatusNotModified)
 	})
-	assert.Empty(t, subs[EventBranchPushed].poll(0, 0).Events)
+	quiet = subs[EventBranchPushed].poll(0, 0)
+	assert.Empty(t, quiet.Events)
+	assert.Equal(t, time.Minute, quiet.NextPoll)
 	assert.Len(t, api.takeRequests(), 1)
+
+	// The push only becomes visible after the hint and a 304. It must
+	// arrive at the feed's next refresh without a second webhook.
+	now = now.Add(quiet.NextPoll)
+	api.fail(repoEventPath+"/events", repoJSON(`[
+		{"id":"20","type":"PushEvent","payload":{"ref":"refs/heads/main","head":"later","before":"new"},"created_at":"2026-05-01T12:01:05Z"},
+		{"id":"19","type":"IssuesEvent"}
+	]`))
+	assertRepoData(t, subs[EventBranchPushed].poll(0, 0), EventBranchPushed, RepositoryEventData{Ref: "refs/heads/main", Before: "new", SHA: "later"})
 }
 
 func TestRepositoryFeedDrainsBacklogBeforeNextRefresh(t *testing.T) {
@@ -211,6 +224,7 @@ func TestRepositoryFeedDrainsBacklogBeforeNextRefresh(t *testing.T) {
 	second := sub.poll(1, 0)
 	assertRepoData(t, second, EventBranchCreated, RepositoryEventData{Ref: "refs/heads/two"})
 	assert.False(t, second.HasMore)
+	assert.Positive(t, second.NextPoll)
 	assert.Empty(t, api.takeRequests(), "drain the cached page without another upstream read")
 }
 

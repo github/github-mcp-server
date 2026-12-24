@@ -85,6 +85,7 @@ uses `create`, `delete`, `push`, `fork`, `star`, `status`,
 `member`, `repository` and `release` as repository-scoped wake-ups only.
 Creation of a repository is polled without forwarding because a webhook
 cannot be installed before the repository exists. A hint cannot make a
-delayed event appear in GitHub's feed any sooner. A hint arriving before
-`X-Poll-Interval` expires stays pending until the next eligible read. Clients
-can still drain a `hasMore` backlog immediately.
+delayed event appear in GitHub's feed any sooner. When GitHub supplies
+`X-Poll-Interval`, forwarding checks the feed again once the interval
+passes, even without another hint. Clients can drain a cached first page
+immediately; honor a positive `nextPollMs` even when `hasMore` is true.

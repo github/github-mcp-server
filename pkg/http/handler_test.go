@@ -492,6 +492,17 @@ func TestHTTPHandlerRoutes(t *testing.T) {
 	}
 }
 
+func TestGHESExplicitCopilotReview(t *testing.T) {
+	cfg := &ServerConfig{
+		Host:         "https://ghes.example.com",
+		EnabledTools: []string{"get_me", "request_copilot_review"},
+	}
+	tools, _, _, err := buildStaticInventory(cfg, translations.NullTranslationHelper)
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	assert.Equal(t, "get_me", tools[0].Tool.Name)
+}
+
 func TestStaticConfigEnforcement(t *testing.T) {
 	// Use default toolsets to match real-world behavior where repos/issues/pull_requests are defaults
 	tools := []inventory.ServerTool{
