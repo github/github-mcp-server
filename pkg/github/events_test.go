@@ -615,3 +615,23 @@ func TestABackendThatCannotPollIsNotOffered(t *testing.T) {
 	assert.False(t, advertisesEvents(onlyNonPolling), "nothing is advertised that cannot be served")
 	assert.Empty(t, listedEvents(t, onlyNonPolling))
 }
+
+func TestEventsAPIErrorReportsAnUnavailableTargetAsNotFound(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		status int
+		code   int64
+	}{
+		{status: http.StatusNotFound, code: events.CodeNotFound},
+		{status: http.StatusGone, code: events.CodeNotFound},
+		{status: http.StatusForbidden, code: events.CodeForbidden},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			resp := &gogithub.Response{Response: &http.Response{StatusCode: tc.status}}
+			err := eventsAPIError("reading issue events", "issue", resp, errors.New(http.StatusText(tc.status)))
+			code, _ := rpcCode(t, err)
+			assert.Equal(t, tc.code, code)
+		})
+	}
+}

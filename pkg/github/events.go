@@ -206,8 +206,9 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 }
 
 // eventsAPIError translates a GitHub API failure into the extension's errors:
-// a missing or inaccessible target is NotFound, a refusal is Forbidden, and
-// rate limiting is ResourceExhausted. Anything else is an internal error.
+// a missing, removed or inaccessible target is NotFound, a refusal is
+// Forbidden, and rate limiting is ResourceExhausted. Anything else is an
+// internal error.
 func eventsAPIError(operation, target string, resp *gogithub.Response, err error) error {
 	var rateLimit *gogithub.RateLimitError
 	var secondaryLimit *gogithub.AbuseRateLimitError
@@ -219,7 +220,7 @@ func eventsAPIError(operation, target string, resp *gogithub.Response, err error
 	}
 	if resp != nil && resp.Response != nil {
 		switch resp.StatusCode {
-		case http.StatusNotFound:
+		case http.StatusNotFound, http.StatusGone:
 			return events.NotFound("subscription", target+" not found or not accessible")
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return events.Forbidden("access to the " + target + " was denied")
