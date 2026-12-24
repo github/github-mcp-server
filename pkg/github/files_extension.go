@@ -171,31 +171,23 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 	return result
 }
 
-// tokenBearingDownloadURL reports whether a Contents API download_url carries a
-// credential: a token-like query parameter, or any query on a githubusercontent.com
-// host. Such URLs are bearer credentials and must never reach a client, the
-// model, logs or telemetry. Unparseable non-empty URLs are treated as sensitive.
+// tokenBearingDownloadURL reports whether a Contents API download_url may carry
+// a credential. It fails closed: only an absolute http(s) URL with a host and no
+// userinfo, query or fragment is considered safe to show. Everything else
+// (queries with any parameter name, fragments, userinfo, scheme-less or
+// relative values, parse errors) is treated as a bearer credential that must
+// never reach a client, the model, logs or telemetry.
 func tokenBearingDownloadURL(rawURL string) bool {
 	if rawURL == "" {
 		return false
 	}
+	if strings.ContainsAny(rawURL, "?#") {
+		return true
+	}
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return true
 	}
-	if u.User != nil {
-		return true
-	}
-	if u.RawQuery == "" {
-		return false
-	}
-	if strings.HasSuffix(strings.ToLower(u.Hostname()), "githubusercontent.com") {
-		return true
-	}
-	for key := range u.Query() {
-		if strings.Contains(strings.ToLower(key), "token") {
-			return true
-		}
-	}
-	return false
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme != "https" && scheme != "http") || strings.Trim(u.Hostname(), ".") == ""
 }

@@ -225,11 +225,16 @@ func TestTokenBearingDownloadURLRedactedRegardlessOfFlag(t *testing.T) {
 		url       string
 		sensitive bool
 	}{
-		"raw token":       {signedTestURL("raw.githubusercontent.com"), true},
-		"LFS media token": {signedTestURL("media.githubusercontent.com"), true},
-		"other param":     {"https://example.test/f?access_token=" + signedTestToken, true},
-		"userinfo":        {"https://user:" + signedTestToken + "@example.test/f", true},
-		"anonymous":       {public, false},
+		"raw token":         {signedTestURL("raw.githubusercontent.com"), true},
+		"LFS media token":   {signedTestURL("media.githubusercontent.com"), true},
+		"other param":       {"https://example.test/f?access_token=" + signedTestToken, true},
+		"userinfo":          {"https://user:" + signedTestToken + "@example.test/f", true},
+		"trailing dot host": {"https://raw.githubusercontent.com./owner/repo/c/p?sig=" + signedTestToken, true},
+		"schemeless":        {"raw.githubusercontent.com/owner/repo/c/p?sig=" + signedTestToken, true},
+		"semicolon query":   {"https://example.test/f?a=1;token=" + signedTestToken, true},
+		"fragment":          {"https://example.test/f#token=" + signedTestToken, true},
+		"unknown param":     {"https://ghes.example/raw/f?sig=" + signedTestToken, true},
+		"anonymous":         {public, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -255,6 +260,12 @@ func TestTokenBearingDownloadURLRedactedRegardlessOfFlag(t *testing.T) {
 				{"owner": "owner", "repo": "repo", "path": "dir", "sha": signedTestCommit, "fields": []any{"name", "download_url"}},
 				{"owner": "owner", "repo": "repo", "path": "big.bin", "sha": signedTestCommit},
 			} {
+				for _, state := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
+					out := signedMCPCall(t, api, "", state[0], state[1], args)
+					if tc.sensitive {
+						assert.NotContains(t, out, signedTestToken, "flag=%v capability=%v", state[0], state[1])
+					}
+				}
 				flagOff := signedMCPCall(t, api, "", false, false, args)
 				if tc.sensitive {
 					assert.NotContains(t, flagOff, signedTestToken)

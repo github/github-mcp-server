@@ -60,20 +60,24 @@ A server-issued, user-bound, short-lived signed download URL for private files
 needs a proxy or staging endpoint that does not exist yet, so private
 downloads fail closed to inline content until it does.
 
-Regardless of the flag, `get_file_contents` never returns a token-bearing
-Contents API `download_url` (a token-like query parameter, any query on a
-`githubusercontent.com` host such as LFS media URLs, or userinfo). Directory
-entries drop `download_url` from both the text and structured output, including
-when selected through `fields`, and the 1 MiB-or-larger message points to the
-resource link instead of the URL. Anonymous `download_url` values without a
-token (for example in public repositories) and every other field are unchanged,
-and the tool schema is unchanged. For requests that opted in (flag enabled and
-the client declared the download capability), `download_url` is omitted from
-directory entries and the large-file message in every case.
+Regardless of the flag, `get_file_contents` never returns a Contents API
+`download_url` that may carry a credential. This fails closed: only an absolute
+http(s) URL with a host and no userinfo, query or fragment is shown; any query
+(whatever the parameter name), fragment, userinfo, scheme-less or relative value
+or unparseable URL is dropped. Directory entries drop `download_url` from both
+the text and structured output, including when selected through `fields`, and
+the 1 MiB-or-larger message points to the resource link instead of the URL.
+Anonymous, query-free URLs (for example in public repositories) and every other
+field are unchanged, and the tool schema is unchanged. For requests that opted
+in (flag enabled and the client declared the download capability),
+`download_url` is omitted from directory entries and the large-file message in
+every case.
 
-`--enable-command-logging` redacts URL query strings of `githubusercontent.com`
-URLs and `token=` style values from the logged copy of each message; the
-transmitted response is unchanged.
+`--enable-command-logging` redacts, in the logged copy of each message only,
+percent-decoded URL userinfo, the query or fragment of `githubusercontent.com`
+URLs (including a trailing-dot host) and `token=` style values; the transmitted
+response is unchanged. Each write is matched on its own, so a secret split
+across two writes is not recognized (the SDK writes each message in one call).
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
