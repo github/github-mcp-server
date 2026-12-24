@@ -1264,6 +1264,12 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="pkg/octicons/icons/organization-dark.png"><source media="(prefers-color-scheme: light)" srcset="pkg/octicons/icons/organization-light.png"><img src="pkg/octicons/icons/organization-light.png" width="20" height="20" alt="organization"></picture> Organizations</summary>
 
+- **list_my_org_memberships** - List my organization memberships
+  - **OAuth Challenge Scopes**: `read:org`
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `state`: Only memberships in this state: 'active', or 'pending' for invitations the user has not accepted. Both by default. (string, optional)
+
 - **list_org_members** - List organization members
   - **OAuth Challenge Scopes**: `read:org`
   - `org`: Organization login (string, required)

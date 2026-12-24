@@ -16,7 +16,9 @@ that account can actually see or change.
 2. **Resolve organisation membership** with `get_teams`. Called with no argument it
    returns the teams the authenticated account belongs to; pass `user` to ask the same
    about someone else, which only works for organisations the current credentials can
-   already see.
+   already see. `list_my_org_memberships` answers the organisation-level question for
+   the authenticated account: its `role` in each organisation, and with `state: pending`
+   the invitations it has not accepted.
 3. **Expand a team into people** with `get_team_members`, using the organisation as
    `org` and the team's `team_slug`. The slug is the hyphenated form from the team's
    address, not its display name. Use `list_team_repositories` with the same `org` and

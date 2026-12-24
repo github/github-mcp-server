@@ -26,10 +26,9 @@ the toolset does not offer the event.
 
 An event follows the tool that reads the same data. `orgs.membership.changed`
 follows `list_org_members`, which lists members by role and, with
-`state: pending`, invitations, and `teams.repository.changed` follows
-`list_team_repositories`. `orgs.my_membership.changed` is the exception: no
-tool lists the caller's own organization memberships, so it follows
-`search_orgs`, the closest organization reader. What an event reports is still
+`state: pending`, invitations; `orgs.my_membership.changed` follows
+`list_my_org_memberships`; and `teams.repository.changed` follows
+`list_team_repositories`. What an event reports is still
 bounded by the caller's own token: the API answers with what that token may
 read, and `403` or `404` otherwise.
 
@@ -76,7 +75,7 @@ The notifications API is built for polling and these pollers follow it:
 | Event | Subscription arguments | Occurrence `data` | `eventId` | Needs tool | Source |
 |-------|------------------------|-------------------|-----------|------------|--------|
 | `orgs.membership.changed` | `org`, optional `username` | `org`, `action` (`invited`, `added`, `removed`, `invitation_closed`, `role_changed`), `user_id` or `invitation_id`, `login`, `role` | `org-membership:<org>:<u<id>|i<id>|login>:<action>:<batch>` | `list_org_members` | `GET /orgs/{org}/members?role=all` and `role=admin`, `GET /orgs/{org}/invitations`; with `username`, `GET /orgs/{org}/memberships/{username}` |
-| `orgs.my_membership.changed` | none | `org_id`, `org`, `action` (as above), `role` | `my-org-membership:<org_id>:<action>:<batch>` | `search_orgs` | `GET /user/memberships/orgs` |
+| `orgs.my_membership.changed` | none | `org_id`, `org`, `action` (as above), `role` | `my-org-membership:<org_id>:<action>:<batch>` | `list_my_org_memberships` | `GET /user/memberships/orgs` |
 
 An accepted invitation is reported as `invitation_closed` for the invitation and
 `added` for the new member, in one poll. `login` is not set for `removed`, as the

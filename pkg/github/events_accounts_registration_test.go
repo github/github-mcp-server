@@ -73,6 +73,13 @@ func TestAccountEventsFollowTheToolsetsThatReadTheirData(t *testing.T) {
 			want: []string{EventOrgsMyMembershipChanged},
 		},
 		{
+			name: "excluding the own-memberships reader withdraws only the caller's membership event", toolsets: []string{"orgs"},
+			tune: func(_ *MCPServerConfig, b *inventory.Builder) {
+				b.WithExcludeTools([]string{"list_my_org_memberships"})
+			},
+			want: []string{EventOrgsMembershipChanged},
+		},
+		{
 			name: "excluding the notification list withdraws three of its events", toolsets: []string{"notifications"},
 			tune: func(_ *MCPServerConfig, b *inventory.Builder) { b.WithExcludeTools([]string{"list_notifications"}) },
 			want: []string{EventNotificationsThreadChanged},

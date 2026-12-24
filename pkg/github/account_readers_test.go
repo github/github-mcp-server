@@ -190,3 +190,70 @@ func Test_ListTeamRepositories(t *testing.T) {
 		})
 	}
 }
+
+func Test_ListMyOrgMemberships(t *testing.T) {
+	tool := ListMyOrgMemberships(translations.NullTranslationHelper)
+	require.NoError(t, toolsnaps.Test(tool.Tool.Name, tool.Tool))
+	schema, ok := tool.Tool.InputSchema.(*jsonschema.Schema)
+	require.True(t, ok)
+	assert.True(t, tool.Tool.Annotations.ReadOnlyHint)
+	assert.Empty(t, schema.Required)
+
+	const route = "GET /user/memberships/orgs"
+	memberships := []map[string]any{
+		{"state": "active", "role": "admin", "organization": map[string]any{"id": 5, "login": "acme"}},
+		{"state": "pending", "role": "member", "organization": map[string]any{"id": 6, "login": "globex"}},
+	}
+	want := []MinimalOrgMembership{
+		{OrgID: 5, Org: "acme", State: "active", Role: "admin"},
+		{OrgID: 6, Org: "globex", State: "pending", Role: "member"},
+	}
+
+	tests := []struct {
+		name  string
+		args  map[string]any
+		mocks []MockBackendOption
+		want  ListMyOrgMembershipsOutput
+		err   string
+	}{
+		{
+			name:  "memberships in every state by default",
+			args:  map[string]any{},
+			mocks: []MockBackendOption{WithRequestMatchHandler(route, expectQueryParams(t, map[string]string{"page": "1", "per_page": "30"}).andThen(mockResponse(t, http.StatusOK, memberships)))},
+			want:  ListMyOrgMembershipsOutput{Items: want},
+		},
+		{
+			name:  "the state filter and the page are passed on, with the page links returned",
+			args:  map[string]any{"state": "pending", "page": 2, "perPage": 1},
+			mocks: []MockBackendOption{WithRequestMatchHandler(route, nextPageLink(t, map[string]string{"state": "pending", "page": "2", "per_page": "1"}, memberships[1:]))},
+			want:  ListMyOrgMembershipsOutput{Items: want[1:], NextPage: 3, PrevPage: 1, FirstPage: 1, LastPage: 5},
+		},
+		{
+			name:  "an empty list is an empty array",
+			args:  map[string]any{},
+			mocks: []MockBackendOption{WithRequestMatch(route, []any{})},
+			want:  ListMyOrgMembershipsOutput{Items: []MinimalOrgMembership{}},
+		},
+		{
+			name:  "a rejected token is an error",
+			args:  map[string]any{},
+			mocks: []MockBackendOption{WithRequestMatchHandler(route, mockResponse(t, http.StatusForbidden, map[string]string{"message": "Resource not accessible"}))},
+			err:   "failed to list organization memberships",
+		},
+		{name: "state is checked", args: map[string]any{"state": "all"}, err: "invalid state"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			text, isError := callAccountReader(t, tool, tc.args, tc.mocks...)
+			if tc.err != "" {
+				assert.True(t, isError)
+				assert.Contains(t, text, tc.err)
+				return
+			}
+			require.False(t, isError, text)
+			var got ListMyOrgMembershipsOutput
+			require.NoError(t, json.Unmarshal([]byte(text), &got))
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

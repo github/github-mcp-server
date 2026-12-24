@@ -16,8 +16,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Readers for the data behind orgs.membership.changed and
-// teams.repository.changed, so that those events are offered next to a tool
+// Readers for the data behind orgs.membership.changed,
+// orgs.my_membership.changed and teams.repository.changed, so that those
+// events are offered next to a tool
 // that returns the same information.
 
 const (
@@ -199,6 +200,99 @@ func ListOrgMembers(t translations.TranslationHelperFunc) inventory.ServerTool {
 
 func (o *ListOrgMembersOutput) setPages(resp *github.Response) {
 	o.NextPage, o.PrevPage, o.FirstPage, o.LastPage = resp.NextPage, resp.PrevPage, resp.FirstPage, resp.LastPage
+}
+
+type ListMyOrgMembershipsInput struct {
+	State   string `json:"state,omitempty"`
+	Page    *int   `json:"page,omitempty"`
+	PerPage *int   `json:"perPage,omitempty"`
+}
+
+// MinimalOrgMembership is the authenticated user's membership of an organization.
+type MinimalOrgMembership struct {
+	OrgID int64  `json:"org_id"`
+	Org   string `json:"org"`
+	State string `json:"state"`
+	Role  string `json:"role"`
+}
+
+type ListMyOrgMembershipsOutput struct {
+	Items     []MinimalOrgMembership `json:"items"`
+	NextPage  int                    `json:"nextPage"`
+	PrevPage  int                    `json:"prevPage"`
+	FirstPage int                    `json:"firstPage"`
+	LastPage  int                    `json:"lastPage"`
+}
+
+// ListMyOrgMemberships creates a tool to list the authenticated user's organization memberships.
+func ListMyOrgMemberships(t translations.TranslationHelperFunc) inventory.ServerTool {
+	schema := WithPagination(&jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"state": {
+				Type:        "string",
+				Description: t("TOOL_LIST_MY_ORG_MEMBERSHIPS_STATE_DESCRIPTION", "Only memberships in this state: 'active', or 'pending' for invitations the user has not accepted. Both by default."),
+				Enum:        []any{orgMembersStateActive, orgMembersStatePending},
+			},
+		},
+	})
+
+	return NewTool[ListMyOrgMembershipsInput, *ListMyOrgMembershipsOutput](
+		ToolsetMetadataOrgs,
+		mcp.Tool{
+			Name:        "list_my_org_memberships",
+			Description: t("TOOL_LIST_MY_ORG_MEMBERSHIPS_DESCRIPTION", "List the organizations the authenticated user belongs to or has been invited to, with their state and role in each. Results are paginated; the response includes `nextPage`, `prevPage`, `firstPage` and `lastPage` fields. To get the next page, use the `nextPage` value as the `page` parameter."),
+			Annotations: &mcp.ToolAnnotations{
+				Title:        t("TOOL_LIST_MY_ORG_MEMBERSHIPS_USER_TITLE", "List my organization memberships"),
+				ReadOnlyHint: true,
+			},
+			InputSchema: schema,
+		},
+		scopes.RequireAll(scopes.ReadOrg),
+		func(ctx context.Context, deps ToolDependencies, _ *mcp.CallToolRequest, input ListMyOrgMembershipsInput) (*mcp.CallToolResult, *ListMyOrgMembershipsOutput, error) {
+			if input.State != "" && input.State != orgMembersStateActive && input.State != orgMembersStatePending {
+				return utils.NewToolResultError("invalid state: must be 'active' or 'pending'"), nil, nil
+			}
+			pagination := repositoryPagination(input.Page, input.PerPage)
+
+			client, err := deps.GetClient(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to get GitHub client: %w", err)
+			}
+
+			memberships, resp, err := client.Organizations.ListOrgMemberships(ctx, &github.ListOrgMembershipsOptions{
+				State:   input.State,
+				Page:    pagination.Page,
+				PerPage: pagination.PerPage,
+			})
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
+			if err != nil {
+				return ghErrors.NewGitHubAPIErrorResponse(ctx, "failed to list organization memberships", resp, err), nil, nil
+			}
+
+			output := &ListMyOrgMembershipsOutput{
+				Items:    make([]MinimalOrgMembership, 0, len(memberships)),
+				NextPage: resp.NextPage, PrevPage: resp.PrevPage, FirstPage: resp.FirstPage, LastPage: resp.LastPage,
+			}
+			for _, membership := range memberships {
+				output.Items = append(output.Items, MinimalOrgMembership{
+					OrgID: membership.GetOrganization().GetID(),
+					Org:   membership.GetOrganization().GetLogin(),
+					State: membership.GetState(),
+					Role:  membership.GetRole(),
+				})
+			}
+
+			result := MarshalledTextResult(output)
+			// The caller's own memberships, maintained by GitHub (trusted); an
+			// invitation is visible only to the invited user.
+			result = attachStaticIFCLabel(ctx, deps, result, ifc.LabelTeam())
+			return result, output, nil
+		},
+		normalizeAccountListArguments(),
+	)
 }
 
 // ListTeamRepositories creates a tool to list the repositories a team has access to.

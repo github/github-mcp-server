@@ -286,6 +286,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		// Organization tools
 		SearchOrgs(t),
 		ListOrgMembers(t),
+		ListMyOrgMemberships(t),
 
 		// Governance tools
 		RepositoryRulesetRead(t),
