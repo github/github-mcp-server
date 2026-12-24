@@ -53,6 +53,11 @@ func Test_stripFreeTextQuotes(t *testing.T) {
 			query:    `is:issue -label:"wont fix"`,
 			expected: `is:issue -label:"wont fix"`,
 		},
+		{
+			name:     "preserves quotes around phrase containing a qualifier-like token",
+			query:    `is:issue "repo:foo/bar" "sticky sidebar"`,
+			expected: `is:issue "repo:foo/bar" sticky sidebar`,
+		},
 	}
 
 	for _, tt := range tests {

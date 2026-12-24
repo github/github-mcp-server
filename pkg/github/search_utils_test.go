@@ -223,6 +223,26 @@ func Test_hasRepoFilter(t *testing.T) {
 			query:    "repo:github/github-mcp-server is:issue (label:critical OR label:urgent)",
 			expected: true,
 		},
+		{
+			name:     "negated repo filter does not count",
+			query:    "bug -repo:github/docs",
+			expected: false,
+		},
+		{
+			name:     "quoted repo filter does not count",
+			query:    `"repo:foo/bar" bug`,
+			expected: false,
+		},
+		{
+			name:     "case-insensitive repo filter matches",
+			query:    "Repo:other/x bug",
+			expected: true,
+		},
+		{
+			name:     "uppercase repo filter matches",
+			query:    "REPO:github/docs bug",
+			expected: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -527,6 +547,113 @@ func Test_hasTypeFilter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := hasTypeFilter(tt.query)
 			assert.Equal(t, tt.expected, result, "hasTypeFilter(%q) = %v, expected %v", tt.query, result, tt.expected)
+		})
+	}
+}
+
+func Test_prepareSearchArgs(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         SearchIssuesInput
+		targetType    string
+		mode          searchMode
+		expectedQuery string
+	}{
+		{
+			name: "negated repo qualifier preserves owner/repo scoping",
+			input: SearchIssuesInput{
+				Query: "bug -repo:github/docs",
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: "repo:github/github-mcp-server is:issue bug -repo:github/docs",
+		},
+		{
+			name: "quoted repo qualifier preserves owner/repo scoping",
+			input: SearchIssuesInput{
+				Query: `"repo:foo/bar" bug`,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: `repo:github/github-mcp-server is:issue "repo:foo/bar" bug`,
+		},
+		{
+			name: "quoted is:issue qualifier still adds is:issue",
+			input: SearchIssuesInput{
+				Query: `"is:issue" bug`,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: `repo:github/github-mcp-server is:issue "is:issue" bug`,
+		},
+		{
+			name: "case-insensitive repo qualifier prevents duplicate scoping",
+			input: SearchIssuesInput{
+				Query: "Repo:other/x bug",
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: "is:issue Repo:other/x bug",
+		},
+		{
+			name: "case-insensitive is:issue qualifier prevents duplicate type",
+			input: SearchIssuesInput{
+				Query: "IS:ISSUE bug",
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: "repo:github/github-mcp-server IS:ISSUE bug",
+		},
+		{
+			name: "escaped quote before quoted repo qualifier preserves owner/repo scoping",
+			input: SearchIssuesInput{
+				Query: `\" "foo repo:other/x" bug`,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: `repo:github/github-mcp-server is:issue \" "foo repo:other/x" bug`,
+		},
+		{
+			name: "escaped quote before unquoted repo qualifier preserves existing repo qualifier",
+			input: SearchIssuesInput{
+				Query: `\" repo:other/x "`,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeLexical,
+			expectedQuery: `is:issue \" repo:other/x "`,
+		},
+		{
+			name: "semantic mode keeps quoted repo qualifier inert",
+			input: SearchIssuesInput{
+				Query: `"repo:foo/bar" "sticky sidebar"`,
+				Owner: "github",
+				Repo:  "github-mcp-server",
+			},
+			targetType:    "issue",
+			mode:          searchModeSemantic,
+			expectedQuery: `repo:github/github-mcp-server is:issue "repo:foo/bar" sticky sidebar`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query, _, err := prepareSearchArgs(tt.input, tt.targetType, tt.mode)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expectedQuery, query)
 		})
 	}
 }
