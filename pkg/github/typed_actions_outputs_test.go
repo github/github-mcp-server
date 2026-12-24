@@ -255,8 +255,8 @@ func TestTypedActionsWireErrors(t *testing.T) {
 		{name: "actions_run_trigger", method: "run_workflow", args: map[string]any{"inputs": nil}, text: "parameter inputs is not of type map[string]interface {}, is <nil>"},
 		{name: "get_job_logs", args: map[string]any{"job_id": 1.5}, text: "parameter job_id is not a valid number: non-integer numeric value: 1.5"},
 		{name: "get_job_logs", args: map[string]any{"job_id": "8", "failed_only": nil}, text: "parameter failed_only is not of type bool, is <nil>"},
-		{name: "get_job_logs", args: map[string]any{"failed_only": true}, text: "run_id is required when failed_only is true"},
-		{name: "get_job_logs", args: map[string]any{"job_id": -1}, text: "Either job_id must be provided for single job logs, or run_id with failed_only=true for failed job logs"},
+		{name: "get_job_logs", args: map[string]any{"failed_only": true}, text: "Either job_id or run_id must be provided"},
+		{name: "get_job_logs", args: map[string]any{"job_id": -1}, text: "Either job_id or run_id must be provided"},
 	}
 
 	for _, protocol := range typedActionsProtocols {
@@ -582,7 +582,7 @@ func TestTypedActionsJobLogWireOutputs(t *testing.T) {
 					require.NoError(t, json.Unmarshal([]byte(text), &payload))
 					switch {
 					case outcome == "none":
-						assertActionsLogText(t, schemas["get_job_logs"], `{"failed_jobs":0,"message":"No failed jobs found in this workflow run","run_id":7,"total_jobs":1}`, text)
+						assertActionsLogText(t, schemas["get_job_logs"], `{"failed_jobs":0,"message":"No failed jobs found in this workflow run","returned_jobs":0,"run_id":7,"total_jobs":1}`, text)
 					case outcome == "single" && content:
 						assertActionsLogText(t, schemas["get_job_logs"], `{"job_id":8,"logs_content":"second\nthird","message":"Job logs content retrieved successfully","original_length":3}`, text)
 					case outcome == "single":
