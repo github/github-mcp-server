@@ -302,3 +302,34 @@ func TestRepoAccessCacheRejectsEmptyViewerLogin(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "empty")
 }
+
+func TestRepoAccessCacheSkipsPermissionCheckForPrivateRepo(t *testing.T) {
+	ctx := t.Context()
+
+	gqlClient, gqlTransport := newMockGQLClient("reader", true)
+
+	var restCalls int
+	restServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		restCalls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"Must have push access to view collaborator permission."}`))
+	}))
+	t.Cleanup(restServer.Close)
+	restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(restServer.URL+"/", restServer.URL+"/"))
+	require.NoError(t, err)
+
+	cache := NewRepoAccessCache(gqlClient, restClient, WithCacheName(t.Name()))
+
+	safe, err := cache.IsSafeContent(ctx, "author-a", testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+
+	// A second author on the cached private repo must also skip the REST permission check.
+	safe, err = cache.IsSafeContent(ctx, "author-b", testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+
+	require.Equal(t, 0, restCalls, "private repos must not call the collaborator permission endpoint")
+	require.Equal(t, 1, gqlTransport.CallCount(), "private repo metadata should remain cached across authors")
+}

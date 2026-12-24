@@ -212,6 +212,10 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 	// so we publish a fresh entry with a cloned knownUsers map on every miss.
 	if cacheItem, err := c.cache.Value(key); err == nil {
 		entry := cacheItem.Data().(*repoAccessCacheEntry)
+		if entry.isPrivate {
+			c.logDebug(ctx, fmt.Sprintf("repo access cache hit for private repo %s/%s", owner, repo))
+			return RepoAccessInfo{IsPrivate: true}, nil
+		}
 		if cachedHasPush, known := entry.knownUsers[userKey]; known {
 			c.logDebug(ctx, fmt.Sprintf("repo access cache hit for user %s to %s/%s", username, owner, repo))
 			return RepoAccessInfo{
@@ -248,6 +252,13 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 		return RepoAccessInfo{}, queryErr
 	}
 	c.setViewerLogin(viewerLogin)
+
+	if isPrivate {
+		c.cache.Add(key, c.ttl, &repoAccessCacheEntry{
+			isPrivate: true,
+		})
+		return RepoAccessInfo{IsPrivate: true}, nil
+	}
 
 	hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
 	if pushErr != nil {
