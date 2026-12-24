@@ -559,9 +559,9 @@ func (l *link) hookPath(id int64) string {
 // that cleanup keeps to its deadline.
 func (l *link) call(ctx context.Context, method, path string, body, out any) (*gogithub.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	req, err := l.f.cfg.Client.NewRequest(ctx, method, path, body)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	type outcome struct {
@@ -571,22 +571,20 @@ func (l *link) call(ctx context.Context, method, path string, body, out any) (*g
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		defer cancel()
 		var raw json.RawMessage
 		resp, err := l.f.cfg.Client.Do(req, &raw)
 		done <- outcome{resp, raw, err}
 	}()
-	select {
-	case o := <-done:
-		if o.err == nil && out != nil && len(o.body) > 0 {
-			if err := json.Unmarshal(o.body, out); err != nil {
-				return o.resp, fmt.Errorf("decoding the response: %w", err)
-			}
-		}
-		return o.resp, o.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	o, err := await(ctx, done)
+	if err != nil {
+		return nil, err
 	}
+	if o.err == nil && out != nil && len(o.body) > 0 {
+		if err := json.Unmarshal(o.body, out); err != nil {
+			return o.resp, fmt.Errorf("decoding the response: %w", err)
+		}
+	}
+	return o.resp, o.err
 }
 
 // token reads the socket credential, giving up when ctx is done. It is read
@@ -594,14 +592,31 @@ func (l *link) call(ctx context.Context, method, path string, body, out any) (*g
 func (l *link) token(ctx context.Context) (string, error) {
 	got := make(chan string, 1)
 	go func() { got <- l.f.cfg.Token() }()
+	token, err := await(ctx, got)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", &unavailableError{reason: "no token is available", permanent: true}
+	}
+	return token, nil
+}
+
+// await returns what done delivers, or ctx's error if ctx ends first. A value
+// already delivered when ctx ends still wins: what produced it has happened,
+// and a hook a request created must not be lost track of.
+func await[T any](ctx context.Context, done <-chan T) (T, error) {
 	select {
-	case token := <-got:
-		if token == "" {
-			return "", &unavailableError{reason: "no token is available", permanent: true}
-		}
-		return token, nil
+	case v := <-done:
+		return v, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		select {
+		case v := <-done:
+			return v, nil
+		default:
+			var zero T
+			return zero, ctx.Err()
+		}
 	}
 }
 

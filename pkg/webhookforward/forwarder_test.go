@@ -754,6 +754,22 @@ func (s stalledTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, r.Context().Err()
 }
 
+func TestAResultThatArrivedWinsOverItsContextEnding(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Were both ready cases chosen between at random, a hundred tries would
+	// all but certainly lose one result.
+	for range 100 {
+		done := make(chan int, 1)
+		done <- 1
+		v, err := await(ctx, done)
+		require.NoError(t, err, "a request that completed is not reported as cancelled")
+		require.Equal(t, 1, v)
+	}
+	_, err := await(ctx, make(chan int))
+	assert.ErrorIs(t, err, context.Canceled, "without a result, the context's end is reported")
+}
+
 func TestAPICallsKeepToTheirDeadlineWhenTheTransportStalls(t *testing.T) {
 	stalled := stalledTransport{release: make(chan struct{})}
 	t.Cleanup(func() { close(stalled.release) })
