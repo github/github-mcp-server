@@ -52,6 +52,34 @@ func GetToolScopeAccess(toolName string) (ToolScopeAccess, bool) {
 	return access, ok
 }
 
+// EventReaderFunc returns the tool that reads what a poll of an event with the
+// given arguments reads.
+type EventReaderFunc func(event string, arguments json.RawMessage) (tool string, ok bool)
+
+var globalEventReader EventReaderFunc
+
+// SetEventReader records how to find the tool that reads what an event poll
+// reads, so the poll is challenged as a call of that tool would be.
+func SetEventReader(reader EventReaderFunc) {
+	globalEventReader = reader
+}
+
+// GetEventScopeAccess returns the scope policy of the tool that reads what a
+// poll of the event with these arguments reads. Event arguments are not that
+// tool's arguments, so the tool's argument normalizer is left out.
+func GetEventScopeAccess(event string, arguments json.RawMessage) (ToolScopeAccess, bool) {
+	if globalEventReader == nil {
+		return ToolScopeAccess{}, false
+	}
+	tool, ok := globalEventReader(event, arguments)
+	if !ok {
+		return ToolScopeAccess{}, false
+	}
+	access, ok := globalToolScopeMap[tool]
+	access.argumentNormalizer = nil
+	return access, ok
+}
+
 // MaximumScopesSatisfied reports whether activeScopes grants the exhaustive
 // upper bound for this policy.
 func (access ToolScopeAccess) MaximumScopesSatisfied(activeScopes []string) bool {

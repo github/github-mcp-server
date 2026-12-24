@@ -36,8 +36,9 @@ type fakeGitHub struct {
 	requests   []string       // "METHOD path"
 	forceError map[string]int // by method, or by "METHOD owner/repo"
 	refuseWS   bool
-	redirectWS string // where the forwarder redirects a connection, if anywhere
-	omitWSURL  bool   // hooks come back without a forwarder address
+	redirectWS string        // where the forwarder redirects a connection, if anywhere
+	omitWSURL  bool          // hooks come back without a forwarder address
+	holdDelete chan struct{} // when set, deletions wait until it is closed
 	wsRequests []wsRequest
 	patched    []map[string]any
 	created    [][]string // the events each hook was created with
@@ -167,8 +168,14 @@ func (f *fakeGitHub) patchHook(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGitHub) deleteHook(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.record(r)
+	hold := f.holdDelete
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if _, ok := f.hooks[id]; !ok {
 		http.NotFound(w, r)
@@ -330,10 +337,17 @@ func newTestForwarder(t *testing.T, client *gogithub.Client, rec *recorder, tune
 
 func waitUp(t *testing.T, f *Forwarder, repo string) Status {
 	t.Helper()
+	return waitUpAfter(t, f, repo, 0)
+}
+
+// waitUpAfter waits for the repository's link to be up under a connection
+// newer than epoch.
+func waitUpAfter(t *testing.T, f *Forwarder, repo string, epoch uint64) Status {
+	t.Helper()
 	var st Status
 	require.Eventually(t, func() bool {
 		st = f.Watch("octo", repo)
-		return st.Up
+		return st.Up && st.Epoch > epoch
 	}, 5*time.Second, 5*time.Millisecond, "link never came up")
 	return st
 }
@@ -375,14 +389,23 @@ func TestReconnectsUnderANewEpochAndReplacesTheHook(t *testing.T) {
 	first := gh.conn(t)
 	assert.Equal(t, uint64(1), waitUp(t, fw, "widgets").Epoch)
 
+	// Reconnecting fails until the API recovers, so the drop can be seen.
+	gh.mu.Lock()
+	gh.forceError["POST"] = http.StatusServiceUnavailable
+	gh.mu.Unlock()
 	require.NoError(t, first.CloseNow())
 	require.Eventually(t, func() bool { return !fw.Watch("octo", "widgets").Up }, 5*time.Second, 2*time.Millisecond, "a dropped link is reported down")
+	gh.mu.Lock()
+	delete(gh.forceError, "POST")
+	gh.mu.Unlock()
 
 	gh.conn(t)
-	st := waitUp(t, fw, "widgets")
+	st := waitUpAfter(t, fw, "widgets", 1)
 	assert.Equal(t, uint64(2), st.Epoch, "a new connection is a new epoch, so readers know there may be a gap")
 	assert.Equal(t, 1, gh.hookCount())
-	assert.Equal(t, 2, gh.count("POST /repos/octo/widgets/hooks"))
+	gh.mu.Lock()
+	assert.Len(t, gh.created, 2, "the dropped connection's hook was replaced")
+	gh.mu.Unlock()
 }
 
 func TestWithoutAdminRightsForwardingIsUnavailableAndNotRetriedQuickly(t *testing.T) {
@@ -441,6 +464,22 @@ func TestFailedConnectionDeletesItsHook(t *testing.T) {
 	assert.Equal(t, 0, gh.hookCount(), "a hook that never connected would never be removed by GitHub")
 }
 
+func TestAReusedHookIsNotDeletedWhenItsConnectionFails(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	id := gh.seed("octo/widgets", false, 10*time.Minute)
+	gh.refuseWS = true
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.stale = 2 * time.Minute })
+
+	fw.Watch("octo", "widgets")
+	require.Eventually(t, func() bool { return gh.count("GET /repos/octo/widgets/hooks") >= 2 }, 5*time.Second, 2*time.Millisecond, "reuse is retried")
+	require.NoError(t, fw.Close(context.Background()))
+	assert.Zero(t, gh.count("DELETE /repos/octo/widgets/hooks"),
+		"another process may have picked the same abandoned hook and connected to it")
+	gh.mu.Lock()
+	assert.Contains(t, gh.hooks, id)
+	gh.mu.Unlock()
+}
+
 func TestTokenIsOnlySentToTheGitHubForwarder(t *testing.T) {
 	gh, client := newFakeGitHub(t)
 	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.insecure = false; f.retryMax = time.Hour })
@@ -492,14 +531,42 @@ func TestIdleRepositoriesAreReleased(t *testing.T) {
 	fw.insecure = true
 	t.Cleanup(func() { _ = fw.Close(context.Background()) })
 
-	fw.Watch("octo", "widgets")
-	gh.conn(t)
+	// The link is watched until it is up, as a polling client would, so the
+	// short idle timeout cannot retire it while it connects.
 	waitUp(t, fw, "widgets")
 
 	require.Eventually(t, func() bool { return gh.hookCount() == 0 }, 5*time.Second, 5*time.Millisecond, "an unwatched repository's hook is released")
-	assert.Equal(t, Status{}, fw.Watch("octo", "widgets"), "watching again starts a fresh link")
-	gh.conn(t)
-	assert.Equal(t, uint64(1), waitUp(t, fw, "widgets").Epoch)
+	assert.Equal(t, uint64(2), waitUp(t, fw, "widgets").Epoch,
+		"watching again starts a fresh link, whose connection is never taken for the old one")
+}
+
+func TestARetiringLinkKeepsItsSlotUntilItsHookIsRemoved(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	hold := make(chan struct{})
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(hold) }) })
+	fw := New(t.Context(), Config{
+		Client: client, Token: func() string { return testToken },
+		Events: []string{"issues"}, IdleTimeout: 80 * time.Millisecond, MaxRepos: 1,
+	}, nil)
+	fw.insecure = true
+	t.Cleanup(func() { _ = fw.Close(context.Background()) })
+	gh.holdDelete = hold
+
+	waitUp(t, fw, "one")
+	fw.mu.Lock()
+	retiring := fw.links["octo/one"]
+	fw.mu.Unlock()
+	require.Eventually(t, func() bool { return gh.count("DELETE /repos/octo/one/hooks") == 1 }, 5*time.Second, 5*time.Millisecond, "the idle link is torn down")
+
+	assert.Equal(t, Status{}, fw.Watch("octo", "two"), "the retiring link still takes its slot")
+	assert.Equal(t, Status{}, fw.Watch("octo", "one"), "a retiring link is down")
+	fw.mu.Lock()
+	assert.Equal(t, map[string]*link{"octo/one": retiring}, fw.links, "and its repository is not started again meanwhile")
+	fw.mu.Unlock()
+
+	release.Do(func() { close(hold) })
+	waitUp(t, fw, "two")
 }
 
 func TestRepositoryCountAndMissingTokenAreRespected(t *testing.T) {
@@ -645,10 +712,73 @@ func TestBackoffResetsAfterAConnectionThatHeld(t *testing.T) {
 	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retryMax, f.stable = time.Hour, time.Nanosecond })
 
 	fw.Watch("octo", "widgets")
-	for i := range 12 {
+	var epoch uint64
+	for range 12 {
 		conn := gh.conn(t)
-		assert.Equal(t, uint64(i+1), waitUp(t, fw, "widgets").Epoch)
+		epoch = waitUpAfter(t, fw, "widgets", epoch).Epoch
 		require.NoError(t, conn.CloseNow())
-		require.Eventually(t, func() bool { return !fw.Watch("octo", "widgets").Up }, 5*time.Second, time.Millisecond)
 	}
+}
+
+func TestShutdownDoesNotWaitForASlowToken(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var calls atomic.Int32
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) {
+		f.cfg.Token = func() string {
+			// Watch's check is answered; the connection's refresh hangs.
+			if calls.Add(1) > 1 {
+				<-release
+			}
+			return testToken
+		}
+	})
+
+	fw.Watch("octo", "widgets")
+	require.Eventually(t, func() bool { return calls.Load() == 2 }, 5*time.Second, 2*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, fw.Close(ctx))
+	assert.Zero(t, gh.count("POST /repos/octo/widgets/hooks"), "no hook is created before the token is in hand")
+}
+
+// stalledTransport hangs every request until released, as a transport
+// refreshing its token may.
+type stalledTransport struct{ release chan struct{} }
+
+func (s stalledTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-s.release
+	return nil, r.Context().Err()
+}
+
+func TestAResultThatArrivedWinsOverItsContextEnding(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Were both ready cases chosen between at random, a hundred tries would
+	// all but certainly lose one result.
+	for range 100 {
+		done := make(chan int, 1)
+		done <- 1
+		v, err := await(ctx, done)
+		require.NoError(t, err, "a request that completed is not reported as cancelled")
+		require.Equal(t, 1, v)
+	}
+	_, err := await(ctx, make(chan int))
+	assert.ErrorIs(t, err, context.Canceled, "without a result, the context's end is reported")
+}
+
+func TestAPICallsKeepToTheirDeadlineWhenTheTransportStalls(t *testing.T) {
+	stalled := stalledTransport{release: make(chan struct{})}
+	t.Cleanup(func() { close(stalled.release) })
+	client, err := gogithub.NewClient(gogithub.WithHTTPClient(&http.Client{Transport: stalled}), gogithub.WithEnterpriseURLs("https://github.example.com/api/v3/", "https://github.example.com/api/v3/"))
+	require.NoError(t, err)
+	l := &link{f: &Forwarder{cfg: Config{Client: client}}, owner: "octo", repo: "widgets"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = l.call(ctx, http.MethodDelete, l.hookPath(1), nil, nil)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 2*time.Second, "cleanup keeps to its deadline")
 }

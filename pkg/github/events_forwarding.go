@@ -3,6 +3,8 @@ package github
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 )
@@ -143,6 +146,10 @@ type eventWatcher interface {
 // Every poll under a link, read or not, recommends the longer of
 // forwardedPollInterval and that upstream interval.
 //
+// What a read saw is kept per credential, so a poll is only answered from it
+// under the credential that made the read, never another caller's or an
+// earlier token's.
+//
 // Reads of one subscription may overlap. Only the outcome of the one that
 // began last is kept, so a slow read cannot replace a newer one's position or
 // vouch for deliveries it began before.
@@ -151,6 +158,8 @@ type EventForwarding struct {
 	stop    func(context.Context) error
 	now     func() time.Time
 	areas   *forwardingCatalog
+	// credential returns the credential a poll reads the API with.
+	credential func(context.Context) string
 
 	mu   sync.Mutex
 	subs map[string]*forwardedSub
@@ -211,11 +220,34 @@ func NewEventForwarding(ctx context.Context, cfg webhookforward.Config) *EventFo
 	ef := newEventForwarding(nil)
 	fw := webhookforward.New(ctx, cfg, ef.onDelivery)
 	ef.watcher, ef.stop = fw, fw.Close
+	if cfg.Token != nil {
+		ef.credential = func(ctx context.Context) string {
+			if token := requestToken(ctx); token != "" {
+				return token
+			}
+			return cfg.Token()
+		}
+	}
 	return ef
 }
 
 func newEventForwarding(watcher eventWatcher) *EventForwarding {
-	return &EventForwarding{watcher: watcher, now: time.Now, areas: &registeredForwarding, subs: map[string]*forwardedSub{}}
+	return &EventForwarding{watcher: watcher, now: time.Now, areas: &registeredForwarding, credential: requestToken, subs: map[string]*forwardedSub{}}
+}
+
+// requestToken is the token a request authenticated with, if it carries one.
+func requestToken(ctx context.Context) string {
+	if info, ok := ghcontext.GetTokenInfo(ctx); ok && info != nil {
+		return info.Token
+	}
+	return ""
+}
+
+// trackingKey keeps a subscription's tracking apart per credential. Only a
+// digest of the credential is kept.
+func (ef *EventForwarding) trackingKey(ctx context.Context, sub events.Subscription) string {
+	sum := sha256.Sum256([]byte(ef.credential(ctx) + "\n" + sub.Key))
+	return hex.EncodeToString(sum[:16])
 }
 
 // Close stops forwarding and waits, until ctx is done, for its hooks to be
@@ -261,7 +293,8 @@ func (p *forwardedPoller) Poll(ctx context.Context, sub events.Subscription, req
 	ef := p.ef
 	status := ef.watcher.Watch(owner, repo)
 
-	next, read, covered := ef.covered(sub.Key, strings.ToLower(owner+"/"+repo), subject, req.State, status)
+	key := ef.trackingKey(ctx, sub)
+	next, read, covered := ef.covered(key, strings.ToLower(owner+"/"+repo), subject, req.State, status)
 	if covered {
 		return events.PollResult{State: req.State, NextPoll: next}, nil
 	}
@@ -273,7 +306,7 @@ func (p *forwardedPoller) Poll(ctx context.Context, sub events.Subscription, req
 		epoch = status.Epoch
 	}
 	result, err := p.read.Poll(ctx, sub, req)
-	ef.read(sub.Key, read, epoch, result, err)
+	ef.read(key, read, epoch, result, err)
 	// Under a link polls are cheap, so forwarding sets their pace, but never
 	// below an interval the upstream asked for.
 	if err == nil && epoch != 0 && !result.HasMore {
