@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
@@ -425,6 +426,8 @@ type gatedForwarding struct {
 	ef     *EventForwarding
 	poller events.Poller
 	reads  chan chan events.PollResult
+	// ctx is what polls are made with.
+	ctx context.Context
 }
 
 func newGatedForwarding(t *testing.T) *gatedForwarding {
@@ -440,7 +443,7 @@ func newGatedForwarding(t *testing.T) *gatedForwarding {
 		}},
 		subjects: func(webhookforward.Delivery) []string { return []string{"thing"} },
 	})
-	g := &gatedForwarding{t: t, ef: ef, reads: make(chan chan events.PollResult)}
+	g := &gatedForwarding{t: t, ef: ef, reads: make(chan chan events.PollResult), ctx: context.Background()}
 	g.poller = ef.Wrap(EventBackends{"thing.changed": {Poller: g}})["thing.changed"].Poller
 	return g
 }
@@ -475,7 +478,7 @@ func (g *gatedForwarding) deliver() {
 func (g *gatedForwarding) start(state string) <-chan events.PollResult {
 	done := make(chan events.PollResult, 1)
 	go func() {
-		res, err := g.poller.Poll(context.Background(), events.Subscription{Event: "thing.changed", Key: "thing"},
+		res, err := g.poller.Poll(g.ctx, events.Subscription{Event: "thing.changed", Key: "thing"},
 			events.PollRequest{State: json.RawMessage(state), MaxEvents: 1})
 		assert.NoError(g.t, err)
 		done <- res
@@ -546,6 +549,31 @@ func TestOverlappingReadsCannotHideADelivery(t *testing.T) {
 	during.finish(positionedAt("3"))
 	g.read("3", "a delivery during a read is not settled by it").finish(positionedAt("3"))
 	g.covered("3", "the delivery has been read")
+}
+
+func TestWhatAReadSawIsOnlyServedToItsCredential(t *testing.T) {
+	t.Parallel()
+	g := newGatedForwarding(t)
+	as := func(token string) context.Context {
+		return ghcontext.WithTokenInfo(context.Background(), &ghcontext.TokenInfo{Token: token})
+	}
+
+	g.ctx = as("alice")
+	g.read("0", "nothing has been read yet").finish(positionedAt("1"))
+	g.covered("1", "alice's read covers her position")
+
+	g.ctx = as("mallory")
+	g.read("1", "another caller presenting the same cursor must read for itself").finish(positionedAt("1"))
+	g.covered("1", "once it has, its own read covers it")
+
+	g.ctx = as("alice")
+	g.covered("1", "callers do not displace each other")
+
+	g.ctx = context.Background()
+	g.ef.credential = func(context.Context) string { return "before refresh" }
+	g.read("1", "a token from no request is a credential too").finish(positionedAt("1"))
+	g.ef.credential = func(context.Context) string { return "after refresh" }
+	g.read("1", "a refreshed token reads afresh").finish(positionedAt("1"))
 }
 
 func TestForwardingKeepsTheUpstreamsInterval(t *testing.T) {

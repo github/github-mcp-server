@@ -290,7 +290,8 @@ IDs, so they could not be used directly), the two never disagree, and a client
 can switch between them mid-stream. What changes is when the API is read:
 
 - While a repository's link is up, a poll that no delivery has touched, whose
-  cursor is the one the last read returned, is answered without any API request.
+  cursor is the one the last read with the same token returned, is answered
+  without any API request.
   `nextPollMs` is 5 seconds, or the interval GitHub asked for with the last
   read (such as `X-Poll-Interval`) when that is longer.
 - A delivery that may change a subscription makes that subscription's next
