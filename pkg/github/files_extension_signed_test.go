@@ -560,6 +560,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 	const bigSize = 2 * 1024 * 1024
 	dirURL := signedTestURL("raw.githubusercontent.com")
 	big := gitBlobSHA([]byte("big"))
+	anonDirURL := "https://raw.githubusercontent.com/owner/repo/" + signedTestCommit + "/dir/pub.txt"
 	repoJSON := map[string]string{
 		"private":  `{"private":true,"visibility":"private","full_name":"owner/repo"}`,
 		"internal": `{"private":true,"visibility":"internal","full_name":"owner/repo"}`,
@@ -579,6 +580,7 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 			case strings.HasSuffix(r.URL.Path, "/contents/dir"):
 				mockResponse(t, http.StatusOK, []*github.RepositoryContent{
 					{Type: new("file"), Name: new("a.txt"), Path: new("dir/a.txt"), SHA: &big, Size: new(3), DownloadURL: &dirURL},
+					{Type: new("file"), Name: new("pub.txt"), Path: new("dir/pub.txt"), SHA: &big, Size: new(3), DownloadURL: &anonDirURL},
 					{Type: new("dir"), Name: new("sub"), Path: new("dir/sub")},
 				})(w, r)
 			case strings.HasSuffix(r.URL.Path, "/contents/big.bin"):
@@ -595,19 +597,28 @@ func TestFilesExtensionOptedInNeverExposesDownloadURLToModel(t *testing.T) {
 	bigArgs := map[string]any{"owner": "owner", "repo": "repo", "path": "big.bin", "sha": signedTestCommit}
 
 	t.Run("directory listing", func(t *testing.T) {
-		for _, args := range []map[string]any{
-			dirArgs,
-			{"owner": "owner", "repo": "repo", "path": "dir", "sha": signedTestCommit, "fields": []any{"name", "download_url"}},
-		} {
-			opted := signedMCPCall(t, newAPI(t, "private", ""), "", true, true, args)
-			assert.NotContains(t, opted, signedTestToken)
-			assert.Contains(t, opted, "a.txt", "the listing must stay usable")
+		fieldsArgs := map[string]any{"owner": "owner", "repo": "repo", "path": "dir", "sha": signedTestCommit, "fields": []any{"name", "download_url"}}
+		for name, args := range map[string]map[string]any{"plain": dirArgs, "fields": fieldsArgs} {
+			for _, state := range []struct {
+				name             string
+				flag, capability bool
+			}{{"flag off", false, false}, {"flag off with capability", false, true}, {"flag on no capability", true, false}, {"opted in", true, true}} {
+				t.Run(name+"/"+state.name, func(t *testing.T) {
+					out := signedMCPCall(t, newAPI(t, "private", ""), "", state.flag, state.capability, args)
+					assert.NotContains(t, out, signedTestToken, "token-bearing download_url must never be model-visible")
+					assert.Contains(t, out, "a.txt", "the listing must stay usable")
+					assert.Contains(t, out, "pub.txt")
+					if state.flag && state.capability {
+						assert.NotContains(t, out, anonDirURL)
+					} else {
+						assert.Contains(t, out, anonDirURL, "anonymous token-free URLs are preserved")
+					}
+					if name == "plain" {
+						assert.Contains(t, out, `"sha":"`+big+`"`, "other fields are intact")
+					}
+				})
+			}
 		}
-		// Flag off and non-opted-in outputs are unchanged and identical to each other.
-		flagOff := signedMCPCall(t, newAPI(t, "private", ""), "", false, true, dirArgs)
-		noCapability := signedMCPCall(t, newAPI(t, "private", ""), "", true, false, dirArgs)
-		assert.Equal(t, flagOff, noCapability)
-		assert.Contains(t, flagOff, signedTestToken, "legacy behavior is intentionally unchanged")
 	})
 
 	t.Run("large file without a usable target", func(t *testing.T) {

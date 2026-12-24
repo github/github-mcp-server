@@ -68,8 +68,9 @@ model-visible output in any repository: directory listings omit `download_url`
 from every entry (including when selected through `fields`), and a file of 1 MiB
 or more for which no download target can be issued returns a message and a
 resource link, without the URL, so it can still be read through
-`resources/read`. Without the flag or the capability, directory listings are
-unchanged and still contain `download_url`.
+`resources/read`. Without the flag or the capability, directory listings omit `download_url` only
+for entries whose URL may carry a credential (same detection as below); anonymous,
+query-free URLs are preserved.
 
 Regardless of the flag, the message for a file of 1 MiB or more never contains a
 Contents API `download_url` that may carry a credential: it points to the

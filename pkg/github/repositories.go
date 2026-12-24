@@ -1224,11 +1224,9 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 			} else if dirContent != nil {
 				// file content or file SHA is nil which means it's a directory
-				if filesExtensionOptIn {
-					for _, entry := range dirContent {
-						if entry != nil {
-							entry.DownloadURL = nil
-						}
+				for _, entry := range dirContent {
+					if entry != nil && (filesExtensionOptIn || tokenBearingDownloadURL(entry.GetDownloadURL())) {
+						entry.DownloadURL = nil
 					}
 				}
 				filtered := false
