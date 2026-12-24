@@ -125,6 +125,10 @@ For use behind reverse proxies or with custom domains, expose OAuth metadata end
 github-mcp-server http --scope-challenge --base-url https://myserver.com --base-path /mcp
 ```
 
+When a proxy forwards requests over loopback with the configured public `Host`,
+the matching `--base-url` allows that host through the SDK's localhost
+protection; other loopback `Host` values remain protected.
+
 The OAuth protected resource metadata's `resource` attribute will be populated with the full URL to the server's protected resource endpoint:
 
 ```json

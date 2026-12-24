@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1200,6 +1201,224 @@ func TestStaticInventoryAppliesHostCapabilities(t *testing.T) {
 				}
 			}
 			require.True(t, found, "search_issues should be in the static inventory")
+		})
+	}
+}
+
+func TestLoopbackRequestsWithPublicHost(t *testing.T) {
+	const body = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`
+	const publicHost = "mcp.example.com:8443"
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		baseURL    string
+		wantStatus int
+	}{
+		{
+			name:       "configured host matches case insensitively",
+			baseURL:    "https://MCP.EXAMPLE.COM:8443/mcp",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "configured host matches with a trailing dot",
+			baseURL:    "https://mcp.example.com.:8443/mcp",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "different hostname",
+			baseURL:    "https://other.example.com:8443",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "hostname with a deceptive suffix",
+			baseURL:    "https://mcp.example.com.evil:8443",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "different port",
+			baseURL:    "https://mcp.example.com:9443",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "no configured public URL",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "unsupported URL scheme",
+			baseURL:    "ftp://" + publicHost,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "URL contains user info",
+			baseURL:    "https://user@" + publicHost,
+			wantStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewHTTPMcpHandler(
+				context.Background(),
+				&ServerConfig{Version: "test", BaseURL: tt.baseURL},
+				nil,
+				translations.NullTranslationHelper,
+				slog.Default(),
+				apiHost,
+				WithInventoryFactory(func(_ *http.Request) (*inventory.Inventory, error) {
+					return inventory.NewBuilder().Build()
+				}),
+				WithGitHubMCPServerFactory(func(_ *http.Request, _ github.ToolDependencies, _ *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+					return mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil), nil
+				}),
+			)
+
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Host = publicHost
+			req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+			req.Header.Set(headers.AcceptHeader, headers.ContentTypeJSON+", "+headers.ContentTypeEventStream)
+			req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}))
+
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			assert.Equal(t, tt.wantStatus, rr.Code, "response body: %s", rr.Body.String())
+		})
+	}
+}
+
+func TestMatchesConfiguredPublicHost(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		requestHost string
+		want        bool
+	}{
+		{
+			name:        "https default port omitted on both",
+			baseURL:     "https://mcp.example.com/mcp",
+			requestHost: "MCP.EXAMPLE.COM",
+			want:        true,
+		},
+		{
+			name:        "https default port explicit on request",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "mcp.example.com:443",
+			want:        true,
+		},
+		{
+			name:        "https default port explicit in configured URL",
+			baseURL:     "https://mcp.example.com:443",
+			requestHost: "mcp.example.com",
+			want:        true,
+		},
+		{
+			name:        "http default port",
+			baseURL:     "http://mcp.example.com",
+			requestHost: "mcp.example.com:80",
+			want:        true,
+		},
+		{
+			name:        "single trailing dot is equivalent",
+			baseURL:     "https://mcp.example.com.",
+			requestHost: "mcp.example.com",
+			want:        true,
+		},
+		{
+			name:        "different non-default port",
+			baseURL:     "https://mcp.example.com:8443",
+			requestHost: "mcp.example.com:443",
+		},
+		{
+			name:        "empty base URL",
+			requestHost: "mcp.example.com",
+		},
+		{
+			name:        "unsupported scheme",
+			baseURL:     "ftp://mcp.example.com",
+			requestHost: "mcp.example.com",
+		},
+		{
+			name:        "configured URL userinfo",
+			baseURL:     "https://user@mcp.example.com",
+			requestHost: "mcp.example.com",
+		},
+		{
+			name:        "request host userinfo",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "user@mcp.example.com",
+		},
+		{
+			name:        "multiple trailing dots",
+			baseURL:     "https://mcp.example.com..",
+			requestHost: "mcp.example.com..",
+		},
+		{
+			name:        "invalid request authority",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "mcp.example.com/other",
+		},
+		{
+			name:        "request host with query delimiter",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "mcp.example.com?",
+		},
+		{
+			name:        "request host with fragment delimiter",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "mcp.example.com#",
+		},
+		{
+			name:        "request host with empty port",
+			baseURL:     "https://mcp.example.com",
+			requestHost: "mcp.example.com:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, matchesConfiguredPublicHost(tt.baseURL, tt.requestHost))
+		})
+	}
+}
+
+func TestShouldDisableLocalhostProtectionOnlyForLoopback(t *testing.T) {
+	baseURL := "https://mcp.example.com"
+	tests := []struct {
+		name      string
+		localAddr *net.TCPAddr
+		want      bool
+	}{
+		{
+			name:      "ipv4 loopback",
+			localAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)},
+			want:      true,
+		},
+		{
+			name:      "ipv6 loopback",
+			localAddr: &net.TCPAddr{IP: net.ParseIP("::1")},
+			want:      true,
+		},
+		{
+			name:      "non-loopback connection",
+			localAddr: &net.TCPAddr{IP: net.ParseIP("192.0.2.1")},
+		},
+		{
+			name: "missing local address",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			req.Host = "mcp.example.com"
+			if tt.localAddr != nil {
+				req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, tt.localAddr))
+			}
+
+			assert.Equal(t, tt.want, shouldDisableLocalhostProtection(baseURL, req))
 		})
 	}
 }
