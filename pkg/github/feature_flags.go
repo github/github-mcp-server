@@ -74,6 +74,11 @@ const FeatureFlagEvents = "events"
 // settings, so it is an explicit opt-in and is not part of insiders mode.
 const FeatureFlagEventsForwarding = "events_forwarding"
 
+// FeatureFlagDisableEmbeddedResources makes get_file_contents return text and
+// image files as plain MCP content instead of embedded resources, for clients
+// that do not support embedded resources.
+const FeatureFlagDisableEmbeddedResources = "disable_embedded_resources"
+
 // AllowedFeatureFlags is the allowlist of feature flags that can be enabled
 // by users via --features CLI flag, X-MCP-Features HTTP header, or the
 // features URL query parameter.
@@ -98,6 +103,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagFilesExtension,
 	FeatureFlagEvents,
 	FeatureFlagEventsForwarding,
+	FeatureFlagDisableEmbeddedResources,
 }
 
 // InsidersFeatureFlags is the list of feature flags that insiders mode enables.

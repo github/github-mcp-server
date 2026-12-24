@@ -28,7 +28,7 @@ func TestOrganizationsAreForwardedThroughTheirOwnHooks(t *testing.T) {
 
 	reply := gh.send(t, conn, "projects_v2_item", "d-1", `{"action":"edited"}`)
 	assert.EqualValues(t, 200, reply["Status"])
-	assert.Equal(t, []string{`octo/ projects_v2_item d-1 {"action":"edited"}`}, rec.all(), "an organization's deliveries have no repository")
+	assert.Equal(t, []string{`octo/ projects_v2_item d-1 {"action":"edited"}`}, rec.waitFor(t, 1), "an organization's deliveries have no repository")
 
 	require.NoError(t, fw.Close(context.Background()))
 	assert.Equal(t, 0, gh.hookCount(), "closing removes the organization's hook")
@@ -59,6 +59,17 @@ func TestOrganizationsAreNotForwardedWithoutOrganizationEvents(t *testing.T) {
 	assert.Equal(t, Status{}, fw.Watch("octo", ""))
 	require.Never(t, func() bool { return gh.count("POST /orgs/octo/hooks") > 0 }, 100*time.Millisecond, 10*time.Millisecond,
 		"a hook with no events is not created")
+}
+
+func TestRepositoriesAreNotForwardedWithoutRepositoryEvents(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.cfg.Events, f.cfg.OrgEvents = nil, []string{"projects_v2_item"} })
+
+	assert.Equal(t, Status{}, fw.Watch("octo", "widgets"))
+	fw.Watch("octo", "")
+	gh.conn(t)
+	waitUp(t, fw, "")
+	assert.Equal(t, 0, gh.count("POST /repos/octo/widgets/hooks"), "a token that can manage only organization hooks forwards only organizations")
 }
 
 func TestOrganizationHooksNeedMoreThanRepositoryAdminRights(t *testing.T) {

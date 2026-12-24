@@ -66,6 +66,19 @@
       "isAnswered": {
         "type": "boolean"
       },
+      "labels": {
+        "description": "Names of the first 100 labels.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "locked": {
+        "type": "boolean"
+      },
       "number": {
         "type": "integer"
       },
@@ -80,6 +93,7 @@
       "html_url",
       "closed",
       "isAnswered",
+      "locked",
       "createdAt",
       "category"
     ],
