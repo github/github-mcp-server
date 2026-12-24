@@ -26,8 +26,14 @@ Thanks for contributing and for helping us build toolsets that are truly valuabl
 
 These are one time installations required to be able to test your changes locally as part of the pull request (PR) submission process.
 
-1. Install Go 1.27.3 or later [through download](https://go.dev/doc/install) | [through Homebrew](https://formulae.brew.sh/formula/go)
+1. Install Go 1.27.4 or later [through download](https://go.dev/doc/install) | [through Homebrew](https://formulae.brew.sh/formula/go)
 2. [Install golangci-lint v2.14.0](https://golangci-lint.run/welcome/install/#local-installation), or let `script/lint` install the repository-pinned version. The pinned version supports both Go 1.26 and Go 1.27.
+
+## Dependency updates
+
+For every dependency update, explain its practical benefit to the project and how it was verified. Security updates are always triaged and expedited: record the severity, affected versions, and evidence for the mitigation. Do not apply a routine bake or soak delay to security fixes.
+
+Major-version upgrades are candidates for human review, not routine Dependabot changes, and must never be auto-merged. Review the current and latest versions, maintenance and release status, breaking changes and compatibility, security, migration path and tests, and the project-specific benefit (including cleanup, maintainability, or alignment with established patterns). Record whether the project will adopt or defer the upgrade and name an owner for the decision.
 
 ### UI development
 
@@ -42,7 +48,7 @@ typescript-eslint, or ts-node is required.
 
 ### MCP Apps UI
 
-The `ui/` views use React 19 and Primer React 38. With Node.js 20.19+ or 22.12+, run `cd ui && npm ci && npm run typecheck && npm run build && npm audit` before `script/test`. The build writes self-contained HTML to `pkg/github/ui_dist/`, which the Go server embeds; these generated files are not committed.
+The `ui/` views use React 19 and Primer React 38. Run `cd ui && npm ci && npm run typecheck && npm run build && npm audit` before `script/test`. The build writes self-contained HTML to `pkg/github/ui_dist/`, which the Go server embeds; these generated files are not committed.
 
 Primer 38 no longer exports `Box` or accepts `sx`/styled-system props. Use semantic HTML, native `style` props for dynamic/layout styles, and CSS Modules for nested selectors. `AppProvider` loads Primer's primitive tokens and light/dark themes, so use CSS variables rather than JavaScript theme values. Custom element typings must augment `react/jsx-runtime` rather than the global `JSX` namespace.
 
@@ -61,6 +67,7 @@ For UI dependency upgrades, compare all four views (`get-me`, `issue-write`, `pr
     - If renaming a tool, add a deprecation alias (see [Tool Renaming Guide](docs/tool-renaming.md))
     - For toolset and icon configuration, see [Toolsets and Icons Guide](docs/toolsets-and-icons.md)
     - For typed tool registration and compatibility schemas, see [Typed Tool Schemas](docs/typed-tool-schemas.md)
+    - When adding or changing tools or toolset instructions, update the relevant bundled skills or record why no skill applies. Run `go test ./pkg/skills/catalog -run TestCatalogToolRequirementsAreRegistered -count=1`; if the instruction snapshot fails, update the named skills and refresh it with `UPDATE_SKILLS_INSTRUCTIONS=true go test ./pkg/github -run TestToolsetInstructionsAreCoveredBySkills -count=1`. Run `script/generate-docs` to refresh the README catalog.
 6. Push to your fork and [submit a pull request][pr] targeting the `main` branch
 7. Pat yourself on the back and wait for your pull request to be reviewed and merged.
 

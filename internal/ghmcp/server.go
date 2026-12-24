@@ -214,8 +214,10 @@ func NewStdioMCPServer(ctx context.Context, cfg github.MCPServerConfig) (*mcp.Se
 		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools)).
 		WithTools(github.CleanTools(cfg.EnabledTools)).
 		WithExcludeTools(cfg.ExcludeTools).
-		WithServerInstructions().
 		WithFeatureChecker(featureChecker)
+	if !deps.IsFeatureEnabled(ctx, github.FeatureFlagSkillsExtension) {
+		inventoryBuilder.WithServerInstructions()
+	}
 
 	// Apply token scope filtering if scopes are known (for PAT filtering)
 	if cfg.TokenScopes != nil {
@@ -268,6 +270,9 @@ type StdioServerConfig struct {
 
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
+
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	LogToolCalls bool
 
 	// Path to the log file if not stderr
 	LogFilePath string
@@ -384,6 +389,7 @@ func RunStdioServer(cfg StdioServerConfig) error {
 		RepoAccessTTL:         cfg.RepoAccessCacheTTL,
 		TokenScopes:           tokenScopes,
 		TokenProvider:         tokenProvider,
+		LogToolCalls:          cfg.LogToolCalls,
 		ToolHandlerMiddleware: toolHandlerMiddleware,
 	})
 	if err != nil {

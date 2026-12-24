@@ -40,7 +40,7 @@ export default defineConfig({
   build: {
     outDir,
     emptyOutDir: false,
-    rollupOptions: {
+    rolldownOptions: {
       input: resolve(__dirname, `src/apps/${app}/index.html`),
     },
   },

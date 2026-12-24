@@ -149,7 +149,7 @@ func TestResolveFeatureFlags(t *testing.T) {
 			name:            "no features, no insiders",
 			enabledFeatures: nil,
 			expectedFlags:   nil,
-			unexpectedFlags: []string{FeatureFlagCSVOutput},
+			unexpectedFlags: []string{FeatureFlagCSVOutput, FeatureFlagGetFilesRawPatch, FeatureFlagSearchCode408Retry},
 		},
 		{
 			name:            "explicit feature enabled",
@@ -202,15 +202,77 @@ func TestResolveFeatureFlags(t *testing.T) {
 			expectedFlags:   []string{FeatureFlagIssuesGranular},
 		},
 		{
-			name:            "thread resolution reason can be directly enabled",
-			enabledFeatures: []string{FeatureFlagThreadResolutionReason},
-			expectedFlags:   []string{FeatureFlagThreadResolutionReason},
+			name:            "agent automations can be directly enabled",
+			enabledFeatures: []string{FeatureFlagAgentAutomations},
+			expectedFlags:   []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "get_files raw patches can be directly enabled",
+			enabledFeatures: []string{FeatureFlagGetFilesRawPatch},
+			expectedFlags:   []string{FeatureFlagGetFilesRawPatch},
 		},
 		{
 			name:            "insiders does not enable user-only allowed flags",
 			enabledFeatures: nil,
 			insidersMode:    true,
 			unexpectedFlags: []string{FeatureFlagIssuesGranular, FeatureFlagPullRequestsGranular},
+		},
+		{
+			name:            "insiders does not enable agent automations",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagAgentAutomations},
+		},
+		{
+			name:            "insiders does not enable raw pull request patches",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagGetFilesRawPatch},
+		},
+		{
+			name:            "issue-to-fix review is not enabled by default",
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "insiders does not enable issue-to-fix review",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "issue-to-fix review can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagIssueToFixReview},
+			expectedFlags:   []string{FeatureFlagIssueToFixReview},
+		},
+		{
+			name:            "insiders mode does not enable copilot assignment approval",
+			enabledFeatures: nil,
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "copilot assignment approval can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagCopilotAssignmentApproval},
+			expectedFlags:   []string{FeatureFlagCopilotAssignmentApproval},
+		},
+		{
+			name:            "search code retry can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagSearchCode408Retry},
+			expectedFlags:   []string{FeatureFlagSearchCode408Retry},
+		},
+		{
+			name:            "insiders does not enable search code retry",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagSearchCode408Retry},
+		},
+		{
+			name:            "disable embedded resources can be explicitly enabled",
+			enabledFeatures: []string{FeatureFlagDisableEmbeddedResources},
+			expectedFlags:   []string{FeatureFlagDisableEmbeddedResources},
+		},
+		{
+			name:            "insiders does not enable disable embedded resources",
+			insidersMode:    true,
+			unexpectedFlags: []string{FeatureFlagDisableEmbeddedResources},
 		},
 		{
 			name:            "explicit plus insiders deduplicates",
@@ -234,6 +296,43 @@ func TestResolveFeatureFlags(t *testing.T) {
 	}
 }
 
+func TestGHESExplicitCopilotReview(t *testing.T) {
+	inv, err := NewInventory(translations.NullTranslationHelper, WithHost(utils.HostTypeGHES)).
+		WithToolsets([]string{}).
+		WithTools([]string{"get_me", "request_copilot_review"}).
+		Build()
+	require.NoError(t, err)
+	tools := inv.AvailableTools(context.Background())
+	require.Len(t, tools, 1)
+	assert.Equal(t, "get_me", tools[0].Tool.Name)
+}
+
+func TestCopilotReviewAvailabilityByHost(t *testing.T) {
+	for _, host := range []utils.HostType{utils.HostTypeDotcom, utils.HostTypeGHEC, utils.HostTypeGHES} {
+		for _, granular := range []bool{false, true} {
+			var flags []inventory.FeatureFlag
+			if granular {
+				flags = append(flags, inventory.FeatureFlag(FeatureFlagPullRequestsGranular))
+			}
+			inv, err := NewInventory(translations.NullTranslationHelper, WithHost(host)).
+				WithToolsets([]string{"all"}).
+				WithFeatureChecker(featureCheckerFor(flags...)).
+				Build()
+			require.NoError(t, err)
+			var names []string
+			for _, tool := range inv.AvailableTools(context.Background()) {
+				names = append(names, tool.Tool.Name)
+			}
+			assert.Contains(t, names, "get_me")
+			if host == utils.HostTypeGHES {
+				assert.NotContains(t, names, "request_copilot_review")
+			} else {
+				assert.Contains(t, names, "request_copilot_review")
+			}
+		}
+	}
+}
+
 func TestThreadResolutionReasonToolVariants(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -243,35 +342,24 @@ func TestThreadResolutionReasonToolVariants(t *testing.T) {
 		hasReason bool
 	}{
 		{
-			name:     "consolidated flag off",
-			toolName: "pull_request_review_write",
-		},
-		{
 			name:      "consolidated flag on",
-			flags:     []inventory.FeatureFlag{FeatureFlagThreadResolutionReason},
 			toolName:  "pull_request_review_write",
 			hasReason: true,
 		},
 		{
-			name:     "granular flag off",
-			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
-			toolName: "resolve_review_thread",
-		},
-		{
 			name:      "granular flag on",
-			flags:     []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular), FeatureFlagThreadResolutionReason},
+			flags:     []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
 			toolName:  "resolve_review_thread",
 			hasReason: true,
 		},
 		{
 			name:     "consolidated flag on GHES",
-			flags:    []inventory.FeatureFlag{FeatureFlagThreadResolutionReason},
 			host:     utils.HostTypeGHES,
 			toolName: "pull_request_review_write",
 		},
 		{
 			name:     "granular flag on GHES",
-			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular), FeatureFlagThreadResolutionReason},
+			flags:    []inventory.FeatureFlag{inventory.FeatureFlag(FeatureFlagPullRequestsGranular)},
 			host:     utils.HostTypeGHES,
 			toolName: "resolve_review_thread",
 		},

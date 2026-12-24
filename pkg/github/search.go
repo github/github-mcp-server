@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
 	"github.com/github/github-mcp-server/v2/pkg/ifc"
@@ -322,7 +323,13 @@ func SearchCode(t translations.TranslationHelperFunc) inventory.ServerTool {
 				return utils.NewToolResultErrorFromErr("failed to get GitHub client", err), output, nil
 			}
 
-			result, resp, err := client.Search.Code(ctx, query, opts)
+			result, resp, err := searchCodeWith408Retry(
+				ctx,
+				client,
+				query,
+				opts,
+				deps.IsFeatureEnabled(ctx, FeatureFlagSearchCode408Retry),
+			)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					fmt.Sprintf("failed to search code with query '%s'", query),
@@ -398,6 +405,41 @@ func SearchCode(t translations.TranslationHelperFunc) inventory.ServerTool {
 		},
 		normalizeTypedReadArguments(nil, false),
 	)
+}
+
+const (
+	searchCode408RetryDelay = 100 * time.Millisecond
+	searchCode408MaxRetries = 1
+)
+
+func searchCodeWith408Retry(
+	ctx context.Context,
+	client *github.Client,
+	query string,
+	opts *github.SearchOptions,
+	retryEnabled bool,
+) (*github.CodeSearchResult, *github.Response, error) {
+	for attempt := 0; ; attempt++ {
+		result, resp, err := client.Search.Code(ctx, query, opts)
+		if !retryEnabled || resp == nil || resp.StatusCode != http.StatusRequestTimeout || attempt >= searchCode408MaxRetries {
+			return result, resp, err
+		}
+
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+
+		timer := time.NewTimer(searchCode408RetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, ctx.Err()
+		case <-timer.C:
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
 }
 
 // recordSearchCodeFieldsUsage emits fields telemetry for a search_code call.

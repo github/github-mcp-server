@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/github/github-mcp-server/v2/pkg/github"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
+	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/viper"
@@ -57,6 +59,31 @@ func TestAuthorizationServerConfigurationIsHTTPOnly(t *testing.T) {
 	assert.Equal(t, "https://oauth-proxy.example.com", viper.GetString("authorization-server"))
 }
 
+func TestLogLevelConfigurationIsHTTPOnly(t *testing.T) {
+	flag := httpCmd.Flags().Lookup("log-level")
+	require.NotNil(t, flag)
+	assert.Empty(t, flag.DefValue)
+	assert.Nil(t, stdioCmd.Flags().Lookup("log-level"))
+
+	t.Setenv("GITHUB_LOG_LEVEL", "")
+	initConfig()
+	assert.Empty(t, viper.GetString("log-level"))
+
+	t.Setenv("GITHUB_LOG_LEVEL", "warn")
+	assert.Equal(t, "warn", viper.GetString("log-level"))
+}
+
+func TestToolCallLoggingConfigurationIsOwnerOptIn(t *testing.T) {
+	flag := rootCmd.PersistentFlags().Lookup("log-tool-calls")
+	require.NotNil(t, flag)
+	assert.Equal(t, "false", flag.DefValue)
+	assert.False(t, viper.GetBool("log-tool-calls"))
+
+	t.Setenv("GITHUB_LOG_TOOL_CALLS", "true")
+	initConfig()
+	assert.True(t, viper.GetBool("log-tool-calls"))
+}
+
 func TestWriteToolDocScopes(t *testing.T) {
 	tool := inventory.ServerTool{
 		Tool:        mcp.Tool{Name: "delete", Annotations: &mcp.ToolAnnotations{Title: "Delete"}},
@@ -66,6 +93,63 @@ func TestWriteToolDocScopes(t *testing.T) {
 	var buf strings.Builder
 	writeToolDoc(&buf, tool)
 	assert.Contains(t, buf.String(), "**OAuth Challenge Scopes**: `delete_repo`, `repo`")
+}
+
+func TestDependabotUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"dependabot"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_dependabot_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_dependabot_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_dependabot_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_dependabot_alert", Toolset: "dependabot",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
+		})
+	}
+}
+
+func TestCodeScanningUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"code_security"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_code_scanning_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_code_scanning_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_code_scanning_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_code_scanning_alert", Toolset: "code_security",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
+		})
+	}
+}
+
+func TestSecretScanningUpdateListScopes(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		inv, err := github.NewInventory(translations.NullTranslationHelper).
+			WithToolsets([]string{"secret_protection"}).WithReadOnly(readOnly).Build()
+		require.NoError(t, err)
+		output := collectToolScopes(inv, readOnly)
+		if readOnly {
+			assert.NotContains(t, output.ScopesByTool, "update_secret_scanning_alert")
+			continue
+		}
+		assert.Equal(t, []string{"security_events"}, output.ScopesByTool["update_secret_scanning_alert"])
+		assert.Contains(t, output.ToolsByScope["security_events"], "update_secret_scanning_alert")
+		assert.Contains(t, output.Tools, ToolScopeInfo{
+			Name: "update_secret_scanning_alert", Toolset: "secret_protection",
+			ReadOnly: false, ChallengeScopes: []string{"security_events"},
+		})
+	}
 }
 
 func TestSchemaTypeString(t *testing.T) {

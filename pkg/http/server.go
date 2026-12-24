@@ -45,7 +45,7 @@ type ServerConfig struct {
 	// When empty, the server binds to all interfaces. Combined with Port.
 	ListenHost string
 
-	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata.
+	// BaseURL is the publicly accessible URL of this server for OAuth resource metadata and icons.
 	// If not set, the server will derive the URL from incoming request headers.
 	BaseURL string
 
@@ -61,7 +61,7 @@ type ServerConfig struct {
 	AuthorizationServer string
 
 	// TrustProxyHeaders indicates whether X-Forwarded-Host and X-Forwarded-Proto
-	// should be honored when constructing OAuth resource metadata URLs. Only
+	// should be honored when constructing OAuth resource metadata and icon URLs. Only
 	// enable this when the server is deployed behind a trusted proxy that sets
 	// these headers. When BaseURL is set, it always wins and this setting has
 	// no effect.
@@ -74,8 +74,15 @@ type ServerConfig struct {
 	// EnableCommandLogging indicates if we should log commands
 	EnableCommandLogging bool
 
+	// LogToolCalls enables safe tool completion events. It is disabled by default.
+	// Hosted integrations with existing MCP request logging should leave it off.
+	LogToolCalls bool
+
 	// Path to the log file if not stderr
 	LogFilePath string
+
+	// LogLevel sets the minimum level for HTTP server logs.
+	LogLevel string
 
 	// Content window size
 	ContentWindowSize int
@@ -120,6 +127,7 @@ type ServerConfig struct {
 	MaxRequestBodyBytes int64
 
 	disableDeleteRepository bool
+	disableDeleteAutomation bool
 }
 
 func RunHTTPServer(cfg ServerConfig) error {
@@ -129,6 +137,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 
 	t, dumpTranslations := translations.TranslationHelper()
 
+	logLevel, err := httpLogLevel(cfg.LogLevel, cfg.LogFilePath)
+	if err != nil {
+		return err
+	}
+
 	var slogHandler slog.Handler
 	var logOutput io.Writer
 	if cfg.LogFilePath != "" {
@@ -137,11 +150,10 @@ func RunHTTPServer(cfg ServerConfig) error {
 			return fmt.Errorf("failed to open log file: %w", err)
 		}
 		logOutput = file
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelDebug})
 	} else {
 		logOutput = os.Stderr
-		slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: slog.LevelInfo})
 	}
+	slogHandler = slog.NewTextHandler(logOutput, &slog.HandlerOptions{Level: logLevel})
 	logger := slog.New(slogHandler)
 	logger.Info("starting server", "version", cfg.Version, "host", cfg.Host, "lockdownEnabled", cfg.LockdownMode, "readOnly", cfg.ReadOnly, "insidersMode", cfg.InsidersMode)
 
@@ -217,7 +229,10 @@ func RunHTTPServer(cfg ServerConfig) error {
 			// Register MCP server routes
 			handler.RegisterRoutes(r)
 		},
-		oauthHandler.RegisterRoutes,
+		func(r chi.Router) {
+			oauthHandler.RegisterRoutes(r)
+			handler.RegisterIconRoutes(r)
+		},
 	)
 	logger.Info("MCP endpoints registered", "baseURL", cfg.BaseURL)
 	logger.Info("OAuth protected resource endpoints registered", "baseURL", cfg.BaseURL)
@@ -253,11 +268,33 @@ func RunHTTPServer(cfg ServerConfig) error {
 	return nil
 }
 
-func newHTTPRouter(registerMCPRoutes, registerOAuthRoutes func(chi.Router)) chi.Router {
+func httpLogLevel(configuredLevel, logFilePath string) (slog.Level, error) {
+	if configuredLevel == "" {
+		if logFilePath != "" {
+			return slog.LevelDebug, nil
+		}
+		return slog.LevelInfo, nil
+	}
+
+	switch configuredLevel {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid log level %q: must be debug, info, warn, or error", configuredLevel)
+	}
+}
+
+func newHTTPRouter(registerMCPRoutes, registerPublicRoutes func(chi.Router)) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.SetCorsHeaders)
 	r.Group(registerMCPRoutes)
-	r.Group(registerOAuthRoutes)
+	r.Group(registerPublicRoutes)
 	return r
 }
 
@@ -283,7 +320,8 @@ func resolveListenAddress(host string, port int) string {
 func configureRequestState(cfg *ServerConfig, logger *slog.Logger) (github.RequestStateSealer, error) {
 	if cfg.MRTRStateKey == "" {
 		cfg.disableDeleteRepository = true
-		logger.Warn("delete_repository disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
+		cfg.disableDeleteAutomation = true
+		logger.Warn("multi-round-trip mutation tools disabled: request-state encryption key is not configured", "environmentVariable", MRTRStateKeyEnv)
 		return nil, nil
 	}
 	sealer, err := requeststate.New(cfg.MRTRStateKey)

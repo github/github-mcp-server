@@ -300,6 +300,50 @@ func advertisedServerCapabilities(t *testing.T, server *mcp.Server) *mcp.ServerC
 	return result.Capabilities
 }
 
+func TestNewMCPServerExcludesDeprecatedAliasFromToolsList(t *testing.T) {
+	listToolNames := func(t *testing.T, excluded []string) []string {
+		t.Helper()
+		translator := translations.NullTranslationHelper
+		inv, err := NewInventory(translator).
+			WithDeprecatedAliases(DeprecatedToolAliases).
+			WithToolsets([]string{"actions"}).
+			WithExcludeTools(excluded).
+			Build()
+		require.NoError(t, err)
+
+		deps := stubDeps{t: translator, obsv: stubExporters()}
+		cfg := MCPServerConfig{
+			Version:           "test",
+			Translator:        translator,
+			Logger:            slog.New(slog.DiscardHandler),
+			ContentWindowSize: 5000,
+		}
+		server, err := NewMCPServer(context.Background(), &cfg, deps, inv)
+		require.NoError(t, err)
+
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = serverSession.Close() })
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0.0.1"}, nil)
+		clientSession, err := client.Connect(context.Background(), clientTransport, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = clientSession.Close() })
+
+		list, err := clientSession.ListTools(context.Background(), nil)
+		require.NoError(t, err)
+		names := make([]string, 0, len(list.Tools))
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	require.Contains(t, listToolNames(t, nil), "actions_run_trigger")
+	require.NotContains(t, listToolNames(t, []string{"run_workflow"}), "actions_run_trigger")
+}
+
 // TestNewMCPServer_AdvertisedCapabilities locks in the capability contract set by
 // NewMCPServer: tools, prompts, and resources are advertised without list-changed
 // notifications (the server has a static item set and never emits list_changed),
@@ -452,6 +496,10 @@ func TestNewServer_NameAndTitleViaTranslation(t *testing.T) {
 			require.NotNil(t, got.result.ServerInfo)
 			assert.Equal(t, tt.expectedName, got.result.ServerInfo.Name)
 			assert.Equal(t, tt.expectedTitle, got.result.ServerInfo.Title)
+			require.Len(t, got.result.ServerInfo.Icons, 2)
+			for _, icon := range got.result.ServerInfo.Icons {
+				assert.Contains(t, icon.Source, "data:image/png;base64,")
+			}
 		})
 	}
 }
@@ -525,6 +573,61 @@ func TestCompletionsHandler_RejectsMissingRef(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Contains(t, err.Error(), "missing required parameter: ref")
+		})
+	}
+}
+
+func TestCompletionsHandler(t *testing.T) {
+	clientErr := errors.New("client error")
+	tests := []struct {
+		name       string
+		ref        *mcp.CompleteReference
+		wantErr    string
+		wantClient bool
+	}{
+		{
+			name: "prompt completion",
+			ref:  &mcp.CompleteReference{Type: "ref/prompt"},
+		},
+		{
+			name:       "repository resource completion",
+			ref:        &mcp.CompleteReference{Type: "ref/resource", URI: "repo://{owner}/{repo}/contents/{path}"},
+			wantErr:    clientErr.Error(),
+			wantClient: true,
+		},
+		{
+			name:    "unsupported resource URI",
+			ref:     &mcp.CompleteReference{Type: "ref/resource", URI: "unsupported://resource"},
+			wantErr: "unsupported resource URI: unsupported://resource",
+		},
+		{
+			name:    "unsupported ref type",
+			ref:     &mcp.CompleteReference{Type: "unsupported"},
+			wantErr: "unsupported ref type: unsupported",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clientCalled := false
+			handler := CompletionsHandler(func(context.Context) (*gogithub.Client, error) {
+				clientCalled = true
+				return nil, clientErr
+			})
+			result, err := handler(t.Context(), &mcp.CompleteRequest{
+				Params: &mcp.CompleteParams{Ref: tt.ref},
+			})
+			assert.Equal(t, tt.wantClient, clientCalled)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, []string{}, result.Completion.Values)
+			data, err := json.Marshal(result)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"completion":{"values":[]}}`, string(data))
 		})
 	}
 }

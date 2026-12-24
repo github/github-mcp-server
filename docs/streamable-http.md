@@ -38,6 +38,53 @@ github-mcp-server http
 
 The server will be available at `http://localhost:8082`.
 
+Set the minimum HTTP server log level with `--log-level` or `GITHUB_LOG_LEVEL`:
+
+```bash
+github-mcp-server http --log-level warn
+```
+
+Supported levels are `debug`, `info`, `warn`, and `error`. By default, logs to
+stderr use `info`, while logs written with `--log-file` use `debug`. Setting
+`warn` suppresses per-request informational session messages while retaining
+warnings and errors.
+
+Tool-call completion events are separately disabled by default. Enable them
+only when the server owner wants an additional tool-level signal:
+
+```bash
+github-mcp-server http --log-tool-calls
+```
+
+The event contains the tool name, duration, and outcome only; it never includes
+arguments, response data, tokens, or error messages. Hosted integrations that
+already log MCP request lifecycles should leave this option off to avoid
+duplicate records.
+
+MCP icon metadata points to bundled PNGs served without authentication under
+`/icons/`. Advertised URLs embed a hash of the image bytes, such as
+`/icons/repo-light.<hash>.png`, and are served with
+`Cache-Control: public, max-age=31536000, immutable`. Behind a reverse proxy, set
+`--base-url` to the public origin and `--base-path` if the proxy exposes the
+server under a prefix. For example, `--base-url https://myserver.com --base-path /mcp`
+advertises icon URLs under `https://myserver.com/mcp/icons/`.
+
+Every icon response carries a strong `ETag` and answers `If-None-Match` with
+`304 Not Modified`. The unversioned form (`/icons/repo-light.png`) stays available
+with `Cache-Control: public, no-cache`, so caches must revalidate it. When icon
+bytes change in a release, the hash and therefore the advertised URL change with
+them, so new icons are published without waiting for an old cache entry to
+expire. A client holding older metadata (a cached `tools/list`, or another
+instance during a rolling deploy) may still request an outdated hash. That URL
+returns the current image with `Cache-Control: public, no-cache`, not `immutable`,
+so it does not break and never becomes a long-lived wrong entry.
+
+A CDN or API gateway in front of this route (for example CAPI) must pass these
+headers through: keep `Cache-Control`, `ETag` and `Content-Type` unchanged,
+forward `If-None-Match` and return the origin's `304`, and cache by URL path
+(responses set no `Vary` or cookies). Do not add an `Authorization` requirement
+or rewrite `Cache-Control` to a shorter lifetime for hashed URLs.
+
 ### With Scope Challenge
 
 Enable scope validation to enforce GitHub permission checks:
@@ -48,11 +95,12 @@ github-mcp-server http --scope-challenge
 
 When `--scope-challenge` is enabled, requests with insufficient scopes receive a `403 Forbidden` response with a `WWW-Authenticate` header indicating the required scopes.
 
-### Repository deletion and request-state encryption
+### Multi-round-trip mutations and request-state encryption
 
-The `delete_repository` tool uses multi-round-trip elicitation and carries its
-confirmed target through client-held request state. To expose this tool in HTTP
-mode, configure a stable 32-byte encryption key encoded with standard Base64:
+The `delete_repository` and repository automation mutation tools use
+multi-round-trip elicitation and carry the confirmed request through
+client-held request state. To expose these tools in HTTP mode, configure a
+stable 32-byte encryption key encoded with standard Base64:
 
 ```bash
 export GITHUB_MCP_SERVER_MRTR_STATE_KEY="$(openssl rand -base64 32 | tr -d '\n')"
@@ -61,7 +109,7 @@ github-mcp-server http
 
 Use the same key on every replica that may handle a retry. Keep it secret and
 stable during deployments; changing it invalidates confirmations already in
-flight. If the variable is absent, `delete_repository` is not exposed by the
+flight. If the variable is absent, these mutation tools are not exposed by the
 HTTP server. If it is present but malformed, the server refuses to start.
 
 This self-hosted key is independent of keys used by the hosted remote server.
