@@ -1,0 +1,53 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "readOnlyHint": false,
+    "title": "Manage subject subscription"
+  },
+  "description": "Subscribe to or unsubscribe from updates on a specific issue, pull request, or discussion by repository and number. No notification thread is required. GitHub may mute the subject when unsubscribing. Use get_subject_subscription to check the current state.",
+  "inputSchema": {
+    "properties": {
+      "number": {
+        "description": "Issue, pull request, or discussion number",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "owner": {
+        "description": "Repository owner",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string"
+      },
+      "state": {
+        "description": "Use 'subscribed' for all updates or 'unsubscribed' to stop following. GitHub may also mute mentions when unsubscribing.",
+        "enum": [
+          "subscribed",
+          "unsubscribed"
+        ],
+        "type": "string"
+      },
+      "subjectType": {
+        "description": "Type of the subject to subscribe to",
+        "enum": [
+          "issue",
+          "pull_request",
+          "discussion"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "subjectType",
+      "number",
+      "state"
+    ],
+    "type": "object"
+  },
+  "name": "manage_subject_subscription"
+}
