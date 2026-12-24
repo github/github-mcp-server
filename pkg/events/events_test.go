@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -265,6 +266,7 @@ func TestValidateNameHeader(t *testing.T) {
 		{name: "mismatched", values: []string{"toy.other"}},
 		{name: "repeated", values: []string{"toy.ticked", "toy.ticked"}},
 		{name: "undecodable wrapper", values: []string{"=?base64?***?="}},
+		{name: "overlapping delimiters", values: []string{"=?base64?="}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,6 +468,96 @@ func TestMaxAgeAndTruncationAreForwardedToTheBackend(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, got.MaxAge)
 	assert.NotNil(t, got.State)
 	assert.True(t, res.Truncated, "a gap is reported in the result body, never as an error")
+}
+
+func TestMaxAgeIsAppliedWhenZeroAndNeverWraps(t *testing.T) {
+	var got events.PollRequest
+	probe := events.TypedPoller[toyArgs](func(_ context.Context, _ toyArgs, req events.PollRequest) (events.PollResult, error) {
+		got = req
+		return events.PollResult{State: mustJSON(1)}, nil
+	})
+	conn := connect(t, newRegistry(t, events.Backend{Poller: probe}), events.ProtocolVersion)
+	start, err := conn.poll(t, pollParams("a", nil))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		maxAgeMs *int64
+		check    func(t *testing.T, maxAge time.Duration)
+	}{
+		{name: "omitted sets no floor", check: func(t *testing.T, maxAge time.Duration) { assert.Zero(t, maxAge) }},
+		{name: "zero floors replay at now", maxAgeMs: ptr(int64(0)), check: func(t *testing.T, maxAge time.Duration) {
+			assert.Positive(t, maxAge)
+			assert.Less(t, maxAge, time.Millisecond)
+		}},
+		{name: "too large for a duration is capped", maxAgeMs: ptr(int64(18446744073710)), check: func(t *testing.T, maxAge time.Duration) {
+			assert.Equal(t, time.Duration(math.MaxInt64), maxAge)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := pollParams("a", &start.Cursor)
+			params.MaxAgeMs = tc.maxAgeMs
+			_, err := conn.poll(t, params)
+			require.NoError(t, err)
+			tc.check(t, got.MaxAge)
+		})
+	}
+}
+
+// TestALegacyInitializeIsNotServedTheExtension covers a client that asks
+// initialize for 2026-07-28: initialize settles on a legacy revision, so the
+// extension is neither advertised nor served, whatever was requested.
+func TestALegacyInitializeIsNotServedTheExtension(t *testing.T) {
+	total := 0
+	pub := events.NewPublisher(newRegistry(t, events.Backend{Poller: slicePoller{&total}}))
+	opts := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}}
+	pub.DeclareCapability(opts.Capabilities)
+	s := mcp.NewServer(&mcp.Implementation{Name: "events-test", Version: "0.0.1"}, opts)
+	require.NoError(t, pub.Install(s))
+
+	ctx := context.Background()
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ss.Close() })
+	conn, err := clientTransport.Connect(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	call := func(id int64, method string, params any) *jsonrpc.Response {
+		t.Helper()
+		rid, err := jsonrpc.MakeID(float64(id))
+		require.NoError(t, err)
+		require.NoError(t, conn.Write(ctx, &jsonrpc.Request{ID: rid, Method: method, Params: mustJSON(params)}))
+		for {
+			msg, err := conn.Read(ctx)
+			require.NoError(t, err)
+			if resp, ok := msg.(*jsonrpc.Response); ok && resp.ID == rid {
+				return resp
+			}
+		}
+	}
+
+	init := call(1, "initialize", map[string]any{
+		"protocolVersion": events.ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "legacy-client", "version": "1"},
+	})
+	require.NoError(t, init.Error)
+	var result mcp.InitializeResult
+	require.NoError(t, json.Unmarshal(init.Result, &result))
+	require.False(t, events.SupportsProtocol(result.ProtocolVersion), "initialize settles on a legacy revision")
+	assert.NotContains(t, result.Capabilities.Extensions, events.ExtensionID)
+	require.NoError(t, conn.Write(ctx, &jsonrpc.Request{Method: "notifications/initialized", Params: mustJSON(map[string]any{})}))
+
+	list := call(2, events.MethodList, map[string]any{})
+	poll := call(3, events.MethodPoll, map[string]any{"name": "toy.ticked", "arguments": map[string]any{"topic": "a"}})
+	for _, resp := range []*jsonrpc.Response{list, poll} {
+		var rpc *jsonrpc.Error
+		require.ErrorAs(t, resp.Error, &rpc)
+		assert.Equal(t, int64(jsonrpc.CodeMethodNotFound), rpc.Code)
+	}
 }
 
 func TestACursorKeepsItsPositionWhenTheBackendHoldsNoState(t *testing.T) {

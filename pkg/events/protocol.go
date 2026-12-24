@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -135,7 +136,7 @@ func (p *Publisher) handlePoll(ctx context.Context, _ *mcp.ServerSession, params
 		if *params.MaxAgeMs < 0 {
 			return nil, InvalidParams("maxAgeMs must not be negative")
 		}
-		req.MaxAge = time.Duration(*params.MaxAgeMs) * time.Millisecond
+		req.MaxAge = maxAge(*params.MaxAgeMs)
 	}
 	if params.MaxEvents != nil {
 		if *params.MaxEvents < 1 {
@@ -156,6 +157,20 @@ func (p *Publisher) handlePoll(ctx context.Context, _ *mcp.ServerSession, params
 		HasMore:    out.HasMore,
 		NextPollMs: out.NextPoll.Milliseconds(),
 	}, nil
+}
+
+// maxAge converts a non-negative maxAgeMs to the PollRequest.MaxAge that
+// applies it. A value present but zero floors replay at now, so it becomes the
+// smallest positive duration rather than zero, which means no floor. A window
+// too large for a Duration is capped, never wrapped into a short one.
+func maxAge(ms int64) time.Duration {
+	switch {
+	case ms == 0:
+		return time.Nanosecond
+	case ms > math.MaxInt64/int64(time.Millisecond):
+		return math.MaxInt64
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // gateByProtocol confines the extension to the protocol versions it is defined
@@ -234,6 +249,10 @@ func decodeHeaderValue(v string) (string, bool) {
 	if !strings.HasPrefix(v, prefix) || !strings.HasSuffix(v, suffix) {
 		return v, true
 	}
+	// The delimiters overlap in "=?base64?=", which is no wrapper at all.
+	if len(v) < len(prefix)+len(suffix) {
+		return "", false
+	}
 	raw, err := base64.StdEncoding.DecodeString(v[len(prefix) : len(v)-len(suffix)])
 	if err != nil {
 		return "", false
@@ -243,9 +262,12 @@ func decodeHeaderValue(v string) (string, bool) {
 
 // negotiatedVersion resolves the protocol version in force for one request,
 // never from cached connection state alone: a stateless HTTP server records the
-// version in the request context, a 2026-07-28 client puts it in the request's
-// _meta, and only then does the session's initialize result apply. The empty
-// string means unknown, treated as older than the extension's protocol version.
+// version in the request context, and a 2026-07-28 client puts it in the
+// request's _meta. The session's initialize parameters are consulted last, and
+// only for a legacy version: they hold the version the client asked for, and
+// initialize negotiates every request for 2026-07-28 or later down to a legacy
+// one. The empty string means unknown, treated as older than the extension's
+// protocol version.
 func negotiatedVersion(ctx context.Context, meta mcp.Meta, ss *mcp.ServerSession) string {
 	if info, ok := ghcontext.MCPMethod(ctx); ok && info != nil && info.ProtocolVersion != "" {
 		return info.ProtocolVersion
@@ -254,7 +276,7 @@ func negotiatedVersion(ctx context.Context, meta mcp.Meta, ss *mcp.ServerSession
 		return v
 	}
 	if ss != nil {
-		if init := ss.InitializeParams(); init != nil {
+		if init := ss.InitializeParams(); init != nil && !SupportsProtocol(init.ProtocolVersion) {
 			return init.ProtocolVersion
 		}
 	}

@@ -197,7 +197,8 @@ type PollRequest struct {
 	// MaxEvents is the most occurrences to return; always at least one.
 	MaxEvents int
 	// MaxAge, when positive, asks the backend not to replay events older than
-	// this. It is ignored when State is nil.
+	// this. It is ignored when State is nil. A client's maxAgeMs of zero
+	// arrives as the smallest positive duration, so it floors replay at now.
 	MaxAge time.Duration
 }
 
