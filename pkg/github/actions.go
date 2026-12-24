@@ -283,8 +283,11 @@ Use this tool to list workflows in a repository, or list workflow runs, jobs, an
 							},
 							"status": {
 								Type:        "string",
-								Description: "Filter workflow runs to only runs with a specific status",
-								Enum:        []any{"queued", "in_progress", "completed", "requested", "waiting"},
+								Description: "Filter workflow runs to only runs with a specific status or conclusion",
+								Enum: []any{
+									"queued", "in_progress", "completed", "requested", "waiting", "pending",
+									"success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale",
+								},
 							},
 						},
 					},
