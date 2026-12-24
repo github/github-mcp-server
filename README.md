@@ -1257,7 +1257,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `number`: Issue, pull request, or discussion number (integer, required)
   - `owner`: Repository owner (string, required)
   - `repo`: Repository name (string, required)
-  - `state`: subscribed: receive all updates; unsubscribed: only participating or mentions; ignored: receive no notifications (string, required)
+  - `state`: Use 'subscribed' for all updates or 'unsubscribed' to stop following. GitHub may also mute mentions when unsubscribing. (string, required)
   - `subjectType`: Type of the subject to subscribe to (string, required)
 
 - **mark_all_notifications_read** - Mark all notifications as read

@@ -58,8 +58,8 @@ func subjectSubscriptionInputSchema(write bool) *jsonschema.Schema {
 	if write {
 		schema.Properties["state"] = &jsonschema.Schema{
 			Type:        "string",
-			Description: "subscribed: receive all updates; unsubscribed: only participating or mentions; ignored: receive no notifications",
-			Enum:        []any{"subscribed", "unsubscribed", "ignored"},
+			Description: "Use 'subscribed' for all updates or 'unsubscribed' to stop following. GitHub may also mute mentions when unsubscribing.",
+			Enum:        []any{"subscribed", "unsubscribed"},
 		}
 		schema.Required = append(schema.Required, "state")
 	}
@@ -104,7 +104,7 @@ func ManageSubjectSubscription(t translations.TranslationHelperFunc) inventory.S
 		ToolsetMetadataNotifications,
 		mcp.Tool{
 			Name:        "manage_subject_subscription",
-			Description: t("TOOL_MANAGE_SUBJECT_SUBSCRIPTION_DESCRIPTION", "Subscribe, unsubscribe, or ignore a specific issue, pull request, or discussion for the authenticated user by repository and number. Does not require an existing notification thread and does not watch the whole repository. Use get_subject_subscription to check the current state."),
+			Description: t("TOOL_MANAGE_SUBJECT_SUBSCRIPTION_DESCRIPTION", "Subscribe to or unsubscribe from updates on a specific issue, pull request, or discussion by repository and number. No notification thread is required. GitHub may mute the subject when unsubscribing. Use get_subject_subscription to check the current state."),
 			Annotations: &mcp.ToolAnnotations{
 				Title:           t("TOOL_MANAGE_SUBJECT_SUBSCRIPTION_USER_TITLE", "Manage subject subscription"),
 				ReadOnlyHint:    false,
@@ -118,10 +118,14 @@ func ManageSubjectSubscription(t translations.TranslationHelperFunc) inventory.S
 			if err := validateSubjectSubscriptionInput(input.SubjectSubscriptionInput); err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
+			var desiredState githubv4.SubscriptionState
 			switch input.State {
-			case "subscribed", "unsubscribed", "ignored":
+			case "subscribed":
+				desiredState = githubv4.SubscriptionStateSubscribed
+			case "unsubscribed":
+				desiredState = githubv4.SubscriptionStateUnsubscribed
 			default:
-				return utils.NewToolResultError("state must be one of: subscribed, unsubscribed, ignored"), nil, nil
+				return utils.NewToolResultError("state must be subscribed or unsubscribed"), nil, nil
 			}
 			client, err := deps.GetGQLClient(ctx)
 			if err != nil {
@@ -134,7 +138,6 @@ func ManageSubjectSubscription(t translations.TranslationHelperFunc) inventory.S
 			if subject.ID == nil || subject.ID == "" {
 				return utils.NewToolResultError("subscription subject not found"), nil, nil
 			}
-			desiredState := githubv4.SubscriptionState(strings.ToUpper(input.State))
 			if subject.ViewerSubscription != nil && *subject.ViewerSubscription == desiredState {
 				return subjectSubscriptionResult(ctx, deps, input.SubjectSubscriptionInput, subject)
 			}
@@ -160,6 +163,9 @@ func ManageSubjectSubscription(t translations.TranslationHelperFunc) inventory.S
 			updated := mutation.UpdateSubscription.Subscribable
 			if updated.ID != subject.ID || updated.ViewerSubscription == nil {
 				return utils.NewToolResultError("GitHub did not return the requested subject subscription; check its state before retrying"), nil, nil
+			}
+			if desiredState == githubv4.SubscriptionStateUnsubscribed && *updated.ViewerSubscription == githubv4.SubscriptionStateIgnored {
+				return utils.NewToolResultError("GitHub returned ignored instead of unsubscribed. Notifications for this subject may be muted, including mentions. Check get_subject_subscription and do not retry automatically."), nil, nil
 			}
 			if *updated.ViewerSubscription != desiredState {
 				return utils.NewToolResultError(fmt.Sprintf("GitHub returned subscription state %s instead of requested %s; use get_subject_subscription to check its state before retrying", strings.ToLower(string(*updated.ViewerSubscription)), input.State)), nil, nil

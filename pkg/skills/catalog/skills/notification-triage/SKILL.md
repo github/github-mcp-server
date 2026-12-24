@@ -21,9 +21,11 @@ set to `subscribed` or `unsubscribed` as requested. Both tools work without an
 inbox entry or a notification ID. Use the inbox sequence below for existing
 notifications that need triage.
 
-An `unsubscribed` user can still receive notifications from participation or
-mentions. If a change returns an error or a different state, report the actual
-state if known. Check it with `get_subject_subscription` before retrying.
+The write tool accepts no explicit `ignored` request. GitHub can return
+`ignored` after an unsubscribe request, which may also mute mentions. If the
+user needs to keep mention notifications, avoid this write. If the reported
+state differs from the request, tell the user and check it with
+`get_subject_subscription`. Do not retry automatically.
 
 ## Sequence
 

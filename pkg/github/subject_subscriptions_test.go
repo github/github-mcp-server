@@ -86,10 +86,11 @@ func Test_SubjectSubscriptions(t *testing.T) {
 			calls                         int
 		}{
 			{"get_subject_subscription", "", "SUBSCRIBED", "", 1},
+			{"get_subject_subscription", "", "IGNORED", "", 1},
 			{"manage_subject_subscription", "subscribed", "UNSUBSCRIBED", "SUBSCRIBED", 2},
 			{"manage_subject_subscription", "unsubscribed", "SUBSCRIBED", "UNSUBSCRIBED", 2},
-			{"manage_subject_subscription", "ignored", "SUBSCRIBED", "IGNORED", 2},
 			{"manage_subject_subscription", "subscribed", "SUBSCRIBED", "SUBSCRIBED", 1},
+			{"manage_subject_subscription", "unsubscribed", "UNSUBSCRIBED", "UNSUBSCRIBED", 1},
 		} {
 			t.Run(subject.kind+"/"+action.tool+"/"+action.state+"/"+action.current, func(t *testing.T) {
 				tool := subjectSubscriptionTool(t, action.tool)
@@ -105,7 +106,7 @@ func Test_SubjectSubscriptions(t *testing.T) {
 				require.False(t, result.IsError, result)
 				wantState := action.state
 				if wantState == "" {
-					wantState = "subscribed"
+					wantState = strings.ToLower(action.current)
 				}
 				want, err := json.Marshal(map[string]any{
 					"id": "subject-id", "url": "https://github.com/owner/repo/issues/7",
@@ -124,19 +125,17 @@ func Test_SubjectSubscriptions_InvalidArguments(t *testing.T) {
 	for _, name := range []string{"get_subject_subscription", "manage_subject_subscription"} {
 		t.Run(name, func(t *testing.T) {
 			tool := subjectSubscriptionTool(t, name)
-			cases := []struct {
+			type invalidArgument struct {
 				field string
 				value any
-			}{
+			}
+			cases := []invalidArgument{
 				{"owner", ""}, {"repo", ""}, {"number", 0}, {"number", -1},
 				{"number", 1.5}, {"number", 2147483648}, {"subjectType", "repository"},
 				{"subjectType", ""}, {"owner", 9},
 			}
 			if name == "manage_subject_subscription" {
-				cases = append(cases, struct {
-					field string
-					value any
-				}{"state", "watch"})
+				cases = append(cases, invalidArgument{"state", "watch"}, invalidArgument{"state", "ignored"})
 			}
 			for _, tc := range cases {
 				args := map[string]any{"owner": "owner", "repo": "repo", "number": 7, "subjectType": "issue"}
@@ -332,6 +331,39 @@ func Test_SubjectSubscriptions_InvalidMutationResponse(t *testing.T) {
 			assert.Equal(t, 2, calls)
 		})
 	}
+}
+
+func Test_SubjectSubscriptions_UnsubscribeReturnsIgnored(t *testing.T) {
+	t.Parallel()
+	tool := subjectSubscriptionTool(t, "manage_subject_subscription")
+	calls := 0
+	client := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"id":"subject-id","viewerSubscription":"SUBSCRIBED","viewerCanSubscribe":true}}}}`))
+			return
+		}
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, map[string]any{"input": map[string]any{
+			"subscribableId": "subject-id", "state": "UNSUBSCRIBED",
+		}}, body.Variables)
+		_, _ = w.Write([]byte(`{"data":{"updateSubscription":{"subscribable":{"id":"subject-id","viewerSubscription":"IGNORED","viewerCanSubscribe":true}}}}`))
+	})
+	deps := BaseDeps{GQLClient: githubv4.NewClient(client), Obsv: stubExporters()}
+	req := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "number": 7, "subjectType": "issue", "state": "unsubscribed"})
+	result, err := tool.Handler(deps)(ContextWithDeps(t.Context(), deps), &req)
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	assert.Nil(t, result.StructuredContent)
+	message := getErrorResult(t, result).Text
+	assert.Contains(t, message, "ignored")
+	assert.Contains(t, message, "unsubscribed")
+	assert.Contains(t, message, "muted")
+	assert.Contains(t, message, "do not retry")
+	assert.Equal(t, 2, calls)
 }
 
 func Test_SubjectSubscriptions_NullState(t *testing.T) {
