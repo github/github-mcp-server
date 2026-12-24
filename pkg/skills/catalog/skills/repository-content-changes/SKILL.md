@@ -47,9 +47,9 @@ everything; both are covered under confirmation below.
 - **One commit or several?** Group by intent. Files that only make sense together
   belong in one `push_files` call; unrelated changes belong in separate commits with
   separate messages.
-- **A missing `sha` is not a small mistake.** Updating an existing file without it
-  fails, and re-reading to obtain it is one call. Never carry a `sha` over from an
-  earlier read after another write has landed.
+- **A missing `sha` on `create_or_update_file` is not a small mistake.** Updating an
+  existing file with that tool without it fails, and re-reading to obtain it is one
+  call. Never carry a `sha` over from an earlier read after another write has landed.
 - **Fork or branch?** `fork_repository` when you cannot write to the repository at all;
   `create_branch` when you can. Forking something you can already write to creates a
   second copy that will drift.
@@ -106,7 +106,6 @@ The rules that hold everywhere:
   branching fails. The first write must create a file on a branch directly.
 - **A file to be removed is already gone** — report it as already absent rather than
   reporting a removal that did not happen.
-- **A multi-file write fails partway** — report exactly which files landed and which
-  did not, and stop. Do not attempt to reverse it without agreement; a half-applied
-  change that is documented is recoverable, and one that is quietly patched over is
-  not.
+- **A multi-file write fails** — `push_files` publishes its files together, but may
+  create a branch or initialize an empty repository before failing; report verified
+  commits and branch state, then stop and get agreement before reversing changes.

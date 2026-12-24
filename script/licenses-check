@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Check that license files are up to date.
-# This script regenerates the license files and compares them with the committed versions.
+# To check regenerated dependency licenses before committing, stage third-party-licenses.*.md and third-party/ before running this script, which regenerates them and compares the workspace with the index.
 # If there are differences, it exits with an error.
 
 set -e
