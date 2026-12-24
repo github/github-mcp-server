@@ -302,6 +302,11 @@ func TestCompletePath_RequestsTreeForResolvedRef(t *testing.T) {
 			resolved:     map[string]string{},
 			expectedTree: "HEAD",
 		},
+		{
+			name:         "branch with URL delimiter",
+			resolved:     map[string]string{"branch": "fix/issue#123"},
+			expectedTree: "fix/issue#123",
+		},
 	}
 
 	for _, tt := range tests {

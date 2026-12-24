@@ -121,7 +121,7 @@ func GetRepositoryTree(t translations.TranslationHelperFunc) inventory.ServerToo
 			}
 
 			// Get the tree using the GitHub Git Tree API
-			tree, resp, err := client.Git.GetTree(ctx, owner, repo, treeSHA, recursive)
+			tree, resp, err := client.Git.GetTree(ctx, owner, repo, escapeGitTreeish(treeSHA), recursive)
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					"failed to get repository tree",

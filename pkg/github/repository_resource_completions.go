@@ -272,7 +272,7 @@ func completePath(ctx context.Context, client *github.Client, resolved map[strin
 	}
 
 	// Get the tree for the ref (recursive)
-	tree, _, err := client.Git.GetTree(ctx, owner, repo, refVal, true)
+	tree, _, err := client.Git.GetTree(ctx, owner, repo, escapeGitTreeish(refVal), true)
 	if err != nil || tree == nil {
 		return nil, errors.New("failed to get file tree")
 	}
