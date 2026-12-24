@@ -65,6 +65,15 @@ most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
 fails these checks fall back to the existing behavior or an error; media (LFS)
 hosts are not supported.
 
+For requests that opted in (flag enabled and the client declared the download
+capability), `get_file_contents` never puts a Contents API `download_url` in
+model-visible output in any repository: directory listings omit `download_url`
+from every entry (including when selected through `fields`), and a file of 1 MiB
+or more for which no download target can be issued returns a message and a
+resource link, without the URL, so it can still be read through
+`resources/read`. Without the flag or the capability, directory listings and the
+large-file message are unchanged and still contain the temporary URL.
+
 The private download URL is a bearer capability. GitHub checks the requester's
 access when the URL is issued and again when it is fetched, but anyone holding
 the URL can fetch the file until it expires, and the server cannot verify who
