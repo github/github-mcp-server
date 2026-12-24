@@ -226,13 +226,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(invToUse.WithFeatureState(r.Context()))
 
 	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, &github.MCPServerConfig{
-		Version:           h.config.Version,
-		IconBaseURL:       h.iconBaseURL(r),
-		Translator:        h.t,
-		ContentWindowSize: h.config.ContentWindowSize,
-		Logger:            h.logger,
-		LogToolCalls:      h.config.LogToolCalls,
-		RepoAccessTTL:     h.config.RepoAccessCacheTTL,
+		Version:                  h.config.Version,
+		IconBaseURL:              h.iconBaseURL(r),
+		Translator:               h.t,
+		DefaultToolTitleLanguage: h.config.defaultToolTitleLanguage,
+		ContentWindowSize:        h.config.ContentWindowSize,
+		Logger:                   h.logger,
+		LogToolCalls:             h.config.LogToolCalls,
+		RepoAccessTTL:            h.config.RepoAccessCacheTTL,
 		// Capabilities (no list-changed advertising) are set by NewMCPServer;
 		// here we only supply the remote-specific schema cache.
 		ServerOptions: []github.MCPServerOption{

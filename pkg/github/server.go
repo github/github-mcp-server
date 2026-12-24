@@ -49,6 +49,9 @@ type MCPServerConfig struct {
 	// Translator provides translated text for the server tooling
 	Translator translations.TranslationHelperFunc
 
+	// DefaultToolTitleLanguage identifies the static language of the configured translator.
+	DefaultToolTitleLanguage string
+
 	// Content window size
 	ContentWindowSize int
 
@@ -159,7 +162,9 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		publisher.DeclareCapability(serverOpts.Capabilities)
 	}
 
-	ghServer := newServer(ctx, cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), serverOpts)
+	defaultLanguage := translations.DefaultToolTitleLanguage(cfg.DefaultToolTitleLanguage, true)
+	implementation := newServerImplementation(ctx, cfg.Version, cfg.Translator("SERVER_NAME", "github-mcp-server"), cfg.Translator("SERVER_TITLE", "GitHub MCP Server"), defaultLanguage)
+	ghServer := mcp.NewServer(implementation, serverOpts)
 	if publisher != nil {
 		if err := publisher.Install(ghServer); err != nil {
 			return nil, fmt.Errorf("install skills extension: %w", err)
@@ -185,6 +190,7 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 	// Middleware order matters: the error context wrapper is applied last so it
 	// runs first and can observe errors from every inner middleware.
 	ghServer.AddReceivingMiddleware(middleware...)
+	ghServer.AddReceivingMiddleware(discoveryLanguageMiddleware(defaultLanguage, implementation))
 	ghServer.AddReceivingMiddleware(injectFeatureStateMiddleware(inv))
 	ghServer.AddReceivingMiddleware(InjectDepsMiddleware(deps))
 	ghServer.AddReceivingMiddleware(addGitHubAPIErrorToContext)
@@ -240,14 +246,10 @@ func addGitHubAPIErrorToContext(next mcp.MethodHandler) mcp.MethodHandler {
 // name, display title, and options. If name or title are empty the defaults
 // "github-mcp-server" and "GitHub MCP Server" are used.
 func NewServer(version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
-	return newServer(context.Background(), version, name, title, opts)
+	return mcp.NewServer(newServerImplementation(context.Background(), version, name, title, "en"), opts)
 }
 
-func newServer(ctx context.Context, version, name, title string, opts *mcp.ServerOptions) *mcp.Server {
-	if opts == nil {
-		opts = &mcp.ServerOptions{}
-	}
-
+func newServerImplementation(ctx context.Context, version, name, title, language string) *mcp.Implementation {
 	if name == "" {
 		name = "github-mcp-server"
 	}
@@ -255,15 +257,13 @@ func newServer(ctx context.Context, version, name, title string, opts *mcp.Serve
 		title = "GitHub MCP Server"
 	}
 
-	// Create a new MCP server
-	s := mcp.NewServer(&mcp.Implementation{
-		Name:    name,
-		Title:   title,
-		Version: version,
-		Icons:   octicons.Resolve(ctx, octicons.Icons("mark-github")),
-	}, opts)
-
-	return s
+	return &mcp.Implementation{
+		Name:        name,
+		Title:       title,
+		Description: discoveryServerDescription(language),
+		Version:     version,
+		Icons:       octicons.Resolve(ctx, octicons.Icons("mark-github")),
+	}
 }
 
 func CompletionsHandler(getClient GetClientFn) func(ctx context.Context, req *mcp.CompleteRequest) (*mcp.CompleteResult, error) {

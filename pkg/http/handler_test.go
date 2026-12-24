@@ -96,6 +96,121 @@ func TestDefaultInventoryFactoryReusesSchemaDefinitions(t *testing.T) {
 	}
 }
 
+func TestHTTPDiscoveryLanguage(t *testing.T) {
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+	handler := NewHTTPMcpHandler(
+		t.Context(),
+		&ServerConfig{Version: "test", EnabledTools: []string{"get_me"}},
+		github.BaseDeps{},
+		translations.NullTranslationHelper,
+		slog.Default(),
+		apiHost,
+		WithScopeFetcher(allScopesFetcher{}),
+	)
+	router := chi.NewRouter()
+	handler.RegisterMiddleware(router)
+	handler.RegisterRoutes(router)
+
+	for _, tt := range []struct {
+		name        string
+		method      string
+		preference  string
+		header      []string
+		language    string
+		title       string
+		wantPrivate bool
+		mismatch    bool
+	}{
+		{name: "folded repeated fields", preference: "fr-CA, es;q=0.5", header: []string{" \tfr-CA\t", " es;q=0.5 "}, language: "fr", title: "Obtenir mon profil utilisateur"},
+		{name: "mismatch", preference: "fr-CA, es;q=0.5", header: []string{"fr-CA", "es;q=0.7"}, mismatch: true},
+		{name: "canonical only", preference: "es", language: "es", title: "Obtener mi perfil de usuario", wantPrivate: true},
+		{name: "bare header", header: []string{"fr"}, title: "Get my user profile"},
+		{name: "omitted", title: "Get my user profile"},
+		{name: "server discovery", method: "server/discover", preference: "es", header: []string{"es"}, language: "es"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			method := tt.method
+			if method == "" {
+				method = "tools/list"
+			}
+			meta := map[string]any{
+				"io.modelcontextprotocol/protocolVersion":    inventory.ProtocolVersionMultiRoundTrip,
+				"io.modelcontextprotocol/clientInfo":         map[string]string{"name": "test", "version": "1"},
+				"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			}
+			if tt.preference != "" {
+				meta["io.modelcontextprotocol/acceptLanguage"] = tt.preference
+			}
+			body, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": 1, "method": method, "params": map[string]any{"_meta": meta},
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+			req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+			req.Header.Set(headers.AcceptHeader, headers.ContentTypeJSON+", "+headers.ContentTypeEventStream)
+			req.Header.Set(headers.MCPMethodHeader, method)
+			req.Header.Set(headers.MCPProtocolVersionHeader, inventory.ProtocolVersionMultiRoundTrip)
+			req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+			for _, line := range tt.header {
+				req.Header.Add("Accept-Language", line)
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			if tt.mismatch {
+				require.Equal(t, http.StatusBadRequest, response.Code)
+				var rpc struct{ Error *jsonrpc.Error }
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &rpc))
+				require.NotNil(t, rpc.Error)
+				require.EqualValues(t, -32020, rpc.Error.Code)
+				return
+			}
+
+			require.Equal(t, http.StatusOK, response.Code)
+			require.Contains(t, strings.ToLower(strings.Join(response.Header().Values("Vary"), ",")), "accept-language")
+			if tt.wantPrivate {
+				require.Regexp(t, `(?i)\b(private|no-store)\b`, strings.Join(response.Header().Values("Cache-Control"), ", "))
+			}
+			responseBody := response.Body.String()
+			if strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
+				for line := range strings.SplitSeq(responseBody, "\n") {
+					if data, ok := strings.CutPrefix(line, "data: "); ok {
+						responseBody = data
+						break
+					}
+				}
+			} else {
+				require.Equal(t, tt.language, response.Header().Get("Content-Language"))
+			}
+			var rpc struct{ Result *mcp.ListToolsResult }
+			require.NoError(t, json.Unmarshal([]byte(responseBody), &rpc))
+			require.NotNil(t, rpc.Result)
+			if tt.language == "" {
+				require.NotContains(t, rpc.Result.Meta, "io.modelcontextprotocol/contentLanguage")
+			} else {
+				require.Equal(t, tt.language, rpc.Result.Meta["io.modelcontextprotocol/contentLanguage"])
+			}
+			serverInfo, ok := rpc.Result.Meta[mcp.MetaKeyServerInfo].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "github-mcp-server", serverInfo["name"])
+			if tt.language == "es" {
+				require.Equal(t, "Usa las herramientas de GitHub para trabajar con repositorios, issues, pull requests y más.", serverInfo["description"])
+			}
+			if method == "server/discover" {
+				return
+			}
+			for _, tool := range rpc.Result.Tools {
+				if tool.Name == "get_me" {
+					require.NotNil(t, tool.Annotations)
+					require.Equal(t, tt.title, tool.Annotations.Title)
+					return
+				}
+			}
+			t.Fatal("get_me missing from discovery response")
+		})
+	}
+}
+
 func mockToolWithFeatureFlag(name, toolsetID string, readOnly bool, enableFlag, disableFlag inventory.FeatureFlag) inventory.ServerTool {
 	tool := mockTool(name, toolsetID, readOnly)
 	features := make([]inventory.FeatureFlag, 0, 2)

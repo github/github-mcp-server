@@ -167,12 +167,8 @@ var localizedToolTitles = map[string]localizedToolTitle{
 // titles when enabled. The base translator remains responsible for per-key
 // overrides.
 func WithToolTitleLanguage(t TranslationHelperFunc, language string, enabled bool) TranslationHelperFunc {
-	if !enabled {
-		return t
-	}
-
-	language = strings.ToLower(strings.TrimSpace(language))
-	if language != "es" && language != "fr" {
+	language = DefaultToolTitleLanguage(language, enabled)
+	if language == "en" {
 		return t
 	}
 
@@ -190,6 +186,17 @@ func WithToolTitleLanguage(t TranslationHelperFunc, language string, enabled boo
 				defaultValue = title.fr
 			}
 		}
+
 		return t(key, defaultValue)
 	}
+}
+
+// DefaultToolTitleLanguage resolves the configured language pack or English
+// when no supported static pack is enabled.
+func DefaultToolTitleLanguage(language string, enabled bool) string {
+	language = strings.ToLower(strings.TrimSpace(language))
+	if enabled && (language == "es" || language == "fr") {
+		return language
+	}
+	return "en"
 }
