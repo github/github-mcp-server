@@ -22,6 +22,9 @@ A run completes once per attempt, so a rerun reports again with a higher
 `run_attempt` and a new `eventId`. Payloads carry identifiers and outcomes
 only, never titles, branch names or actors.
 
+Repository-wide watches (runs or dispatches without `run_id`, and
+`actions.deployment.created`) also require `actions_list`.
+
 ## Polling and limits
 
 The REST requests use the caller's token. GitHub enforces the corresponding

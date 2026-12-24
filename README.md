@@ -100,7 +100,7 @@ Alternatively, to manually configure VS Code, choose the appropriate JSON block 
 - **[OpenCode](/docs/installation-guides/install-opencode.md)** - Installation guide for the OpenCode terminal agent
 - **[Windsurf](/docs/installation-guides/install-windsurf.md)** - Installation guide for Windsurf IDE
 - **[Zed](/docs/installation-guides/install-zed.md)** - Installation guide for Zed editor
-- **[Rovo Dev CLI](/docs/installation-guides/install-rovo-dev-cli.md)** - Installation guide for Rovo Dev CLI
+- **[Rovo CLI](/docs/installation-guides/install-rovo-dev-cli.md)** - Installation guide for Atlassian Rovo CLI
 
 > **Note:** Each MCP host application needs to configure a GitHub App or OAuth App to support remote access via OAuth. Any host application that supports remote MCP servers should support the remote GitHub server with PAT authentication. Configuration details and support levels vary by host. Make sure to refer to the host application's documentation for more info.
 
@@ -804,6 +804,13 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - **OAuth Challenge Scopes**: `read:org`
   - `user`: Username to get teams for. If not provided, uses the authenticated user. (string, optional)
 
+- **list_team_repositories** - List team repositories
+  - **OAuth Challenge Scopes**: `read:org`
+  - `org`: Organization login (owner) that contains the team. (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `team_slug`: Team slug (string, required)
+
 - **ui_get** - Get UI data
   - **OAuth Challenge Scopes**: `repo`, `read:org`
   - `method`: The type of data to fetch (string, required)
@@ -947,6 +954,21 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 
 - **get_gist** - Get Gist Content
   - `gist_id`: The ID of the gist (string, required)
+
+- **list_gist_comments** - List gist comments
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_commits** - List gist revisions
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+
+- **list_gist_forks** - List gist forks
+  - `gist_id`: The ID of the gist (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
 
 - **list_gists** - List Gists
   - `page`: Page number for pagination (min 1) (number, optional)
@@ -1256,6 +1278,20 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 <details>
 
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="pkg/octicons/icons/organization-dark.png"><source media="(prefers-color-scheme: light)" srcset="pkg/octicons/icons/organization-light.png"><img src="pkg/octicons/icons/organization-light.png" width="20" height="20" alt="organization"></picture> Organizations</summary>
+
+- **list_my_org_memberships** - List my organization memberships
+  - **OAuth Challenge Scopes**: `read:org`
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `state`: Only memberships in this state: 'active', or 'pending' for invitations the user has not accepted. Both by default. (string, optional)
+
+- **list_org_members** - List organization members
+  - **OAuth Challenge Scopes**: `read:org`
+  - `org`: Organization login (string, required)
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
+  - `role`: Filter active members by role: 'admin' (owners), 'member' (non-owners) or 'all' (default). Members are then reported with that role; with 'all' no role is reported. Ignored for pending invitations. (string, optional)
+  - `state`: 'active' lists the members (default). 'pending' lists invitations that have not been accepted, which only organization owners can read. (string, optional)
 
 - **search_orgs** - Search organizations
   - **OAuth Challenge Scopes**: `read:org`
@@ -1709,6 +1745,10 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 <details>
 
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="pkg/octicons/icons/star-dark.png"><source media="(prefers-color-scheme: light)" srcset="pkg/octicons/icons/star-light.png"><img src="pkg/octicons/icons/star-light.png" width="20" height="20" alt="star"></picture> Stargazers</summary>
+
+- **list_starred_gists** - List starred gists
+  - `page`: Page number for pagination (min 1) (number, optional)
+  - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
 
 - **list_starred_repositories** - List starred repositories
   - **OAuth Challenge Scopes**: `repo`

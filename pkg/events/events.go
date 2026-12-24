@@ -197,7 +197,8 @@ type PollRequest struct {
 	// MaxEvents is the most occurrences to return; always at least one.
 	MaxEvents int
 	// MaxAge, when positive, asks the backend not to replay events older than
-	// this. It is ignored when State is nil.
+	// this. It is ignored when State is nil. A client's maxAgeMs of zero
+	// arrives as the smallest positive duration, so it floors replay at now.
 	MaxAge time.Duration
 }
 
@@ -213,9 +214,19 @@ type PollResult struct {
 	Truncated bool
 	// HasMore reports that more events are available now.
 	HasMore bool
-	// NextPoll recommends how long to wait before the next poll. Ignored when
-	// HasMore is set; zero means DefaultNextPoll.
+	// NextPoll recommends how long to wait before the next poll. Zero means
+	// at once when HasMore is set and DefaultNextPoll otherwise. A positive
+	// value, such as an upstream's requested interval, also holds back a
+	// backlog: the client is told to wait it out instead of draining, so a
+	// source whose backlog needs no further upstream request leaves it zero.
 	NextPoll time.Duration
+	// Paced reports that a positive NextPoll is only the backend's own pace,
+	// chosen to bound what polling costs, rather than an interval its upstream
+	// asked for, such as X-Poll-Interval or a rate limit's retry. A backlog is
+	// then drained at once, and a poller told of changes some other way, such
+	// as by webhook forwarding, may read sooner; otherwise it waits NextPoll
+	// out.
+	Paced bool
 }
 
 // Poller answers polls for a subscription. A poll must return promptly: it

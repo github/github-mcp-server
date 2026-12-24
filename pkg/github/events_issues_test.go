@@ -24,9 +24,9 @@ func TestIssueLifecycleChangedWireFormat(t *testing.T) {
 		data IssueLifecycleChangedData
 		json string
 	}{
-		{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionClosed}, `{"issue_number":7,"action":"closed"}`},
-		{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionLabeled, Label: "bug"}, `{"issue_number":7,"action":"labeled","label":"bug"}`},
-		{IssueLifecycleChangedData{IssueNumber: 7, Action: IssueActionAssigned, AssigneeID: 99}, `{"issue_number":7,"action":"assigned","assignee_id":99}`},
+		{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionClosed}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"closed"}`},
+		{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionLabeled, Label: "bug"}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"labeled","label":"bug"}`},
+		{IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 70, Action: IssueActionAssigned, AssigneeID: 99}, `{"owner":"fixture","repo":"widgets","issue_number":7,"issue_id":70,"action":"assigned","assignee_id":99}`},
 	} {
 		occurrence := NewIssueLifecycleChangedOccurrence(555, tc.data, eventsTestEpoch)
 		assert.Equal(t, "555", occurrence.EventID, "the event ID is the decimal GitHub issue event ID")
@@ -50,6 +50,8 @@ func TestIssueLifecycleChangedSubscriptionArguments(t *testing.T) {
 		{"issue fractional number", `{"owner":"o","repo":"r","issue_number":1.5}`, false},
 		{"issue without owner", `{"repo":"r","issue_number":3}`, false},
 		{"issue no arguments", ``, false},
+		{"repository without an issue number", `{"owner":"o","repo":"r"}`, true},
+		{"negative issue number", `{"owner":"o","repo":"r","issue_number":-1}`, false},
 	})
 
 	a, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"o","repo":"r","issue_number":3}`))
@@ -73,7 +75,7 @@ func TestIssueLifecycleReportsEveryTransitionAcrossPages(t *testing.T) {
 		issueEvent(3, "closed"),
 		issueEvent(4, "reopened"),
 		issueEvent(5, "closed"),
-		issueEvent(6, "locked"),
+		issueEvent(6, "subscribed"),
 		issueEvent(7, "labeled", withLabel("needs-info")),
 		issueEvent(8, "unlabeled", withLabel("needs-info")),
 		issueEvent(9, "assigned", withAssignee(77)),
@@ -89,14 +91,20 @@ func TestIssueLifecycleReportsEveryTransitionAcrossPages(t *testing.T) {
 		assert.Equal(t, EventIssueLifecycleChange, o.Name)
 		data = append(data, o.Data.(IssueLifecycleChangedData))
 	}
+	issue := IssueLifecycleChangedData{Owner: "fixture", Repo: "widgets", IssueNumber: 7, IssueID: 1007}
+	expect := func(mod func(*IssueLifecycleChangedData)) IssueLifecycleChangedData {
+		d := issue
+		mod(&d)
+		return d
+	}
 	assert.Equal(t, []IssueLifecycleChangedData{
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "reopened"},
-		{IssueNumber: 7, Action: "closed"},
-		{IssueNumber: 7, Action: "labeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "unlabeled", Label: "needs-info"},
-		{IssueNumber: 7, Action: "assigned", AssigneeID: 77},
-		{IssueNumber: 7, Action: "unassigned", AssigneeID: 77},
+		expect(func(d *IssueLifecycleChangedData) { d.Action = "closed" }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action = "reopened" }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action = "closed" }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action, d.Label = "labeled", "needs-info" }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action, d.Label = "unlabeled", "needs-info" }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action, d.AssigneeID = "assigned", 77 }),
+		expect(func(d *IssueLifecycleChangedData) { d.Action, d.AssigneeID = "unassigned", 77 }),
 	}, data)
 	assert.Equal(t, eventsTestEpoch.Add(3*time.Minute), out.Events[0].Timestamp)
 
@@ -181,7 +189,7 @@ func TestIssueLifecycleHonoursMaxEvents(t *testing.T) {
 	api.setIssue(3, false)
 	sub := subscribe(t, reg, EventIssueLifecycleChange, issueArgs(3))
 	api.addIssueEvents(3,
-		issueEvent(1, "closed"), issueEvent(2, "locked"), issueEvent(3, "reopened"),
+		issueEvent(1, "closed"), issueEvent(2, "subscribed"), issueEvent(3, "reopened"),
 		issueEvent(4, "closed"), issueEvent(5, "reopened"), issueEvent(6, "closed"))
 
 	out := sub.poll(4, 0)
@@ -241,7 +249,7 @@ func TestIssueLifecycleRecoversWhenEarlierEventsDisappear(t *testing.T) {
 	assert.False(t, out.Truncated)
 }
 
-func TestIssueLifecycleReportsAnUnreconcilablePositionAsAGap(t *testing.T) {
+func TestIssueLifecycleContinuesAWalkBackThatTheBudgetEndedAtOnce(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	api.setIssue(9, false, issueEvent(1, "closed"))
@@ -250,10 +258,21 @@ func TestIssueLifecycleReportsAnUnreconcilablePositionAsAGap(t *testing.T) {
 	sub, err := IssueLifecycleChangedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets","issue_number":9}`))
 	require.NoError(t, err)
 
+	// The position names a page far beyond the history. Nothing is known to be
+	// lost, so the walk is not reported as a gap but goes on at the next poll,
+	// which is due at once, until the position is reconciled.
 	res, err := poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":1,"p":40}`), MaxEvents: 10})
 	require.NoError(t, err)
-	assert.True(t, res.Truncated)
+	assert.True(t, res.HasMore)
+	assert.False(t, res.Truncated)
 	assert.Empty(t, res.Events)
+	for polls := 0; res.HasMore; polls++ {
+		require.Less(t, polls, 20, "the walk back ends")
+		res, err = poller.Poll(context.Background(), sub, events.PollRequest{State: res.State, MaxEvents: 10})
+		require.NoError(t, err)
+		assert.False(t, res.Truncated)
+		assert.Empty(t, res.Events)
+	}
 
 	_, err = poller.Poll(context.Background(), sub, events.PollRequest{State: json.RawMessage(`{"i":-3,"p":1}`), MaxEvents: 10})
 	code, _ := rpcCode(t, err)
@@ -316,7 +335,7 @@ func TestEventsEndToEndOverMCP(t *testing.T) {
 	res := call(&first.Cursor)
 	require.Len(t, res.Events, 3)
 	assert.Equal(t, []string{"2", "3", "4"}, ids(res.Events))
-	assert.Equal(t, map[string]any{"issue_number": float64(7), "action": "closed"}, res.Events[0].Data)
+	assert.Equal(t, map[string]any{"owner": "fixture", "repo": "widgets", "issue_number": float64(7), "issue_id": float64(1007), "action": "closed"}, res.Events[0].Data)
 	assert.Equal(t, int64(30000), res.NextPollMs)
 
 	// An event this connection does not offer cannot be polled.
@@ -350,7 +369,7 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 			out := events.PollResult{State: json.RawMessage(`1`)}
 			if string(req.State) == "0" {
 				out.Events = append(out.Events, NewIssueLifecycleChangedOccurrence(3,
-					IssueLifecycleChangedData{IssueNumber: args.IssueNumber, Action: IssueActionClosed}, eventsTestEpoch.Add(3*time.Minute)))
+					IssueLifecycleChangedData{Owner: args.Owner, Repo: args.Repo, IssueNumber: args.IssueNumber, IssueID: 1007, Action: IssueActionClosed}, eventsTestEpoch.Add(3*time.Minute)))
 			}
 			delivered = out.Events
 			return out, nil
@@ -391,4 +410,25 @@ func TestEventBackendsCanBeSwapped(t *testing.T) {
 	swappedJSON, err := json.Marshal(swappedEvents.Events)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(restJSON), string(swappedJSON))
+}
+
+func TestWatchingAWholeRepositoryOfIssuesNeedsTheListingTool(t *testing.T) {
+	t.Parallel()
+	api, client := newScriptedIssueAPI(t)
+	api.scriptIssue(7)
+	reg, err := NewEventsRegistry(
+		RESTEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil }),
+		EventAccess{ToolConfigured: func(name string) bool { return name != "list_issues" }},
+	)
+	require.NoError(t, err)
+
+	repository := &eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueRepoArgs()}
+	_, err = repository.pollErr(0, 0)
+	code, _ := rpcCode(t, err)
+	assert.Equal(t, int64(jsonrpc.CodeInvalidParams), code)
+	assert.Empty(t, api.take(), "a refused subscription reads nothing")
+
+	single := &eventsSubscription{t: t, reg: reg, name: EventIssueLifecycleChange, args: issueArgs(7)}
+	_, err = single.pollErr(0, 0)
+	require.NoError(t, err, "one issue needs only the reader")
 }

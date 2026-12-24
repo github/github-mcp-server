@@ -32,6 +32,8 @@ type WorkflowRunCompletedArgs struct {
 	RunID int64  `json:"run_id,omitempty"`
 }
 
+func (a WorkflowRunCompletedArgs) listsRepository() bool { return a.RunID == 0 }
+
 // WorkflowRunCompletedData identifies the attempt and its outcome without
 // including workflow names, branches, commit messages or actors.
 type WorkflowRunCompletedData struct {
@@ -74,6 +76,8 @@ type ActionsEventArgs struct {
 func (a ActionsEventArgs) id() int64 {
 	return cmp.Or(a.JobID, a.CheckRunID, a.CheckSuiteID, a.DeploymentID)
 }
+
+func (a ActionsEventArgs) listsRepository() bool { return a.id() == 0 }
 
 // ActionsStatusData reports only the state of a job, check run or check suite.
 type ActionsStatusData struct {

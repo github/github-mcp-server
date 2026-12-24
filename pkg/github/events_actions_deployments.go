@@ -63,6 +63,7 @@ scan:
 		} else {
 			state.Interval = max(state.Interval, read.Interval)
 			result.NextPoll = max(result.NextPoll, read.interval())
+			result.Paced = state.Interval == 0
 		}
 		for _, record := range batch {
 			if record.ID <= 0 || (args.DeploymentID != 0 && record.State == "") {

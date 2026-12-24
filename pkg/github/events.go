@@ -75,9 +75,27 @@ type eventDefinition struct {
 	contract *events.Contract
 	// reader is the tool whose availability gates the event.
 	reader string
+	// lister, when set, is the tool that lists what a subscription watching a
+	// whole repository reads: one whose arguments implement
+	// repositoryListing and report it. Where it is not available such
+	// subscriptions are refused, while the event and its subscriptions to
+	// single items stay available; their polls are challenged for its scopes.
+	lister string
 	// withheldInLockdown keeps the event from connections in lockdown mode,
 	// whose reads of the same data are restricted.
 	withheldInLockdown bool
+}
+
+// repositoryListing is implemented by subscription arguments that can watch a
+// whole repository rather than one item in it, which is what the event
+// definition's lister tool lists.
+type repositoryListing interface {
+	listsRepository() bool
+}
+
+func listsRepository(arguments any) bool {
+	l, ok := arguments.(repositoryListing)
+	return ok && l.listsRepository()
 }
 
 // eventArea is one area's contribution to the events extension: its event
@@ -144,17 +162,76 @@ type EventAccess struct {
 // NewEventsRegistry registers the events the connection may read and for which
 // a backend is supplied.
 func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Registry, error) {
+	return registeredEvents.registry(backends, access)
+}
+
+func (c *eventCatalog) registry(backends EventBackends, access EventAccess) (*events.Registry, error) {
 	registry := events.NewRegistry()
-	for _, def := range registeredEvents.definitions {
+	for _, def := range c.definitions {
 		backend, ok := backends[def.contract.Definition.Name]
 		if !ok || !access.ToolConfigured(def.reader) || (def.withheldInLockdown && access.Lockdown) {
 			continue
+		}
+		if def.lister != "" && !access.ToolConfigured(def.lister) && backend.Poller != nil {
+			backend.Poller = unlistedPoller{lister: def.lister, poller: backend.Poller}
 		}
 		if err := registry.Register(def.contract, backend); err != nil {
 			return nil, err
 		}
 	}
 	return registry, nil
+}
+
+// unlistedPoller refuses subscriptions that watch a whole repository, for a
+// connection without the tool that lists what they read.
+type unlistedPoller struct {
+	lister string
+	poller events.Poller
+}
+
+// Poll implements events.Poller.
+func (p unlistedPoller) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	if listsRepository(sub.Arguments) {
+		return events.PollResult{}, events.InvalidParams("watching a whole repository needs the %s tool, which this connection does not have; name a single item instead", p.lister)
+	}
+	return p.poller.Poll(ctx, sub, req)
+}
+
+// EventReader returns the tool whose scope policy a poll of the named event
+// with these arguments is held to: the event's lister for a subscription that
+// watches a whole repository, and its reader otherwise. Arguments the event
+// does not accept are left to its reader, and the poll reports them.
+func EventReader(name string, arguments json.RawMessage) (string, bool) {
+	return registeredEvents.reader(name, arguments)
+}
+
+func (c *eventCatalog) reader(name string, arguments json.RawMessage) (string, bool) {
+	for _, def := range c.definitions {
+		if def.contract.Definition.Name != name {
+			continue
+		}
+		if def.lister != "" {
+			if sub, err := def.contract.Subscribe(arguments); err == nil && listsRepository(sub.Arguments) {
+				return def.lister, true
+			}
+		}
+		return def.reader, true
+	}
+	return "", false
+}
+
+// ValidateEventParamHeaders checks the Mcp-Param-* headers of an events/poll
+// against its arguments, as events.ValidateParamHeaders describes, using the
+// named event's contract. It needs no connection, so an HTTP front end can
+// check a poll before serving it. An unknown event is left for the poll to
+// report.
+func ValidateEventParamHeaders(header http.Header, name string, arguments json.RawMessage) error {
+	for _, def := range registeredEvents.definitions {
+		if def.contract.Definition.Name == name {
+			return events.ValidateParamHeaders(header, def.contract.Definition.InputSchema, arguments)
+		}
+	}
+	return nil
 }
 
 // EventsEnabled reports whether the events extension is served to a connection
@@ -191,6 +268,9 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	if cfg.EventForwarding != nil {
 		backends = cfg.EventForwarding.Wrap(backends)
 	}
+	if cfg.EventAuthorization != nil {
+		backends = authorizeEventPolls(backends, cfg.EventAuthorization)
+	}
 	registry, err := NewEventsRegistry(backends, EventAccess{
 		ToolConfigured: func(name string) bool { return configured[name] },
 		Lockdown:       deps.GetFlags(ctx).LockdownMode,
@@ -205,9 +285,36 @@ func eventsPublisher(ctx context.Context, cfg *MCPServerConfig, deps ToolDepende
 	return publisher, nil
 }
 
+// authorizeEventPolls returns backends whose pollers run authorize first, so
+// no backend, forwarded or not, reads before it succeeds.
+func authorizeEventPolls(backends EventBackends, authorize func(ctx context.Context) error) EventBackends {
+	wrapped := make(EventBackends, len(backends))
+	for name, backend := range backends {
+		if backend.Poller != nil {
+			backend.Poller = authorizedPoller{authorize: authorize, poller: backend.Poller}
+		}
+		wrapped[name] = backend
+	}
+	return wrapped
+}
+
+type authorizedPoller struct {
+	authorize func(ctx context.Context) error
+	poller    events.Poller
+}
+
+// Poll implements events.Poller.
+func (p authorizedPoller) Poll(ctx context.Context, sub events.Subscription, req events.PollRequest) (events.PollResult, error) {
+	if err := p.authorize(ctx); err != nil {
+		return events.PollResult{}, err
+	}
+	return p.poller.Poll(ctx, sub, req)
+}
+
 // eventsAPIError translates a GitHub API failure into the extension's errors:
-// a missing or inaccessible target is NotFound, a refusal is Forbidden, and
-// rate limiting is ResourceExhausted. Anything else is an internal error.
+// a missing, removed or inaccessible target is NotFound, a refusal is
+// Forbidden, and rate limiting is ResourceExhausted. Anything else is an
+// internal error.
 func eventsAPIError(operation, target string, resp *gogithub.Response, err error) error {
 	var rateLimit *gogithub.RateLimitError
 	var secondaryLimit *gogithub.AbuseRateLimitError
@@ -219,7 +326,7 @@ func eventsAPIError(operation, target string, resp *gogithub.Response, err error
 	}
 	if resp != nil && resp.Response != nil {
 		switch resp.StatusCode {
-		case http.StatusNotFound:
+		case http.StatusNotFound, http.StatusGone:
 			return events.NotFound("subscription", target+" not found or not accessible")
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return events.Forbidden("access to the " + target + " was denied")

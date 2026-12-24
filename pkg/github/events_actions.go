@@ -16,17 +16,17 @@ import (
 func init() {
 	registerEventArea(eventArea{
 		definitions: []eventDefinition{
-			{contract: WorkflowRunRequestedContract, reader: "actions_get"},
-			{contract: WorkflowRunInProgressContract, reader: "actions_get"},
-			{contract: WorkflowRunCompletedContract, reader: "actions_get"},
-			{contract: WorkflowDispatchCompletedContract, reader: "actions_get"},
+			{contract: WorkflowRunRequestedContract, reader: "actions_get", lister: "actions_list"},
+			{contract: WorkflowRunInProgressContract, reader: "actions_get", lister: "actions_list"},
+			{contract: WorkflowRunCompletedContract, reader: "actions_get", lister: "actions_list"},
+			{contract: WorkflowDispatchCompletedContract, reader: "actions_get", lister: "actions_list"},
 			{contract: WorkflowJobQueuedContract, reader: "actions_get"},
 			{contract: WorkflowJobWaitingContract, reader: "actions_get"},
 			{contract: WorkflowJobInProgressContract, reader: "actions_get"},
 			{contract: WorkflowJobCompletedContract, reader: "actions_get"},
 			{contract: CheckRunChangedContract, reader: "actions_get"},
 			{contract: CheckSuiteChangedContract, reader: "actions_get"},
-			{contract: DeploymentCreatedContract, reader: "actions_get"},
+			{contract: DeploymentCreatedContract, reader: "actions_get", lister: "actions_list"},
 			{contract: DeploymentStatusCreatedContract, reader: "actions_get"},
 		},
 		rest: restActionsEventBackends,
@@ -39,7 +39,8 @@ const (
 	maxRunAttemptsPerPoll = 10
 	// workflowRunPollInterval is the recommended wait while the watched run is
 	// still executing; a finished run is polled at the default rate, as it can
-	// still be rerun.
+	// still be rerun. It is this source's own pace, not one GitHub asks for, so
+	// a delivery may cut it short.
 	workflowRunPollInterval = 15 * time.Second
 )
 
@@ -149,6 +150,7 @@ func (s *actionsREST) pollRun(ctx context.Context, client *gogithub.Client, name
 			}
 			state.Interval = max(state.Interval, actionsPollInterval(attemptResp.Header))
 			result.NextPoll = max(result.NextPoll, state.interval())
+			result.Paced = state.Interval == 0
 			if current.GetStatus() != "completed" {
 				state.ETag, state.Modified = "", ""
 				break

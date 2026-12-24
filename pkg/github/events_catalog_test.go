@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/webhookforward"
 	gogithub "github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,6 +138,54 @@ func TestEventsFollowTheFlagAndTheirReaderToolsInEveryToolset(t *testing.T) {
 func testContract(name string) *events.Contract {
 	empty := &jsonschema.Schema{Type: "object"}
 	return events.MustContract[map[string]any](events.Definition{Name: name, InputSchema: empty, PayloadSchema: empty}, nil)
+}
+
+// listingArgs watches a whole repository unless it names an item.
+type listingArgs struct {
+	Owner  string `json:"owner"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number,omitempty"`
+}
+
+func (a listingArgs) listsRepository() bool { return a.Number == 0 }
+
+func TestWatchingAWholeRepositoryNeedsTheListingTool(t *testing.T) {
+	t.Parallel()
+	input := &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+		"owner": {Type: "string"}, "repo": {Type: "string"}, "number": {Type: "integer"},
+	}}
+	contract := events.MustContract[listingArgs](events.Definition{Name: "thing.changed", InputSchema: input, PayloadSchema: &jsonschema.Schema{Type: "object"}}, nil)
+	var c eventCatalog
+	c.register(eventArea{definitions: []eventDefinition{{contract: contract, reader: "thing_read", lister: "thing_list"}}})
+	poller := &countingPoller{}
+	backends := EventBackends{"thing.changed": {Poller: poller}}
+	repository := json.RawMessage(`{"owner":"octo","repo":"widgets"}`)
+	item := json.RawMessage(`{"owner":"octo","repo":"widgets","number":7}`)
+	poll := func(reg *events.Registry, args json.RawMessage) error {
+		_, err := reg.Poll(context.Background(), events.PollParams{Name: "thing.changed", Arguments: args})
+		return err
+	}
+
+	readOnly, err := c.registry(backends, EventAccess{ToolConfigured: func(name string) bool { return name == "thing_read" }})
+	require.NoError(t, err)
+	require.NoError(t, poll(readOnly, item), "an item needs only the reader")
+	var rpcErr *jsonrpc.Error
+	require.ErrorAs(t, poll(readOnly, repository), &rpcErr)
+	assert.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
+	assert.Contains(t, rpcErr.Message, "thing_list")
+	assert.Equal(t, 1, poller.count(), "a refused subscription reads nothing")
+
+	full, err := c.registry(backends, EventAccess{ToolConfigured: func(string) bool { return true }})
+	require.NoError(t, err)
+	require.NoError(t, poll(full, repository), "with the lister a whole repository can be watched")
+
+	for args, want := range map[string]string{string(item): "thing_read", string(repository): "thing_list", `{"owner":1}`: "thing_read"} {
+		tool, ok := c.reader("thing.changed", json.RawMessage(args))
+		assert.True(t, ok)
+		assert.Equal(t, want, tool, "the scope challenge for %s", args)
+	}
+	_, ok := c.reader("other.changed", nil)
+	assert.False(t, ok)
 }
 
 func TestEventAreasRegisterIndependently(t *testing.T) {

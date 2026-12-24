@@ -37,6 +37,13 @@ func TestActionsEventDiscovery(t *testing.T) {
 		builder.WithExcludeTools([]string{"actions_get"})
 	}, names...)
 	assert.Empty(t, listedEvents(t, newEventsServer(t, client, opts)))
+	for _, name := range []string{EventWorkflowRunRequested, EventWorkflowRunInProgress, EventWorkflowRunCompleted, EventWorkflowDispatchCompleted, EventDeploymentCreated} {
+		reader, ok := EventReader(name, json.RawMessage(`{"owner":"o","repo":"r"}`))
+		require.True(t, ok)
+		assert.Equal(t, "actions_list", reader, name)
+	}
+	reader, _ := EventReader(EventWorkflowRunCompleted, json.RawMessage(`{"owner":"o","repo":"r","run_id":7}`))
+	assert.Equal(t, "actions_get", reader)
 	for _, def := range registeredEvents.definitions {
 		d := def.contract.Definition
 		if !slices.Contains(names, d.Name) {
@@ -264,13 +271,9 @@ func TestActionsJobIDsDistinguishCursorStreams(t *testing.T) {
 func TestActionsRunBacklogOnlyWaitsForUpstreamInterval(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
-	poller := restActionsEventBackends(func(context.Context) (*gogithub.Client, error) { return client, nil })[EventWorkflowRunCompleted].Poller
-	sub, err := WorkflowRunCompletedContract.Subscribe(json.RawMessage(`{"owner":"fixture","repo":"widgets"}`))
-	require.NoError(t, err)
 	const path = "/repos/fixture/widgets/actions/runs"
 	api.fail(path, actionsResponse(`{"workflow_runs":[]}`))
-	base, err := poller.Poll(t.Context(), sub, events.PollRequest{MaxEvents: 1})
-	require.NoError(t, err)
+	base := subscribe(t, restRegistry(t, client), EventWorkflowRunCompleted, actionsArgs(""))
 	for _, seconds := range []int{0, 8, 60} {
 		api.fail(path, func(w http.ResponseWriter, _ *http.Request) {
 			if seconds != 0 {
@@ -278,9 +281,9 @@ func TestActionsRunBacklogOnlyWaitsForUpstreamInterval(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":2,"status":"completed"},{"id":1,"status":"completed"}]}`))
 		})
-		out, err := poller.Poll(t.Context(), sub, events.PollRequest{State: base.State, MaxEvents: 1})
-		require.NoError(t, err)
-		require.True(t, out.HasMore)
+		sub := *base
+		out := sub.poll(1, 0)
+		assert.Equal(t, seconds == 0, out.HasMore)
 		assert.Equal(t, time.Duration(seconds)*time.Second, out.NextPoll)
 	}
 }
@@ -377,7 +380,8 @@ func TestActionsDeploymentLogs(t *testing.T) {
 	all := *changed
 	assert.Equal(t, 90*time.Second, all.poll(0, 0).NextPoll, "respect the second page's interval")
 	out = changed.poll(1, 0)
-	assert.True(t, out.HasMore)
+	assert.False(t, out.HasMore)
+	assert.Equal(t, 90*time.Second, out.NextPoll)
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, DeploymentEventData{Owner: "fixture", Repo: "widgets", DeploymentID: 7, StatusID: 11, State: "in_progress"}, out.Events[0].Data)
 	assertMatchesSchema(t, DeploymentStatusCreatedContract.Definition.PayloadSchema, out.Events[0].Data)

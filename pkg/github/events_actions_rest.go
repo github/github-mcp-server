@@ -140,7 +140,7 @@ func actionsPollResult(state any, read actionsRead, next time.Duration) events.P
 	if next == 0 {
 		next = events.DefaultNextPoll
 	}
-	return events.PollResult{State: encodeEventState(state), NextPoll: max(next, read.interval())}
+	return events.PollResult{State: encodeEventState(state), NextPoll: max(next, read.interval()), Paced: read.Interval == 0}
 }
 
 func actionsTooOld(req events.PollRequest, at time.Time) bool {
