@@ -316,9 +316,10 @@ Things to know:
 - Hooks are removed when the connection closes, on exit (the server waits up to
   10 seconds for this) and, if the process is killed, by GitHub when the socket
   drops. A hook that was created but never connected is not removed by GitHub;
-  the server deletes such a hook when a connection fails or GitHub returns no
-  forwarding address for it, and reuses an inactive one at least two minutes
-  old. A repository allows one such hook, so a second
+  the server deletes a hook it created when connecting fails or GitHub returns
+  no forwarding address for it. It reuses an inactive one at least two minutes
+  old, but does not delete one it could not connect to, since another process
+  may have picked it too. A repository allows one such hook, so a second
   process, `gh webhook forward` included, on the same repository makes this
   server fall back to polling there.
 - At most 10 repositories are forwarded at once, and a repository is released
