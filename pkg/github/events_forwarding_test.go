@@ -416,3 +416,154 @@ func TestOrganizationDeliveriesWakeOrganizationSubscriptions(t *testing.T) {
 	poll(state)
 	assert.Equal(t, 2, reader.count())
 }
+
+// gatedForwarding forwards one subscription, to "thing.changed" in
+// fixture/widgets, over a reader whose reads each wait for the test to answer
+// them, so tests can overlap reads in the order they choose.
+type gatedForwarding struct {
+	t      *testing.T
+	ef     *EventForwarding
+	poller events.Poller
+	reads  chan chan events.PollResult
+}
+
+func newGatedForwarding(t *testing.T) *gatedForwarding {
+	t.Helper()
+	link := &fakeLink{}
+	link.set(true, 1)
+	ef := newEventForwarding(link)
+	ef.areas = &forwardingCatalog{targets: map[string]forwardedTarget{}}
+	ef.areas.register(forwardedArea{
+		webhooks: []string{"thing"},
+		targets: map[string]forwardedTarget{"thing.changed": func(events.Subscription) (string, string, string, bool) {
+			return "fixture", "widgets", "thing", true
+		}},
+		subjects: func(webhookforward.Delivery) []string { return []string{"thing"} },
+	})
+	g := &gatedForwarding{t: t, ef: ef, reads: make(chan chan events.PollResult)}
+	g.poller = ef.Wrap(EventBackends{"thing.changed": {Poller: g}})["thing.changed"].Poller
+	return g
+}
+
+// Poll is the API read that forwarding wraps.
+func (g *gatedForwarding) Poll(context.Context, events.Subscription, events.PollRequest) (events.PollResult, error) {
+	answer := make(chan events.PollResult)
+	g.reads <- answer
+	return <-answer, nil
+}
+
+func (g *gatedForwarding) deliver() {
+	g.ef.onDelivery("fixture", "widgets", webhookforward.Delivery{Event: "thing"})
+}
+
+func (g *gatedForwarding) start(state string) <-chan events.PollResult {
+	done := make(chan events.PollResult, 1)
+	go func() {
+		res, err := g.poller.Poll(context.Background(), events.Subscription{Event: "thing.changed", Key: "thing"},
+			events.PollRequest{State: json.RawMessage(state), MaxEvents: 1})
+		assert.NoError(g.t, err)
+		done <- res
+	}()
+	return done
+}
+
+// covered polls from state and requires the answer to come without a read.
+func (g *gatedForwarding) covered(state, why string) events.PollResult {
+	g.t.Helper()
+	done := g.start(state)
+	select {
+	case res := <-done:
+		return res
+	case answer := <-g.reads:
+		answer <- events.PollResult{State: json.RawMessage(state)}
+		<-done
+		g.t.Fatalf("poll from %s read the API: %s", state, why)
+		return events.PollResult{}
+	}
+}
+
+// gatedRead is a read in flight, finished when the test answers it.
+type gatedRead struct {
+	answer chan<- events.PollResult
+	done   <-chan events.PollResult
+}
+
+func (r gatedRead) finish(res events.PollResult) events.PollResult {
+	r.answer <- res
+	return <-r.done
+}
+
+// read polls from state and requires the poll to read the API.
+func (g *gatedForwarding) read(state, why string) gatedRead {
+	g.t.Helper()
+	done := g.start(state)
+	select {
+	case answer := <-g.reads:
+		return gatedRead{answer: answer, done: done}
+	case <-done:
+		g.t.Fatalf("poll from %s was answered without a read: %s", state, why)
+		return gatedRead{}
+	}
+}
+
+func positionedAt(state string) events.PollResult {
+	return events.PollResult{State: json.RawMessage(state)}
+}
+
+func TestOverlappingReadsCannotHideADelivery(t *testing.T) {
+	t.Parallel()
+	g := newGatedForwarding(t)
+	g.read("0", "nothing has been read yet").finish(positionedAt("1"))
+	g.covered("1", "the read covers its position")
+
+	g.deliver()
+	slow := g.read("1", "a delivery arrived")
+	fast := g.read("1", "the delivery stays pending while the read it woke is in flight")
+	fast.finish(positionedAt("2"))
+	slow.finish(positionedAt("1"))
+	g.covered("2", "the read that began last is the one kept")
+	g.read("1", "a read that finished late does not vouch for its older position").finish(positionedAt("2"))
+
+	g.deliver()
+	during := g.read("2", "a delivery arrived")
+	g.deliver()
+	during.finish(positionedAt("3"))
+	g.read("3", "a delivery during a read is not settled by it").finish(positionedAt("3"))
+	g.covered("3", "the delivery has been read")
+}
+
+func TestForwardingKeepsTheUpstreamsInterval(t *testing.T) {
+	t.Parallel()
+	g := newGatedForwarding(t)
+	var mu sync.Mutex
+	clock := time.Now()
+	g.ef.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(d)
+	}
+
+	out := g.read("0", "nothing has been read yet").finish(events.PollResult{State: json.RawMessage(`1`), NextPoll: time.Minute})
+	assert.Equal(t, time.Minute, out.NextPoll, "a read passes on the interval its upstream asked for")
+	assert.Equal(t, time.Minute, g.covered("1", "nothing was delivered").NextPoll)
+
+	// An early delivery waits for the interval: a read before it could not
+	// see the change, but would settle the delivery.
+	advance(10 * time.Second)
+	g.deliver()
+	assert.Equal(t, 50*time.Second, g.covered("1", "the upstream's interval has not passed").NextPoll)
+	advance(50 * time.Second)
+	out = g.read("1", "the interval has passed and a delivery is pending").finish(positionedAt("2"))
+	assert.Equal(t, forwardedPollInterval, out.NextPoll, "a source with no interval of its own is polled at forwarding's pace")
+
+	g.deliver()
+	g.read("2", "nothing holds the delivery back").finish(events.PollResult{State: json.RawMessage(`3`), NextPoll: time.Minute, Paced: true})
+	g.deliver()
+	out = g.read("3", "a source's own pace does not hold back a delivery").finish(events.PollResult{State: json.RawMessage(`3`), NextPoll: time.Minute, Paced: true})
+	assert.Equal(t, forwardedPollInterval, out.NextPoll, "nor slow down polls that forwarding makes cheap")
+}

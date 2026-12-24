@@ -129,10 +129,18 @@ type eventWatcher interface {
 //   - the repository's link is up, and under the same connection (epoch) as at
 //     the subscription's last read, so no delivery can have been lost to a
 //     reconnect;
-//   - no relevant delivery has arrived since that read;
+//   - no relevant delivery has arrived since that read began, or the interval
+//     the source's upstream asked for with that read (a positive NextPoll that
+//     is not Paced, such as GitHub's X-Poll-Interval) has not yet passed, as a
+//     sooner read could not see the change;
+//   - that read reached the newest events;
 //   - the client's cursor is the one that read returned, so no other position
 //     needs serving;
 //   - the last read is no older than forwardedReconcileInterval.
+//
+// Reads of one subscription may overlap. Only the outcome of the one that
+// began last is kept, so a slow read cannot replace a newer one's position or
+// vouch for deliveries it began before.
 type EventForwarding struct {
 	watcher eventWatcher
 	stop    func(context.Context) error
@@ -147,13 +155,31 @@ type EventForwarding struct {
 type forwardedSub struct {
 	repo    string // lower-case owner/repo, or owner/ for an organization
 	subject string // what the subscription watches, as its area's target names it
-	// epoch is the link epoch captured before the last read; zero when that
-	// read was not under a working link.
-	epoch  uint64
-	state  json.RawMessage
-	dirty  bool
-	readAt time.Time
-	usedAt time.Time
+	// epoch is the link epoch captured before the last kept read; zero when
+	// that read was not under a working link, or failed.
+	epoch uint64
+	state json.RawMessage
+	// hints counts the deliveries that may have changed the subscription, and
+	// readHints how many of them had arrived when the last kept read began.
+	hints, readHints uint64
+	// began numbers reads as they start, and kept is the number of the read
+	// whose outcome is recorded.
+	began, kept uint64
+	// more reports that the last kept read stopped short of the newest events.
+	more bool
+	// retryAt is when the interval the source's upstream asked for with the
+	// last kept read has passed.
+	retryAt time.Time
+	readAt  time.Time
+	usedAt  time.Time
+}
+
+// forwardedRead identifies a read from the API, so its outcome is only kept
+// if no read of the same subscription began after it.
+type forwardedRead struct {
+	sub   *forwardedSub
+	seq   uint64
+	hints uint64
 }
 
 // NewEventForwarding starts webhook forwarding for the repositories events are
@@ -213,8 +239,9 @@ func (p *forwardedPoller) Poll(ctx context.Context, sub events.Subscription, req
 	ef := p.ef
 	status := ef.watcher.Watch(owner, repo)
 
-	if ef.covered(sub.Key, strings.ToLower(owner+"/"+repo), subject, req.State, status) {
-		return events.PollResult{State: req.State, NextPoll: forwardedPollInterval}, nil
+	next, read, covered := ef.covered(sub.Key, strings.ToLower(owner+"/"+repo), subject, req.State, status)
+	if covered {
+		return events.PollResult{State: req.State, NextPoll: next}, nil
 	}
 
 	// The epoch is taken before the read: a change after it is delivered
@@ -224,18 +251,17 @@ func (p *forwardedPoller) Poll(ctx context.Context, sub events.Subscription, req
 		epoch = status.Epoch
 	}
 	result, err := p.read.Poll(ctx, sub, req)
-	ef.read(sub.Key, epoch, result, err)
-	if err == nil && epoch != 0 && !result.HasMore {
+	ef.read(sub.Key, read, epoch, result, err)
+	if err == nil && epoch != 0 && !result.HasMore && (result.NextPoll <= 0 || result.Paced) {
 		result.NextPoll = forwardedPollInterval
 	}
 	return result, err
 }
 
 // covered reports whether forwarding vouches for the subscription, so the poll
-// can answer without reading. When it does not, the subscription is marked
-// clean ahead of the read it is about to get; a delivery during that read marks
-// it dirty again.
-func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMessage, status webhookforward.Status) bool {
+// can answer without reading, and how soon to poll again. When it does not, it
+// returns the read the poll is about to make.
+func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMessage, status webhookforward.Status) (time.Duration, forwardedRead, bool) {
 	ef.mu.Lock()
 	defer ef.mu.Unlock()
 	now := ef.now()
@@ -250,30 +276,37 @@ func (ef *EventForwarding) covered(key, repo, subject string, state json.RawMess
 	}
 	sub.usedAt = now
 
-	if status.Up && sub.epoch == status.Epoch && !sub.dirty && state != nil &&
-		bytes.Equal(sub.state, state) && now.Sub(sub.readAt) < forwardedReconcileInterval {
-		return true
+	if status.Up && sub.epoch == status.Epoch && !sub.more && state != nil &&
+		bytes.Equal(sub.state, state) && now.Sub(sub.readAt) < forwardedReconcileInterval &&
+		(sub.readHints == sub.hints || now.Before(sub.retryAt)) {
+		// Until the source's interval passes no read can see more, so there
+		// is no point polling sooner.
+		return max(forwardedPollInterval, sub.retryAt.Sub(now)), forwardedRead{}, true
 	}
-	sub.dirty = false
-	return false
+	sub.began++
+	return 0, forwardedRead{sub: sub, seq: sub.began, hints: sub.hints}, false
 }
 
-// read records the outcome of a read from the API.
-func (ef *EventForwarding) read(key string, epoch uint64, result events.PollResult, err error) {
+// read records the outcome of a read from the API, unless a read of the same
+// subscription began after it.
+func (ef *EventForwarding) read(key string, read forwardedRead, epoch uint64, result events.PollResult, err error) {
 	ef.mu.Lock()
 	defer ef.mu.Unlock()
-	sub, ok := ef.subs[key]
-	if !ok {
+	sub := read.sub
+	if ef.subs[key] != sub || read.seq < sub.kept {
 		return
 	}
+	sub.kept = read.seq
 	if err != nil {
-		sub.epoch, sub.dirty = 0, true
+		sub.epoch = 0
 		return
 	}
-	sub.epoch, sub.state, sub.readAt = epoch, result.State, ef.now()
-	// A read that stopped short leaves events behind the cursor.
-	if result.HasMore {
-		sub.dirty = true
+	now := ef.now()
+	sub.epoch, sub.state, sub.readAt = epoch, result.State, now
+	sub.readHints, sub.more = read.hints, result.HasMore
+	sub.retryAt = time.Time{}
+	if result.NextPoll > 0 && !result.Paced {
+		sub.retryAt = now.Add(result.NextPoll)
 	}
 }
 
@@ -300,7 +333,7 @@ func (ef *EventForwarding) onDelivery(owner, repo string, d webhookforward.Deliv
 	defer ef.mu.Unlock()
 	for _, sub := range ef.subs {
 		if sub.repo == repoKey && slices.Contains(subjects, sub.subject) {
-			sub.dirty = true
+			sub.hints++
 		}
 	}
 }

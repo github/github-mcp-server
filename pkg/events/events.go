@@ -218,6 +218,12 @@ type PollResult struct {
 	// at once when HasMore is set and DefaultNextPoll otherwise; a positive
 	// value, such as an upstream's requested interval, applies either way.
 	NextPoll time.Duration
+	// Paced reports that a positive NextPoll is only the backend's own pace,
+	// chosen to bound what polling costs, rather than an interval its upstream
+	// asked for, such as X-Poll-Interval or a rate limit's retry. A poller
+	// told of changes some other way, such as by webhook forwarding, may then
+	// read sooner; otherwise it waits NextPoll out.
+	Paced bool
 }
 
 // Poller answers polls for a subscription. A poll must return promptly: it

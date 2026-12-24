@@ -276,9 +276,11 @@ can switch between them mid-stream. What changes is when the API is read:
 
 - While a repository's link is up, a poll that no delivery has touched, whose
   cursor is the one the last read returned, is answered without any API request,
-  and `nextPollMs` is 5 seconds.
+  and `nextPollMs` is 5 seconds, or longer while an interval GitHub asked for
+  (such as `X-Poll-Interval`) is running.
 - A delivery that may change a subscription makes that subscription's next
-  poll read the API. Each area's page lists the deliveries it reacts to.
+  poll read the API, once any interval GitHub asked for with the previous read
+  has passed. Each area's page lists the deliveries it reacts to.
 - Polling resumes at once, with its usual `nextPollMs`, while the link is down.
   After a reconnect, the first poll of each subscription reads the API, so
   nothing delivered during the gap is missed.
