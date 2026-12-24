@@ -74,57 +74,25 @@ type repoPoll struct {
 	now     time.Time
 }
 
-// repoValidator travels in the cursor so even a stateless server revalidates
-// the last complete read. Never apply a validator to a partially drained list.
-type repoValidator struct {
-	ETag     string `json:"e,omitempty"`
-	Modified string `json:"m,omitempty"`
-}
-
 type repoResponse struct {
-	repoValidator
+	restValidator
 	status   int
 	nextPage int
 	interval time.Duration
 	date     time.Time
 }
 
-func (p repoPoll) get(ctx context.Context, endpoint string, v repoValidator, dest any) (repoResponse, error) {
-	req, err := p.client.NewRequest(ctx, http.MethodGet, p.base+endpoint, nil)
+func (p repoPoll) get(ctx context.Context, endpoint string, v restValidator, dest any) (repoResponse, error) {
+	read, err := getConditional(ctx, p.client, p.base+endpoint, v, dest)
+	if read.Response == nil {
+		return repoResponse{}, eventsAPIError("polling repository", "repository resource", nil, err)
+	}
+	out := repoResponse{restValidator: read.Validator, status: read.Response.StatusCode, nextPage: read.Response.NextPage, interval: read.PollInterval, date: read.Date}
 	if err != nil {
-		return repoResponse{}, err
+		return out, eventsAPIError("polling repository", "repository resource", read.Response, err)
 	}
-	if v.ETag != "" {
-		req.Header.Set("If-None-Match", v.ETag)
-	} else if v.Modified != "" {
-		req.Header.Set("If-Modified-Since", v.Modified)
-	}
-	resp, err := p.client.Do(req, dest)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
-	}
-	if resp == nil || resp.Response == nil {
-		return repoResponse{}, eventsAPIError("polling repository", "repository resource", resp, err)
-	}
-	out := repoResponse{status: resp.StatusCode, nextPage: resp.NextPage}
-	if seconds, e := strconv.ParseUint(resp.Header.Get("X-Poll-Interval"), 10, 32); e == nil {
-		out.interval = time.Duration(seconds) * time.Second
-	}
-	out.date, _ = http.ParseTime(resp.Header.Get("Date"))
-	if resp.StatusCode == http.StatusNotModified && v != (repoValidator{}) {
-		out.repoValidator = v
-		return out, nil
-	}
-	if err != nil {
-		return out, eventsAPIError("polling repository", "repository resource", resp, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("unexpected repository poll response: %d", resp.StatusCode)
-	}
-	if tag := resp.Header.Get("ETag"); tag != "" && len(tag) <= 128 {
-		out.ETag = tag
-	} else if modified := resp.Header.Get("Last-Modified"); len(modified) <= 64 {
-		out.Modified = modified
+	if !read.NotModified && out.status != http.StatusOK {
+		return out, fmt.Errorf("unexpected repository poll response: %d", out.status)
 	}
 	return out, nil
 }
@@ -155,7 +123,7 @@ type repoHistoryPage struct {
 	replayable bool
 }
 
-func readRepoHistory(ctx context.Context, p repoPoll, page int, v repoValidator) (repoHistoryPage, error) {
+func readRepoHistory(ctx context.Context, p repoPoll, page int, v restValidator) (repoHistoryPage, error) {
 	params := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
 	endpoint := "/events"
 	if p.event == EventCommitStatusChanged {
@@ -179,7 +147,7 @@ type repoFeedPage struct {
 
 // Only reuse the first page on a client with fixed credentials. Later pages
 // shift when new items arrive and must not survive a first-page refresh.
-func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v repoValidator) (repoHistoryPage, error) {
+func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v restValidator) (repoHistoryPage, error) {
 	auth, ok := poll.client.Client().Transport.(*transport.BearerAuthTransport)
 	if page != 1 || !ok || auth.TokenProvider != nil || auth.Token == "" {
 		return readRepoHistory(ctx, poll, page, v)
@@ -210,7 +178,7 @@ func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v 
 	// A 304 can satisfy other interests (even with different cursors) only
 	// when the corresponding page is still present.
 	if entry.page.status == http.StatusOK {
-		v = entry.page.repoValidator
+		v = entry.page.restValidator
 	}
 	got, err := readRepoHistory(ctx, poll, page, v)
 	if err != nil {
@@ -231,16 +199,16 @@ func (p *repositoryPoller) feed(ctx context.Context, poll repoPoll, page int, v 
 }
 
 type repoHistoryState struct {
-	repoValidator
+	restValidator
 	Anchor string `json:"a"`
 }
 
-func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPoll, int, repoValidator) (repoHistoryPage, error)) (events.PollResult, error) {
+func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPoll, int, restValidator) (repoHistoryPage, error)) (events.PollResult, error) {
 	var state repoHistoryState
 	if raw := p.request.State; raw != nil && (json.Unmarshal(raw, &state) != nil || raw[0] != '{') {
 		return events.PollResult{}, events.InvalidParams("invalid repository history cursor")
 	}
-	first, err := read(ctx, p, 1, state.repoValidator)
+	first, err := read(ctx, p, 1, state.restValidator)
 	if err != nil {
 		return events.PollResult{}, err
 	}
@@ -248,7 +216,7 @@ func (p repoPoll) history(ctx context.Context, read func(context.Context, repoPo
 	if first.status == http.StatusNotModified {
 		return out, nil
 	}
-	next := repoHistoryState{repoValidator: first.repoValidator}
+	next := repoHistoryState{restValidator: first.restValidator}
 	if len(first.items) > 0 {
 		next.Anchor = first.items[0].ID.String()
 		if next.Anchor == "" {
@@ -285,7 +253,7 @@ scan:
 			out.Truncated = state.Anchor != "" || batch.nextPage != 0
 			break
 		}
-		batch, err = read(ctx, p, batch.nextPage, repoValidator{})
+		batch, err = read(ctx, p, batch.nextPage, restValidator{})
 		if err != nil {
 			return events.PollResult{}, err
 		}

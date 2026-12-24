@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"container/list"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -131,8 +129,7 @@ func accountsScope(ctx context.Context) string {
 	if !ok || info == nil || info.Token == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(info.Token))
-	return hex.EncodeToString(sum[:8])
+	return eventsDigest(info.Token)
 }
 
 // accountsClientCaches holds the caches of callers that have no token in their
@@ -192,13 +189,13 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 	if err != nil {
 		switch {
 		case resp != nil && resp.Response != nil && resp.StatusCode == http.StatusNotModified && haveCached:
-			page := accountsPage{NextPage: cached.nextPage, PollInterval: cached.pollInterval, Date: accountsResponseDate(resp), Revalidated: true}
+			page := accountsPage{NextPage: cached.nextPage, PollInterval: cached.pollInterval, Date: restDate(resp.Header), Revalidated: true}
 			if resp.Header.Get("Link") != "" {
 				// A 304 can still carry a Link that moved, as when the list
 				// beyond this page grew.
 				page.NextPage = resp.NextPage
 			}
-			if pollInterval := accountsPollInterval(resp); pollInterval > 0 {
+			if pollInterval := restPollInterval(resp.Header); pollInterval > 0 {
 				page.PollInterval = pollInterval
 			}
 			if err := json.Unmarshal(cached.body, out); err != nil {
@@ -208,12 +205,12 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 			return page, true, nil
 		case resp != nil && resp.Response != nil && resp.StatusCode == http.StatusNotFound && allowMissing:
 			cache.forget(key)
-			return accountsPage{Date: accountsResponseDate(resp), PollInterval: accountsPollInterval(resp)}, false, nil
+			return accountsPage{Date: restDate(resp.Header), PollInterval: restPollInterval(resp.Header)}, false, nil
 		}
 		return accountsPage{}, false, eventsAPIError(operation, target, resp, err)
 	}
 
-	page := accountsPage{NextPage: resp.NextPage, PollInterval: accountsPollInterval(resp), Date: accountsResponseDate(resp)}
+	page := accountsPage{NextPage: resp.NextPage, PollInterval: restPollInterval(resp.Header), Date: restDate(resp.Header)}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return accountsPage{}, false, err
 	}
@@ -225,22 +222,6 @@ func accountsFetch(ctx context.Context, client *gogithub.Client, path string, ou
 		})
 	}
 	return page, true, nil
-}
-
-func accountsPollInterval(resp *gogithub.Response) time.Duration {
-	seconds, err := strconv.Atoi(resp.Header.Get("X-Poll-Interval"))
-	if err != nil || seconds <= 0 {
-		return 0
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-func accountsResponseDate(resp *gogithub.Response) time.Time {
-	date, err := http.ParseTime(resp.Header.Get("Date"))
-	if err != nil {
-		return time.Time{}
-	}
-	return date.UTC()
 }
 
 // accountsItems is a page of a list. Most list endpoints answer with a bare

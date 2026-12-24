@@ -204,8 +204,8 @@ func (f *feedFetcher) fetch(ctx context.Context, e *feedEntry, client *gogithub.
 		defer func() { _ = resp.Body.Close() }()
 	}
 	if err != nil && e.have && resp != nil && resp.Response != nil && resp.StatusCode == http.StatusNotModified {
-		e.result.date = responseDate(resp, f.now())
-		e.result.pollInterval = pollInterval(resp)
+		e.result.date = cmp.Or(restDate(resp.Header), f.now())
+		e.result.pollInterval = restPollInterval(resp.Header)
 		return e.result, nil
 	}
 	if err != nil {
@@ -221,29 +221,11 @@ func (f *feedFetcher) fetch(ctx context.Context, e *feedEntry, client *gogithub.
 	e.have = true
 	e.result = feedRead{
 		items:        items,
-		date:         responseDate(resp, f.now()),
+		date:         cmp.Or(restDate(resp.Header), f.now()),
 		next:         feedPage{After: resp.After, NextPage: resp.NextPage},
-		pollInterval: pollInterval(resp),
+		pollInterval: restPollInterval(resp.Header),
 	}
 	return e.result, nil
-}
-
-// responseDate is the API's clock, which positions subscriptions in the API's
-// time rather than the local one.
-func responseDate(resp *gogithub.Response, fallback time.Time) time.Time {
-	if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
-		return date
-	}
-	return fallback
-}
-
-// pollInterval is the wait the API asks for with X-Poll-Interval, when it does.
-func pollInterval(resp *gogithub.Response) time.Duration {
-	seconds, err := strconv.Atoi(resp.Header.Get("X-Poll-Interval"))
-	if err != nil || seconds <= 0 {
-		return 0
-	}
-	return time.Duration(seconds) * time.Second
 }
 
 // feedPosition orders transitions within a feed. A poll delivers everything

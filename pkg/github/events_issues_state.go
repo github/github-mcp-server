@@ -56,7 +56,7 @@ type issueStatusSnapshot struct {
 }
 
 func newIssueSnapshot(issue *issueWire, etag string) *issueSnapshot {
-	snap := &issueSnapshot{ID: issue.ID, ETag: etag, Body: issueDigest(issue.Body), SubIssues: issue.subIssueCount()}
+	snap := &issueSnapshot{ID: issue.ID, ETag: etag, Body: eventsDigest(issue.Body), SubIssues: issue.subIssueCount()}
 	if issue.Status != nil {
 		snap.Status = &issueStatusSnapshot{ID: issue.Status.ID, Name: issue.Status.Name}
 	}
@@ -94,7 +94,7 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 		}})
 	}
 
-	if body := issueDigest(issue.Body); snap.Body != "" && snap.Body != body {
+	if body := eventsDigest(issue.Body); snap.Body != "" && snap.Body != body {
 		add("issue-edited:"+strconv.FormatInt(issue.ID, 10)+":"+strconv.Itoa(rev),
 			IssueLifecycleChangedData{Action: IssueActionEdited, Changes: []string{"body"}},
 			func(s *issueSnapshot) { s.Body = body })
@@ -115,7 +115,7 @@ func (r *issueRun) issueStateFeed(st *issueLifecycleState, issue *issueWire, eta
 			func(s *issueSnapshot) { s.Status = status })
 	}
 
-	body, count := issueDigest(issue.Body), issue.subIssueCount()
+	body, count := eventsDigest(issue.Body), issue.subIssueCount()
 	feed.done = func(s *issueLifecycleState) {
 		s.Issue.ETag, s.Issue.Body, s.Issue.Status, s.Issue.SubIssues = etag, body, status, count
 	}
@@ -158,9 +158,9 @@ func (r *issueRun) subIssuesFeed(st *issueLifecycleState, issue *issueWire) (iss
 	for i, sub := range pg.Items {
 		ids[i] = strconv.FormatInt(sub.ID, 10)
 	}
-	order := issueDigest(ids...)
+	order := eventsDigest(ids...)
 	slices.Sort(ids)
-	set, previous := issueDigest(ids...), *snap
+	set, previous := eventsDigest(ids...), *snap
 	feed := issueFeed{done: func(s *issueLifecycleState) { s.Issue.SubOrder, s.Issue.SubSet, s.Issue.SubETag = order, set, pg.ETag }}
 	if previous.SubSet == set && previous.SubOrder != order {
 		at := r.now()
@@ -193,7 +193,7 @@ func (v *issueFieldValueWire) digest() string {
 	for _, option := range v.MultiSelectOptions {
 		parts = append(parts, strconv.FormatInt(option.ID, 10))
 	}
-	return issueDigest(parts...)[:8]
+	return eventsDigest(parts...)[:8]
 }
 
 // issueFieldsFeed reports changes of an issue's field values, which have no

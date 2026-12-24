@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -139,57 +138,24 @@ func gistEventBackends(client eventsClientFunc) EventBackends {
 
 type gistEventState struct {
 	activityPosition
-	Page     int    `json:"p"`
-	ETag     string `json:"e,omitempty"`
-	Modified string `json:"m,omitempty"`
+	Page int `json:"p"`
+	restValidator
 	Revision string `json:"r,omitempty"`
 	Starred  bool   `json:"b,omitempty"`
 	Stars    uint64 `json:"q,omitempty"`
 }
 
 // get revalidates only the page whose entire contents the cursor consumed.
-func (s *gistEventState) get(ctx context.Context, c *gogithub.Client, path string, page int, dst any) (*gogithub.Response, error) {
-	r, err := c.NewRequest(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, err
-	}
+func (s *gistEventState) get(ctx context.Context, c *gogithub.Client, path string, page int, dst any) (restRead, error) {
+	var v restValidator
 	if s.Page == page {
-		if s.ETag != "" {
-			r.Header.Set("If-None-Match", s.ETag)
-		} else if s.Modified != "" {
-			r.Header.Set("If-Modified-Since", s.Modified)
-		}
+		v = s.restValidator
 	}
-	resp, err := c.Do(r, dst)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode == http.StatusNotModified {
-			return resp, nil
-		}
-	}
+	read, err := getConditional(ctx, c, path, v, dst)
 	if err != nil {
-		return nil, eventsAPIError("reading gist activity", "gist", resp, err)
+		return read, eventsAPIError("reading gist activity", "gist", read.Response, err)
 	}
-	return resp, nil
-}
-
-func (s *gistEventState) remember(resp *gogithub.Response, page int) {
-	s.Page, s.ETag, s.Modified = page, "", ""
-	if tag := resp.Header.Get("ETag"); tag != "" && len(tag) <= 128 {
-		s.ETag = tag
-	} else if modified := resp.Header.Get("Last-Modified"); modified != "" {
-		if _, err := http.ParseTime(modified); err == nil {
-			s.Modified = modified
-		}
-	}
-}
-
-func gistPollInterval(resp *gogithub.Response) time.Duration {
-	seconds, err := strconv.ParseInt(resp.Header.Get("X-Poll-Interval"), 10, 32)
-	if err != nil || seconds <= 0 {
-		return 0
-	}
-	return time.Duration(seconds) * time.Second
+	return read, nil
 }
 
 func (s *gistEventState) pollStar(ctx context.Context, c *gogithub.Client, id string, req events.PollRequest) (events.PollResult, error) {
@@ -202,7 +168,7 @@ func (s *gistEventState) pollStar(ctx context.Context, c *gogithub.Client, id st
 	}
 	// The star endpoint returns 404 for both an unstarred and an inaccessible
 	// gist; both count as unstarred, so a poll reveals no more than the star.
-	result := events.PollResult{NextPoll: gistPollInterval(resp)}
+	result := events.PollResult{NextPoll: restPollInterval(resp.Header)}
 	if starred && req.State != nil && !s.Starred {
 		// This is a new observation, not a timestamped item of REST history.
 		s.Stars++
@@ -278,12 +244,13 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 	const maxPages = 5
 	for i := range maxPages {
 		var rows []gistActivity
-		resp, err := s.get(ctx, c, fmt.Sprintf("%s?per_page=100&page=%d", path, page), page, &rows)
+		read, err := s.get(ctx, c, fmt.Sprintf("%s?per_page=100&page=%d", path, page), page, &rows)
 		if err != nil {
 			return events.PollResult{}, err
 		}
-		next = max(next, gistPollInterval(resp))
-		if resp.StatusCode == http.StatusNotModified {
+		resp := read.Response
+		next = max(next, read.PollInterval)
+		if read.NotModified {
 			return events.PollResult{State: req.State, NextPoll: next}, nil
 		}
 		if ascending && req.State == nil && resp.LastPage > 2 && i == 0 {
@@ -295,19 +262,19 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 			// Deletions can shift new records onto the previous page.
 			if i == maxPages-1 {
 				truncated = true
-				s.Page, s.ETag, s.Modified = page-1, "", ""
+				s.Page, s.restValidator = page-1, restValidator{}
 				break
 			}
-			s.Page, s.ETag, s.Modified = 0, "", ""
+			s.Page, s.restValidator = 0, restValidator{}
 			page--
 			startPage = page
 			continue
 		}
 		if ascending || page == 1 {
-			s.remember(resp, page)
+			s.Page, s.restValidator = page, read.Validator
 			// A full page may stay unchanged when a new page appears.
 			if ascending && len(rows) == 100 {
-				s.ETag, s.Modified = "", ""
+				s.restValidator = restValidator{}
 			}
 		}
 		for _, row := range rows {
@@ -343,10 +310,10 @@ func (s *gistEventState) pollList(ctx context.Context, c *gogithub.Client, a Gis
 	}
 	if result.HasMore {
 		// Re-read from the previous page until the batch is drained.
-		s.Page, s.ETag, s.Modified = startPage, "", ""
+		s.Page, s.restValidator = startPage, restValidator{}
 	} else if more {
 		result.HasMore = true
-		s.ETag, s.Modified = "", ""
+		s.restValidator = restValidator{}
 	}
 
 	result.Truncated = result.Truncated || truncated

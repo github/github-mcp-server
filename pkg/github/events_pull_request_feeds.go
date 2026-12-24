@@ -64,7 +64,7 @@ func (p *pullPoll) advance(b *pullBoundary, pos pullPosition) {
 }
 
 type pullFeedPosition struct {
-	pullValidator
+	restValidator
 	pullBoundary
 }
 
@@ -92,9 +92,9 @@ func (p *pullPoll) recent(path, sortBy string, pos *pullFeedPosition) ([]pullFee
 	var items []pullFeedItem
 	cutoff := pos.At
 	for page := 1; ; page++ {
-		var validator *pullValidator
+		var validator *restValidator
 		if page == 1 {
-			validator = &pos.pullValidator
+			validator = &pos.restValidator
 		}
 		var batch []pullFeedItem
 		resp, err := p.get(fmt.Sprintf("%ssort=%s&direction=desc&per_page=100&page=%d", path, sortBy, page), validator, &batch)
@@ -126,7 +126,7 @@ func (p *pullPoll) recent(path, sortBy string, pos *pullFeedPosition) ([]pullFee
 		// A boundary can span pages. An unchanged first page says
 		// nothing about late updates tied on the next page.
 		if len(batch) == 100 || resp.NextPage != 0 {
-			pos.pullValidator = pullValidator{}
+			pos.restValidator = restValidator{}
 		}
 		if resp.NextPage == 0 {
 			break
@@ -221,7 +221,7 @@ func pollPullLifecycle(p *pullPoll) error {
 				creation := pullPosition{At: pr.GetCreatedAt().Unix(), ID: pr.GetID()}
 				outsideWindow := openingsTruncated && len(opened) > 0 && creation.At <= opened[0].position.At
 				if !outsideWindow && state.Opened.unseen(creation) {
-					state.Opened.pullValidator = pullValidator{}
+					state.Opened.restValidator = restValidator{}
 					p.result.HasMore = true
 					break
 				}
@@ -239,10 +239,10 @@ func pollPullLifecycle(p *pullPoll) error {
 		changes = changes[1:]
 	}
 	if len(opened) > 0 {
-		state.Opened.pullValidator = pullValidator{}
+		state.Opened.restValidator = restValidator{}
 	}
 	if len(changes) > 0 {
-		state.Issues.pullValidator = pullValidator{}
+		state.Issues.restValidator = restValidator{}
 	}
 	p.result.State = encodeEventState(state)
 	return nil
@@ -309,7 +309,7 @@ func pollPullComments(p *pullPoll) error {
 			}
 			id := fmt.Sprintf("pull-comment:%d:%d", comment.ID, comment.UpdatedAt.Unix())
 			if !p.emit(id, comment.UpdatedAt, data) {
-				state.pullValidator = pullValidator{}
+				state.restValidator = restValidator{}
 				break
 			}
 			if action == "created" {

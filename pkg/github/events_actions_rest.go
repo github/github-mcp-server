@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -18,9 +16,8 @@ import (
 // Keep validators in the cursor, not in a process-wide response cache. A
 // stateless server can revalidate the same position on any instance.
 type actionsValidators struct {
-	ETag     string `json:"e,omitempty"`
-	Modified string `json:"m,omitempty"`
-	Interval int    `json:"i,omitempty"`
+	restValidator
+	Interval int `json:"i,omitempty"`
 }
 
 type actionsRead struct {
@@ -37,7 +34,7 @@ func (v actionsValidators) interval() time.Duration {
 // Catch up immediately unless GitHub asks us to wait. A 304 on the latest
 // snapshot must not strand earlier records behind the cursor.
 func (v *actionsValidators) more(result *events.PollResult) {
-	v.ETag, v.Modified = "", ""
+	v.restValidator = restValidator{}
 	result.HasMore = true
 	result.NextPoll = v.interval()
 }
@@ -96,44 +93,19 @@ func (s *actionsREST) get(ctx context.Context, client *gogithub.Client, path, ta
 }
 
 func readActions(ctx context.Context, client *gogithub.Client, path, target string, validators actionsValidators) (actionsRead, error) {
-	req, err := client.NewRequest(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return actionsRead{}, fmt.Errorf("creating %s request: %w", target, err)
-	}
-	if validators.ETag != "" {
-		req.Header.Set("If-None-Match", validators.ETag)
-	} else if validators.Modified != "" {
-		req.Header.Set("If-Modified-Since", validators.Modified)
-	}
 	var body bytes.Buffer
-	resp, err := client.Do(req, &body)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
+	read, err := getConditional(ctx, client, path, validators.restValidator, &body)
+	if err != nil {
+		return actionsRead{}, eventsAPIError("reading "+target, target, read.Response, err)
 	}
-	unchanged := resp != nil && resp.StatusCode == http.StatusNotModified && (validators.ETag != "" || validators.Modified != "")
-	if err != nil && !unchanged {
-		return actionsRead{}, eventsAPIError("reading "+target, target, resp, err)
+	if !read.NotModified {
+		validators.Interval = 0
 	}
-	if !unchanged {
-		validators = actionsValidators{}
+	if read.PollInterval > 0 {
+		validators.Interval = int(read.PollInterval / time.Second)
 	}
-	if etag := resp.Header.Get("ETag"); etag != "" && len(etag) <= 128 {
-		validators.ETag = etag
-	} else if modified := resp.Header.Get("Last-Modified"); modified != "" && len(modified) <= 64 {
-		validators.Modified = modified
-	}
-	if seconds := actionsPollInterval(resp.Header); seconds > 0 {
-		validators.Interval = seconds
-	}
-	return actionsRead{actionsValidators: validators, body: body.Bytes(), nextPage: resp.NextPage, notModified: unchanged}, nil
-}
-
-func actionsPollInterval(header http.Header) int {
-	seconds, err := strconv.Atoi(header.Get("X-Poll-Interval"))
-	if err != nil || seconds <= 0 || seconds > 86400 {
-		return 0
-	}
-	return seconds
+	validators.restValidator = read.Validator
+	return actionsRead{actionsValidators: validators, body: body.Bytes(), nextPage: read.Response.NextPage, notModified: read.NotModified}, nil
 }
 
 func actionsPollResult(state any, read actionsRead, next time.Duration) events.PollResult {

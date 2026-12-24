@@ -15,7 +15,7 @@ import (
 // Keep both ends of a comparison fixed while delivering a partial batch.
 // A side-branch commit isn't a safe replacement for the previous ref tip.
 type repoCommitState struct {
-	repoValidator
+	restValidator
 	Base string `json:"a"`
 	Head string `json:"h,omitempty"`
 	Skip int    `json:"s,omitempty"`
@@ -39,7 +39,7 @@ func (p repoPoll) commits(ctx context.Context) (events.PollResult, error) {
 	out := events.PollResult{State: p.request.State}
 	if state.Head == "" {
 		var tip []repoCommit
-		resp, err := p.get(ctx, "/commits?per_page=1&sha="+url.QueryEscape(p.args.Ref), state.repoValidator, &tip)
+		resp, err := p.get(ctx, "/commits?per_page=1&sha="+url.QueryEscape(p.args.Ref), state.restValidator, &tip)
 		if err != nil {
 			return events.PollResult{}, err
 		}
@@ -50,9 +50,9 @@ func (p repoPoll) commits(ctx context.Context) (events.PollResult, error) {
 		if len(tip) == 0 || !looksLikeSHA(tip[0].SHA) {
 			return events.PollResult{}, fmt.Errorf("missing commit SHA for watched ref")
 		}
-		state.Head, state.repoValidator = tip[0].SHA, resp.repoValidator
+		state.Head, state.restValidator = tip[0].SHA, resp.restValidator
 	}
-	out.State = encodeEventState(repoCommitState{Base: state.Head, repoValidator: state.repoValidator})
+	out.State = encodeEventState(repoCommitState{Base: state.Head, restValidator: state.restValidator})
 	if state.Base == "" || state.Base == state.Head {
 		return out, nil
 	}
@@ -104,7 +104,7 @@ func (p repoPoll) compareCommits(ctx context.Context, state repoCommitState, out
 			Commits []repoCommit `json:"commits"`
 		}
 		path := "/compare/" + state.Base + "..." + state.Head + "?per_page=100&page=" + strconv.Itoa(page)
-		resp, err := p.get(ctx, path, repoValidator{}, &comparison)
+		resp, err := p.get(ctx, path, restValidator{}, &comparison)
 		out.NextPoll = max(out.NextPoll, resp.interval)
 		if err != nil {
 			if resp.status == http.StatusNotFound && state.Skip == 0 {
@@ -135,7 +135,7 @@ func (p repoPoll) pathCommits(ctx context.Context, head string, out *events.Poll
 	for page := 1; page <= 3; page++ {
 		params.Set("page", strconv.Itoa(page))
 		var items []repoCommit
-		resp, err := p.get(ctx, "/commits?"+params.Encode(), repoValidator{}, &items)
+		resp, err := p.get(ctx, "/commits?"+params.Encode(), restValidator{}, &items)
 		if err != nil {
 			return nil, err
 		}

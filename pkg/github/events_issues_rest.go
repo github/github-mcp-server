@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,8 +57,8 @@ func listIssueRESTPage[T any](ctx context.Context, client *gogithub.Client, path
 	}
 	// GitHub's clock and requested interval come with a 304 as well, so a
 	// quiet poll keeps them.
-	page.PollEvery = issuePollEvery(resp)
-	page.ServerTime = issueServerTimeOf(resp)
+	page.PollEvery = restPollInterval(resp.Header)
+	page.ServerTime = restDate(resp.Header)
 	if resp.StatusCode == http.StatusNotModified {
 		page.NotModified, page.ETag, page.Items = true, etag, nil
 		return page, resp, nil
@@ -70,14 +69,6 @@ func listIssueRESTPage[T any](ctx context.Context, client *gogithub.Client, path
 	page.ETag = issueETagToken(resp.Header.Get("ETag"))
 	page.NextPage, page.LastPage = resp.NextPage, resp.LastPage
 	return page, resp, nil
-}
-
-// issuePollEvery is the interval GitHub asks to be polled at, if it says.
-func issuePollEvery(resp *gogithub.Response) time.Duration {
-	if seconds, err := strconv.Atoi(resp.Header.Get("X-Poll-Interval")); err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	return 0
 }
 
 // issueRESTObject is one object read with a conditional request.
@@ -105,7 +96,7 @@ func getIssueRESTObject[T any](ctx context.Context, client *gogithub.Client, pat
 		return obj, resp, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	obj.PollEvery, obj.ServerTime = issuePollEvery(resp), issueServerTimeOf(resp)
+	obj.PollEvery, obj.ServerTime = restPollInterval(resp.Header), restDate(resp.Header)
 	switch {
 	case resp.StatusCode == http.StatusNotModified:
 		obj.NotModified, obj.ETag = true, etag
@@ -114,11 +105,6 @@ func getIssueRESTObject[T any](ctx context.Context, client *gogithub.Client, pat
 		obj.ETag = issueETagToken(resp.Header.Get("ETag"))
 	}
 	return obj, resp, err
-}
-
-func issueServerTimeOf(resp *gogithub.Response) time.Time {
-	t, _ := http.ParseTime(resp.Header.Get("Date"))
-	return t
 }
 
 // issueETagToken reduces an entity tag to the opaque part that identifies the

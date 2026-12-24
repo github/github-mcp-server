@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -19,7 +18,7 @@ import (
 // These endpoints describe current state rather than a log. Keep only the
 // identifiers and fingerprints needed to compare consecutive observations.
 type repoSnapshot struct {
-	repoValidator
+	restValidator
 	Observed int64            `json:"t"`
 	ID       int64            `json:"i,omitempty"`
 	Value    string           `json:"v,omitempty"`
@@ -60,7 +59,7 @@ func (p repoPoll) snapshot(ctx context.Context) (events.PollResult, error) {
 	if resp.status == http.StatusNotModified {
 		return out, nil
 	}
-	next.repoValidator = resp.repoValidator
+	next.restValidator = resp.restValidator
 	next.Observed = p.now.UnixNano()
 	if p.event == EventRepositoryCreated && !resp.date.IsZero() {
 		next.Observed = resp.date.UnixNano()
@@ -89,7 +88,7 @@ func (p repoPoll) snapshot(ctx context.Context) (events.PollResult, error) {
 		}
 		if len(out.Events) == p.request.MaxEvents {
 			out.HasMore = true
-			prev.repoValidator = repoValidator{}
+			prev.restValidator = restValidator{}
 			prev.Revision = revision
 			prev.BatchAt = at.UnixNano()
 			out.State = encodeEventState(prev)
@@ -108,8 +107,7 @@ func (p repoPoll) snapshot(ctx context.Context) (events.PollResult, error) {
 }
 
 func repoFingerprint(values ...any) string {
-	sum := sha256.Sum256(encodeEventState(values))
-	return fmt.Sprintf("%x", sum[:8])
+	return eventsDigest(string(encodeEventState(values)))
 }
 
 func (p repoPoll) resourceChange(ctx context.Context, prev repoSnapshot, next *repoSnapshot) (repoResponse, *RepositoryEventData, error) {
@@ -123,7 +121,7 @@ func (p repoPoll) resourceChange(ctx context.Context, prev repoSnapshot, next *r
 				SHA string `json:"sha"`
 			} `json:"object"`
 		}
-		resp, err := p.get(ctx, "/git/ref/"+strings.Join(parts, "/"), prev.repoValidator, &ref)
+		resp, err := p.get(ctx, "/git/ref/"+strings.Join(parts, "/"), prev.restValidator, &ref)
 		if err != nil || resp.status == http.StatusNotModified {
 			return resp, nil, err
 		}
@@ -148,7 +146,7 @@ func (p repoPoll) resourceChange(ctx context.Context, prev repoSnapshot, next *r
 			Login string `json:"login"`
 		} `json:"owner"`
 	}
-	resp, err := p.get(ctx, "", prev.repoValidator, &repo)
+	resp, err := p.get(ctx, "", prev.restValidator, &repo)
 	if p.event == EventRepositoryCreated && resp.status == http.StatusNotFound {
 		// Missing and inaccessible are indistinguishable. Only a resource
 		// created after this observation can satisfy a creation watch.
@@ -209,7 +207,7 @@ func (p repoPoll) collaboratorChanges(ctx context.Context, prev repoSnapshot, ne
 	var members []struct {
 		ID int64 `json:"id"`
 	}
-	resp, err := p.get(ctx, "/collaborators?affiliation=direct&per_page=100", prev.repoValidator, &members)
+	resp, err := p.get(ctx, "/collaborators?affiliation=direct&per_page=100", prev.restValidator, &members)
 	if err != nil || resp.status == http.StatusNotModified {
 		return resp, nil, err
 	}
@@ -249,15 +247,15 @@ func (p repoPoll) releaseChanges(ctx context.Context, prev repoSnapshot, next *r
 	var resp repoResponse
 	var err error
 	if p.args.ReleaseID == 0 {
-		resp, err = p.get(ctx, "/releases?per_page=30", prev.repoValidator, &releases)
+		resp, err = p.get(ctx, "/releases?per_page=30", prev.restValidator, &releases)
 	} else {
 		var release observedRelease
-		resp, err = p.get(ctx, "/releases/"+strconv.FormatInt(p.args.ReleaseID, 10), prev.repoValidator, &release)
+		resp, err = p.get(ctx, "/releases/"+strconv.FormatInt(p.args.ReleaseID, 10), prev.restValidator, &release)
 		// A missing repository is not a deleted release. Verify continued
 		// access to the list before reporting the disappearance.
 		if resp.status == http.StatusNotFound && p.event == EventReleaseDeleted && p.request.State != nil {
 			var list repoResponse
-			list, err = p.get(ctx, "/releases?per_page=1", repoValidator{}, nil)
+			list, err = p.get(ctx, "/releases?per_page=1", restValidator{}, nil)
 			resp.interval = max(resp.interval, list.interval)
 		} else {
 			releases = append(releases, release)
@@ -305,7 +303,7 @@ func (p repoPoll) releaseChanges(ctx context.Context, prev repoSnapshot, next *r
 					continue
 				}
 				confirmations--
-				check, err := p.get(ctx, "/releases/"+strconv.FormatInt(id, 10), repoValidator{}, nil)
+				check, err := p.get(ctx, "/releases/"+strconv.FormatInt(id, 10), restValidator{}, nil)
 				resp.interval = max(resp.interval, check.interval)
 				if check.status != http.StatusNotFound {
 					if err != nil {

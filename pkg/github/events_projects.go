@@ -2,8 +2,6 @@ package github
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,8 +145,7 @@ func (s *projectsEventSource) poll(ctx context.Context, event string, args Proje
 // them: two such clients never share what they read.
 func projectsCredentialOf(ctx context.Context, reader projectsReader) projectsCredential {
 	if info, ok := ghcontext.GetTokenInfo(ctx); ok && info != nil && info.Token != "" {
-		sum := sha256.Sum256([]byte(info.Token))
-		return projectsCredential{token: hex.EncodeToString(sum[:8])}
+		return projectsCredential{token: eventsDigest(info.Token)}
 	}
 	if fixed, ok := reader.(interface{ graphQLClient() *githubv4.Client }); ok {
 		return projectsCredential{client: fixed.graphQLClient()}

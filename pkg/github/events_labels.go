@@ -168,7 +168,7 @@ type labelItem struct {
 }
 
 func (l labelItem) digest() string {
-	return issueDigest(l.Name, l.Color, l.Description)[:8]
+	return eventsDigest(l.Name, l.Color, l.Description)[:8]
 }
 
 // labelSnapshot is a set of labels, ordered by ID.
@@ -184,7 +184,7 @@ func newLabelSnapshot(items []labelItem) *labelSnapshot {
 	for _, item := range items {
 		parts = append(parts, strconv.FormatInt(item.ID, 10), item.Name, item.Color, item.Description)
 	}
-	return &labelSnapshot{items: items, digest: issueDigest(parts...)}
+	return &labelSnapshot{items: items, digest: eventsDigest(parts...)}
 }
 
 // labelSnapshotStore keeps snapshots for the pollers that compare against them,
@@ -464,11 +464,8 @@ func readLabels(ctx context.Context, client *gogithub.Client, args LabelLifecycl
 			return read, events.ResourceExhausted("the repository has more labels than can be watched", "labels_per_repository", maxLabelPages*labelsPerPage)
 		}
 		pages[page] = pg.Items
-		// A full page is followed by one more read even when GitHub names no
-		// next page: if the page was unchanged, a label added after it would
-		// otherwise go unseen, and the empty page after it has an entity tag
-		// like any other.
-		if pg.NextPage == 0 && len(pg.Items) < labelsPerPage {
+		// The empty page after a full one has an entity tag like any other.
+		if followingPage(page, pg, labelsPerPage) == 0 {
 			break
 		}
 	}

@@ -63,49 +63,23 @@ func newRESTPullPoller(client eventsClientFunc, read func(*pullPoll) error) even
 	})
 }
 
-type pullValidator struct {
-	ETag     string `json:"e,omitempty"`
-	Modified string `json:"m,omitempty"`
-}
-
-func (p *pullPoll) get(path string, validator *pullValidator, dst any) (*gogithub.Response, error) {
-	req, err := p.client.NewRequest(p.ctx, http.MethodGet, p.repo+path, nil)
+func (p *pullPoll) get(path string, validator *restValidator, dst any) (*gogithub.Response, error) {
+	var v restValidator
+	if validator != nil {
+		v = *validator
+	}
+	read, err := getConditional(p.ctx, p.client, p.repo+path, v, dst)
+	p.result.NextPoll = max(p.result.NextPoll, read.PollInterval)
 	if err != nil {
-		return nil, err
+		return nil, eventsAPIError("reading pull request events", "pull request", read.Response, err)
 	}
 	if validator != nil {
-		if validator.ETag != "" {
-			req.Header.Set("If-None-Match", validator.ETag)
-		} else if validator.Modified != "" {
-			req.Header.Set("If-Modified-Since", validator.Modified)
-		}
+		*validator = read.Validator
 	}
-	resp, err := p.client.Do(req, dst)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
-		if seconds, parseErr := strconv.ParseInt(resp.Header.Get("X-Poll-Interval"), 10, 32); parseErr == nil && seconds > 0 {
-			p.result.NextPoll = max(p.result.NextPoll, time.Duration(seconds)*time.Second)
-		}
-		if resp.StatusCode == http.StatusNotModified && validator != nil && *validator != (pullValidator{}) {
-			return resp, nil
-		}
-	}
-	if err != nil {
-		return nil, eventsAPIError("reading pull request events", "pull request", resp, err)
-	}
-	if validator != nil {
-		// Bound the space reserved for validators in a 2 KiB cursor.
-		*validator = pullValidator{}
-		if tag := resp.Header.Get("ETag"); tag != "" && len(tag) <= 128 {
-			validator.ETag = tag
-		} else if modified := resp.Header.Get("Last-Modified"); len(modified) <= 64 {
-			validator.Modified = modified
-		}
-	}
-	return resp, nil
+	return read.Response, nil
 }
 
-func (p *pullPoll) pull(number int, validator *pullValidator) (*gogithub.PullRequest, error) {
+func (p *pullPoll) pull(number int, validator *restValidator) (*gogithub.PullRequest, error) {
 	var pr gogithub.PullRequest
 	resp, err := p.get("pulls/"+strconv.Itoa(number), validator, &pr)
 	if err != nil || resp.StatusCode == http.StatusNotModified {
@@ -133,7 +107,7 @@ func (p *pullPoll) emit(id string, at time.Time, data any) bool {
 // These fields have no complete REST event history. Compare a single snapshot
 // for all of them; a title, body or base ref never needs to leave the poller.
 type pullSnapshot struct {
-	pullValidator
+	restValidator
 	Edit           string `json:"d"`
 	Head           string `json:"h"`
 	AutoMerge      bool   `json:"a"`
@@ -149,7 +123,7 @@ func pollPullState(p *pullPoll) error {
 			return events.InvalidParams("invalid pull request state cursor")
 		}
 	}
-	pr, err := p.pull(p.number, &prev.pullValidator)
+	pr, err := p.pull(p.number, &prev.restValidator)
 	if err != nil {
 		return err
 	}
@@ -159,7 +133,7 @@ func pollPullState(p *pullPoll) error {
 	}
 	edit := sha256.Sum256(encodeEventState([]string{pr.GetTitle(), pr.GetBody(), pr.GetBase().GetRef()}))
 	next := pullSnapshot{
-		pullValidator:  prev.pullValidator,
+		restValidator:  prev.restValidator,
 		Edit:           fmt.Sprintf("%x", edit[:16]),
 		Head:           pr.GetHead().GetSHA(),
 		AutoMerge:      pr.AutoMerge != nil,
@@ -210,7 +184,7 @@ func pollPullState(p *pullPoll) error {
 		}
 	}
 	if p.result.HasMore {
-		prev.pullValidator = pullValidator{}
+		prev.restValidator = restValidator{}
 	}
 	p.result.State = encodeEventState(prev)
 	return nil

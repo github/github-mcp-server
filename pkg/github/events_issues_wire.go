@@ -1,8 +1,6 @@
 package github
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -167,11 +165,4 @@ func sameRepositoryNumber(ref *issueRefWire, owner, repo string) int {
 		return 0
 	}
 	return ref.Number
-}
-
-// issueDigest is a short stable fingerprint of a value, kept in a cursor to notice
-// that the value has changed without keeping it.
-func issueDigest(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:8])
 }

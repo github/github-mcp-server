@@ -3,8 +3,6 @@ package github
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -385,10 +383,7 @@ func decodeCopilotCursor[S any](raw json.RawMessage, what string) (S, error) {
 
 func (c copilotStateCursor) valid() bool { return len(c.State) <= maxCopilotStateLength }
 
-func copilotIDDigest(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	return hex.EncodeToString(sum[:4])
-}
+func copilotIDDigest(id string) string { return eventsDigest(id)[:8] }
 
 // copilotSessionTime is when a session last changed state as far as the task
 // reports it: when it completed, else when it was last updated, else when it

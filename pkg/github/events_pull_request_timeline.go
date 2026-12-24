@@ -52,7 +52,7 @@ func (item pullTimelineItem) anchor() string {
 
 type pullTimelinePage struct {
 	number, next, last int
-	validator          pullValidator
+	validator          restValidator
 	anchor             string
 	oldest, newest     int64
 	anchored, pending  bool
@@ -74,7 +74,7 @@ func pollPullTimeline(p *pullPoll) error {
 func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews bool) (*pullTimelinePage, error) {
 	page := &pullTimelinePage{number: number}
 	if number == state.Page {
-		page.validator = state.pullValidator
+		page.validator = state.restValidator
 	}
 	var batch []pullTimelineItem
 	path := fmt.Sprintf("issues/%d/timeline?per_page=100&page=%d", p.number, number)
@@ -91,7 +91,7 @@ func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews 
 	}
 	if len(batch) == 100 || page.next != 0 || (len(batch) == 0 && number > 1) {
 		// Full and out-of-range pages can stay unchanged as the tail moves.
-		page.validator = pullValidator{}
+		page.validator = restValidator{}
 	}
 	for _, item := range batch {
 		// Also anchor quiet pages containing only unrelated activity.
@@ -248,7 +248,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 	if err != nil {
 		return err
 	}
-	state.Page, state.Anchor, state.pullValidator = page.number, "", page.validator
+	state.Page, state.Anchor, state.restValidator = page.number, "", page.validator
 	slices.SortFunc(items, func(a, b pullTimelineItem) int { return a.position().compare(b.position()) })
 	items = slices.CompactFunc(items, func(a, b pullTimelineItem) bool { return a.position() == b.position() })
 	// Once dismissed, a reviewed record shows only "dismissed". The
@@ -266,7 +266,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 			for _, pending := range items[i+1:] {
 				state.Page = min(state.Page, pending.page)
 			}
-			state.pullValidator = pullValidator{}
+			state.restValidator = restValidator{}
 			break
 		}
 		p.advance(&state.pullBoundary, item.position())
@@ -278,7 +278,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 		resume = pages[resume.number-1]
 	}
 	if resume.number != page.number || resume.mayHaveEarlierTies(state.At) {
-		state.pullValidator = pullValidator{}
+		state.restValidator = restValidator{}
 		if resume.mayHaveEarlierTies(state.At) || (page.next != 0 && page.number-resume.number == maxPullFeedPages-1) {
 			// Keep the tail hint when the tie won't fit in one poll.
 			p.result.Truncated = true
@@ -300,7 +300,7 @@ func (p *pullPoll) timeline(reviews bool) error {
 		}
 	}
 	if len(state.PendingPages) > 0 {
-		state.pullValidator = pullValidator{}
+		state.restValidator = restValidator{}
 		slices.Sort(state.PendingPages)
 		if len(state.PendingPages) >= maxPullFeedPages {
 			state.PendingPages = state.PendingPages[:maxPullFeedPages-1]

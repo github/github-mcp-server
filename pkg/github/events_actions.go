@@ -148,11 +148,11 @@ func (s *actionsREST) pollRun(ctx context.Context, client *gogithub.Client, name
 			if err != nil {
 				return events.PollResult{}, eventsAPIError("reading workflow run attempt", "workflow run attempt", attemptResp, err)
 			}
-			state.Interval = max(state.Interval, actionsPollInterval(attemptResp.Header))
+			state.Interval = max(state.Interval, int(restPollInterval(attemptResp.Header)/time.Second))
 			result.NextPoll = max(result.NextPoll, state.interval())
 			result.Paced = state.Interval == 0
 			if current.GetStatus() != "completed" {
-				state.ETag, state.Modified = "", ""
+				state.restValidator = restValidator{}
 				break
 			}
 		}
