@@ -63,14 +63,17 @@ hosts are not supported.
 The private download URL is a bearer capability. GitHub checks the requester's
 access when the URL is issued and again when it is fetched, but anyone holding
 the URL can fetch the file until it expires, and the server cannot verify who
-that is. The advertised `expiresAt` is 30 seconds after issue, conservatively
-below the roughly one-minute lifetime GitHub's raw tokens have been observed to
-have; GitHub does not document this lifetime. If the user loses access before
-the URL is fetched, the fetch fails. A fresh URL is issued on every call, and
-clients must fetch it immediately, must not follow redirects, and must treat the
-URL as a secret (keep it out of model context, logs, and telemetry). The server
-does not fetch or probe the URL, so the target is not verified to be fetchable
-and carries no digest.
+that is. The advertised `expiresAt` is derived from the time the server started
+the Contents API request (the token is issued during that call), not from when
+the response was processed: start plus 30 seconds, truncated to the second.
+That is a conservative bound, not a guarantee: GitHub does not document the
+token lifetime, about one minute from issue is only an unverified assumption,
+and 30 seconds is subtracted as a safety margin. If the user loses access
+before the URL is fetched, the fetch fails. A fresh URL is issued on every
+call, and clients must fetch it immediately, must not follow redirects, and
+must treat the URL as a secret (keep it out of model context, logs, and
+telemetry). The server does not fetch or probe the URL, so the target is not
+verified to be fetchable and carries no digest.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.

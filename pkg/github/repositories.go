@@ -1078,6 +1078,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 			var fileSHA string
 			opts := &github.RepositoryContentGetOptions{Ref: ref}
 
+			contentsRequestStart := time.Now()
 			// Always call GitHub Contents API first to get metadata including SHA and determine if it's a file or directory
 			fileContent, dirContent, respContents, err := client.Repositories.GetContents(ctx, owner, repo, path, opts)
 			if respContents != nil {
@@ -1136,7 +1137,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
 					}
 					if private {
-						if result := signedFileDownload(owner, repo, path, fileContent, successNote); result != nil {
+						if result := signedFileDownload(owner, repo, path, contentsRequestStart, fileContent, successNote); result != nil {
 							return repositoryContentResult(attachIFC(result))
 						}
 					}

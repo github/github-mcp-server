@@ -162,6 +162,7 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 				}
 				request.Params.Meta = mcp.Meta{mcp.MetaKeyProtocolVersion: protocol, mcp.MetaKeyClientCapabilities: tc.capability}
 			}
+			requestStart := time.Now().Truncate(time.Second)
 			anonymousCalls := 0
 			transport := recorderTransport{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { anonymousCalls++ })}
 			tool := getFileContents(translations.NullTranslationHelper, transport)
@@ -207,8 +208,10 @@ func TestFilesExtensionSignedDownloads(t *testing.T) {
 				assert.Equal(t, "application/octet-stream", target.MIMEType)
 				expires, err := time.Parse(time.RFC3339, target.ExpiresAt)
 				require.NoError(t, err)
-				assert.WithinDuration(t, time.Now().Add(signedFileDownloadTTL), expires, 5*time.Second)
-				assert.Less(t, signedFileDownloadTTL, time.Minute)
+				// Counted from before the Contents call, minus a margin, never from receipt.
+				assert.False(t, expires.After(requestStart.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin)))
+				assert.True(t, expires.After(time.Now()))
+				assert.Less(t, assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin, assumedSignedFileDownloadTTL)
 				assert.NotContains(t, string(encoded), string(content))
 			case tc.wantError:
 				assert.NotContains(t, result.Meta, filesExtensionID)
@@ -307,4 +310,49 @@ func TestFilesExtensionSignedDownloadOverMCP(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, content, got)
 	assert.Equal(t, meta.Downloads[0].Size, len(got))
+}
+
+func TestFilesExtensionSignedDownloadExpiryIgnoresResponseDelay(t *testing.T) {
+	content := []byte("private bytes")
+	sha := gitBlobSHA(content)
+	downloadURL := signedTestURL("raw.githubusercontent.com")
+	api := MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/contents/") {
+			time.Sleep(1500 * time.Millisecond)
+			mockResponse(t, http.StatusOK, &github.RepositoryContent{
+				Name: new("secret file.txt"), Type: new("file"), SHA: &sha,
+				Size: new(len(content)), Content: new(string(content)), DownloadURL: &downloadURL,
+			})(w, r)
+			return
+		}
+		mockResponse(t, http.StatusOK, `{"private":true,"visibility":"private"}`)(w, r)
+	})
+	deps := BaseDeps{Client: mustNewGHClient(t, api), featureChecker: featureCheckerFor(FeatureFlagFilesExtension)}
+	request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "path": signedTestPath, "sha": signedTestCommit})
+	request.Params.Meta = mcp.Meta{
+		mcp.MetaKeyProtocolVersion:    inventory.ProtocolVersionMultiRoundTrip,
+		mcp.MetaKeyClientCapabilities: map[string]any{"extensions": map[string]any{filesExtensionID: map[string]any{"download": map[string]any{}}}},
+	}
+	requestStart := time.Now()
+	tool := getFileContents(translations.NullTranslationHelper, nil)
+	result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	responseProcessed := time.Now()
+
+	metaJSON, err := json.Marshal(result.Meta[filesExtensionID])
+	require.NoError(t, err)
+	var meta struct {
+		Downloads []struct {
+			ExpiresAt string `json:"expiresAt"`
+		} `json:"downloads"`
+	}
+	require.NoError(t, json.Unmarshal(metaJSON, &meta))
+	require.Len(t, meta.Downloads, 1)
+	expires, err := time.Parse(time.RFC3339, meta.Downloads[0].ExpiresAt)
+	require.NoError(t, err)
+	limit := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin)
+	assert.False(t, expires.After(limit), "expiry must be counted from request start")
+	assert.True(t, expires.Before(responseProcessed.Add(assumedSignedFileDownloadTTL-signedFileDownloadExpiryMargin-time.Second)),
+		"expiry must not be counted from response processing")
 }

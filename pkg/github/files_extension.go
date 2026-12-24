@@ -172,11 +172,13 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 }
 
 const (
-	// GitHub documents no lifetime for these tokens; they have been observed to
-	// last about a minute, so the advertised expiry stays well below that.
-	signedFileDownloadTTL = 30 * time.Second
-	maxFileDownloadSize   = 100 * 1024 * 1024
-	lfsPointerPrefix      = "version https://git-lfs.github.com/spec/v1"
+	// GitHub documents no lifetime for these tokens. They are assumed to last
+	// about a minute from issue, which is unverified at runtime, so the
+	// advertised expiry subtracts a safety margin from that assumption.
+	assumedSignedFileDownloadTTL   = 60 * time.Second
+	signedFileDownloadExpiryMargin = 30 * time.Second
+	maxFileDownloadSize            = 100 * 1024 * 1024
+	lfsPointerPrefix               = "version https://git-lfs.github.com/spec/v1"
 )
 
 // signedDownloadHosts are the only hosts a Contents API download_url may point
@@ -207,21 +209,24 @@ func validSignedDownloadURL(rawURL, owner, repo, path string) bool {
 // capability: anyone holding it can fetch the file until it expires. Callers
 // must have checked the flag, the client's download capability and that the
 // repository is private. A nil result means the legacy behavior applies.
-func signedFileDownload(owner, repo, path string, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
+//
+// requestStart must be captured before the Contents API call: the token is
+// issued during that call, so counting from it can never outlive the token.
+func signedFileDownload(owner, repo, path string, requestStart time.Time, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
 	if isLFSPointer(file) {
 		return nil
 	}
-	issuedAt := time.Now()
+	expiresAt := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin)
 	size := int64(file.GetSize())
-	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), owner, repo, path) {
+	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), owner, repo, path) || !expiresAt.After(time.Now()) {
 		return utils.NewToolResultError("file download is unavailable")
 	}
-	result := utils.NewToolResultText(fmt.Sprintf("File %s is available for download (SHA: %s).%s", file.GetName(), file.GetSHA(), successNote))
+	result := utils.NewToolResultText(fmt.Sprintf("File %s is available for download until %s (SHA: %s).%s", file.GetName(), expiresAt.UTC().Format(time.RFC3339), file.GetSHA(), successNote))
 	result.Meta = mcp.Meta{filesExtensionID: map[string]any{
 		"downloads": []any{map[string]any{
 			"name": file.GetName(), "mimeType": "application/octet-stream", "size": size,
 			"url": file.GetDownloadURL(), "credentials": "omit",
-			"expiresAt": issuedAt.Add(signedFileDownloadTTL).UTC().Format(time.RFC3339),
+			"expiresAt": expiresAt.UTC().Format(time.RFC3339),
 		}},
 	}}
 	return result
