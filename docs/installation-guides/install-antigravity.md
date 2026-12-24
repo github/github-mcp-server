@@ -147,6 +147,10 @@ Make sure the remote server entry has `serverUrl` (or `url`) pointing at the Str
 
 Also confirm you edited the file Antigravity actually reads: the global configuration at `~/.gemini/config/mcp_config.json`.
 
+### File contents not displaying properly
+
+Some Antigravity versions have limited support for embedded resources, which `get_file_contents` uses by default. Enable the `disable_embedded_resources` [feature flag](../feature-flags.md) (for example `--features=disable_embedded_resources`) to return text and image files as plain content.
+
 ### Server not appearing in MCP list
 
 - Verify JSON syntax in your config file

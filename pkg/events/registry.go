@@ -153,17 +153,24 @@ func (r *Registry) Poll(ctx context.Context, p PollParams) (*PollOutcome, error)
 		return nil, err
 	}
 
-	next := res.NextPoll
-	if res.HasMore {
+	// A backlog is drained at once unless reading more needs another upstream
+	// request the source must wait for, such as X-Poll-Interval or a rate
+	// limit's retry. Clients ignore nextPollMs while hasMore is set, so the
+	// backlog is then reported as not yet available; the cursor keeps its place.
+	hasMore, next := res.HasMore, res.NextPoll
+	switch {
+	case hasMore && next > 0 && !res.Paced:
+		hasMore = false
+	case hasMore:
 		next = 0
-	} else if next <= 0 {
+	case next <= 0:
 		next = DefaultNextPoll
 	}
 	events := res.Events
 	if events == nil {
 		events = []Occurrence{}
 	}
-	return &PollOutcome{Events: events, Cursor: cursor, Truncated: res.Truncated, HasMore: res.HasMore, NextPoll: next}, nil
+	return &PollOutcome{Events: events, Cursor: cursor, Truncated: res.Truncated, HasMore: hasMore, NextPoll: next}, nil
 }
 
 // cursorEnvelope is the cursor's wire form. It is bound to its subscription so

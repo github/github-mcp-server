@@ -83,6 +83,13 @@ type MCPServerConfig struct {
 	// forwarding, whichever backend supplies them. See EventForwarding.
 	EventForwarding *EventForwarding
 
+	// EventAuthorization, when non-nil, runs before every events/poll that
+	// passed validation, ahead of any backend. A non-nil error is returned to
+	// the client in place of the poll. events/poll is not a tool call, so
+	// ToolHandlerMiddleware never sees it; a deployment that authorizes
+	// lazily in tool middleware does the same for events here.
+	EventAuthorization func(ctx context.Context) error
+
 	// TokenScopes contains the OAuth scopes available to the token.
 	// When non-nil, tools requiring scopes not in this list will be hidden.
 	// This is used for PAT scope filtering where we can't issue scope challenges.

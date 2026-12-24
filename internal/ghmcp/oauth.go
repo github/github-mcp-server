@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/github/github-mcp-server/v2/internal/oauth"
+	"github.com/github/github-mcp-server/v2/pkg/events"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -145,6 +146,29 @@ func createOAuthToolMiddleware(mgr oauthAuthenticator, logger *slog.Logger) inve
 			}
 			return startMultiRoundTripAuthorization(ctx, mgr, next, req, logger)
 		}
+	}
+}
+
+// authorizeEventPolls starts authorization for an events/poll made before the
+// session has a token. Without it an events-only client would poll
+// anonymously and see a private target as not found. Events are served only on
+// protocol versions that forbid server-initiated requests, and the extension
+// has no input-request round trip, so the instructions come back as Forbidden
+// and the client polls again once the user has authorized.
+func authorizeEventPolls(mgr oauthAuthenticator, logger *slog.Logger) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if mgr.HasToken() {
+			return nil
+		}
+		outcome, err := mgr.Authenticate(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("github authorization failed: %w", err)
+		}
+		if outcome == nil || outcome.UserAction == nil {
+			return nil
+		}
+		logger.Info("surfacing github authorization instructions to an events client")
+		return events.Forbidden(outcome.UserAction.Message)
 	}
 }
 
