@@ -507,12 +507,16 @@ func TestMaxAgeIsAppliedWhenZeroAndNeverWraps(t *testing.T) {
 
 func TestAnUpstreamIntervalHoldsEvenWithABacklog(t *testing.T) {
 	tests := []struct {
-		name   string
-		result events.PollResult
-		want   int64
+		name     string
+		result   events.PollResult
+		wantMore bool
+		want     int64
 	}{
-		{name: "a backlog is drained at once", result: events.PollResult{HasMore: true}, want: 0},
-		{name: "a backlog waits for the interval the source asks for", result: events.PollResult{HasMore: true, NextPoll: 45 * time.Second}, want: 45000},
+		{name: "a backlog is drained at once", result: events.PollResult{HasMore: true}, wantMore: true, want: 0},
+		{name: "a paced backlog is drained at once", result: events.PollResult{HasMore: true, NextPoll: 45 * time.Second, Paced: true}, wantMore: true, want: 0},
+		// Clients ignore nextPollMs while hasMore is set, so the backlog waits
+		// only if it is not reported.
+		{name: "a backlog waits for the interval the source asks for", result: events.PollResult{HasMore: true, NextPoll: 45 * time.Second}, wantMore: false, want: 45000},
 		{name: "a quiet source gets the default", result: events.PollResult{}, want: events.DefaultNextPoll.Milliseconds()},
 		{name: "a quiet source keeps its interval", result: events.PollResult{NextPoll: 45 * time.Second}, want: 45000},
 	}
@@ -526,6 +530,7 @@ func TestAnUpstreamIntervalHoldsEvenWithABacklog(t *testing.T) {
 			conn := connect(t, newRegistry(t, events.Backend{Poller: fixed}), events.ProtocolVersion)
 			res, err := conn.poll(t, pollParams("a", nil))
 			require.NoError(t, err)
+			assert.Equal(t, tc.wantMore, res.HasMore)
 			assert.Equal(t, tc.want, res.NextPollMs)
 		})
 	}

@@ -221,7 +221,10 @@ Polling follows the extension's rules:
 - Cursors are opaque, bound to their subscription, and limited to 2 KiB.
   Persist the one returned by each poll, including empty ones.
 - `maxEvents` defaults to 50 and is capped at 100. When `hasMore` is true,
-  poll again at once; otherwise wait `nextPollMs`.
+  poll again at once; otherwise wait `nextPollMs`. A backlog that needs
+  another GitHub request before an interval GitHub asked for has passed is
+  reported with `hasMore: false` and that interval, since clients ignore
+  `nextPollMs` while `hasMore` is true.
 - `truncated: true` means events may have been skipped (for example, a
   `maxAgeMs` window cut off older occurrences); re-read state with a tool.
 - A poll reads a bounded number of GitHub API pages and returns immediately; a
