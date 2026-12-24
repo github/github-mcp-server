@@ -126,8 +126,9 @@ type ServerConfig struct {
 	// the MCP endpoints. When zero, middleware.DefaultMaxRequestBodyBytes is used.
 	MaxRequestBodyBytes int64
 
-	disableDeleteRepository bool
-	disableDeleteAutomation bool
+	disableDeleteRepository  bool
+	disableDeleteAutomation  bool
+	defaultToolTitleLanguage string
 }
 
 func RunHTTPServer(cfg ServerConfig) error {
@@ -136,11 +137,11 @@ func RunHTTPServer(cfg ServerConfig) error {
 	defer stop()
 
 	t, dumpTranslations := translations.TranslationHelper()
-	t = translations.WithToolTitleLanguage(
-		t,
+	cfg.defaultToolTitleLanguage = translations.DefaultToolTitleLanguage(
 		os.Getenv(translations.ToolTitleLanguageEnv),
 		github.ResolveFeatureFlags(cfg.EnabledFeatures, cfg.InsidersMode)[github.FeatureFlagLocalizedToolTitles],
 	)
+	t = translations.WithToolTitleLanguage(t, cfg.defaultToolTitleLanguage, true)
 
 	logLevel, err := httpLogLevel(cfg.LogLevel, cfg.LogFilePath)
 	if err != nil {

@@ -46,10 +46,11 @@ startup:
 GITHUB_FEATURES=localized_tool_titles GITHUB_MCP_TOOL_TITLE_LANGUAGE=es github-mcp-server stdio
 ```
 
-This experiment is off by default and is not enabled by Insiders Mode. The
-language is fixed for the process; this does not implement per-request language
-negotiation or SEP-2792. Tool names, descriptions, schemas, and per-key
-translation overrides are unchanged.
+This flag is off by default and is not enabled by Insiders Mode. It sets
+the default at startup; clients can still override it per request using
+[SEP-2792 language negotiation](../README.md#per-request-discovery-language-sep-2792-draft).
+The flag does not change tool names, descriptions, schemas, or per-key
+translation overrides.
 
 ## Experimental file downloads
 

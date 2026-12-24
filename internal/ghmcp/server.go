@@ -327,11 +327,11 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	defer stop()
 
 	t, dumpTranslations := translations.TranslationHelper()
-	t = translations.WithToolTitleLanguage(
-		t,
+	defaultToolTitleLanguage := translations.DefaultToolTitleLanguage(
 		os.Getenv(translations.ToolTitleLanguageEnv),
 		github.ResolveFeatureFlags(cfg.EnabledFeatures, cfg.InsidersMode)[github.FeatureFlagLocalizedToolTitles],
 	)
+	t = translations.WithToolTitleLanguage(t, defaultToolTitleLanguage, true)
 
 	var slogHandler slog.Handler
 	var logOutput io.Writer
@@ -378,24 +378,25 @@ func RunStdioServer(cfg StdioServerConfig) error {
 	}
 
 	ghServer, err := NewStdioMCPServer(ctx, github.MCPServerConfig{
-		Version:               cfg.Version,
-		Host:                  cfg.Host,
-		Token:                 cfg.Token,
-		EnabledToolsets:       cfg.EnabledToolsets,
-		EnabledTools:          cfg.EnabledTools,
-		EnabledFeatures:       cfg.EnabledFeatures,
-		ReadOnly:              cfg.ReadOnly,
-		Translator:            t,
-		ContentWindowSize:     cfg.ContentWindowSize,
-		LockdownMode:          cfg.LockdownMode,
-		InsidersMode:          cfg.InsidersMode,
-		ExcludeTools:          cfg.ExcludeTools,
-		Logger:                logger,
-		RepoAccessTTL:         cfg.RepoAccessCacheTTL,
-		TokenScopes:           tokenScopes,
-		TokenProvider:         tokenProvider,
-		LogToolCalls:          cfg.LogToolCalls,
-		ToolHandlerMiddleware: toolHandlerMiddleware,
+		Version:                  cfg.Version,
+		Host:                     cfg.Host,
+		Token:                    cfg.Token,
+		EnabledToolsets:          cfg.EnabledToolsets,
+		EnabledTools:             cfg.EnabledTools,
+		EnabledFeatures:          cfg.EnabledFeatures,
+		ReadOnly:                 cfg.ReadOnly,
+		Translator:               t,
+		DefaultToolTitleLanguage: defaultToolTitleLanguage,
+		ContentWindowSize:        cfg.ContentWindowSize,
+		LockdownMode:             cfg.LockdownMode,
+		InsidersMode:             cfg.InsidersMode,
+		ExcludeTools:             cfg.ExcludeTools,
+		Logger:                   logger,
+		RepoAccessTTL:            cfg.RepoAccessCacheTTL,
+		TokenScopes:              tokenScopes,
+		TokenProvider:            tokenProvider,
+		LogToolCalls:             cfg.LogToolCalls,
+		ToolHandlerMiddleware:    toolHandlerMiddleware,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create MCP server: %w", err)

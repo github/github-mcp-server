@@ -1846,13 +1846,30 @@ Following tools will filter out content from users lacking the push access:
 
 ## i18n / Overriding Descriptions
 
+### Per-request discovery language (SEP-2792 draft)
+
+Set `params._meta["io.modelcontextprotocol/acceptLanguage"]` on a
+`server/discover`, `initialize`, or `tools/list` request to select English, Spanish, or French for available
+discovery translations. For example, `"fr-CA, fr;q=0.9, en;q=0.5"` prefers
+French to English. Streamable HTTP clients also send the same value in
+`Accept-Language`; a header that disagrees with the metadata is rejected with
+HTTP 400 (JSON-RPC error `-32020`), and responses carry
+`Vary: Accept-Language`.
+
+The server reports the selected language in
+`result._meta["io.modelcontextprotocol/contentLanguage"]`. Unsupported
+preferences fall back to the configured default, normally English. Each
+request is independent; leaving out the preference uses the server default.
+Tool names, schemas, tool results and protocol errors are not translated.
+
 ### Experimental static tool-title translations
 
 Tool-title translations are an opt-in experiment. Enable
 `localized_tool_titles` and set `GITHUB_MCP_TOOL_TITLE_LANGUAGE` to `es`
-(Spanish) or `fr` (French). The language is fixed at server startup; this is
-not per-request locale negotiation or SEP-2792 support. Existing per-key
-overrides take precedence. See the [feature flag documentation](docs/feature-flags.md#experimental-static-tool-title-translations).
+(Spanish) or `fr` (French) to set the server default at startup. Existing
+per-key overrides take precedence for that default. The flag is not required
+for per-request language negotiation. See the
+[feature flag documentation](docs/feature-flags.md#experimental-static-tool-title-translations).
 
 The descriptions of the tools can be overridden by creating a
 `github-mcp-server-config.json` file in the same directory as the binary.
