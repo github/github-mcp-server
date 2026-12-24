@@ -1,8 +1,9 @@
 # Pull request events
 
 Enable [MCP events](../feature-flags.md#mcp-events) and the `pull_requests` toolset.
-These poll-only events require `pull_request_read` and are unavailable in
-lockdown mode. Start with a null cursor, read current state with the tool, then
+These poll-only events require `pull_request_read` and are unavailable in lockdown mode.
+Repository-wide lifecycle subscriptions also require `list_pull_requests`.
+Start with a null cursor, read current state with the tool, then
 poll using the returned cursor. For example, to watch reviews on PR 9:
 
 ```json
@@ -48,7 +49,9 @@ number) and `action`. They omit titles, bodies, actors and branch names.
   resolve IDs. Drain `hasMore` promptly and re-read state if `truncated` is set,
   for example when activity pushes a cursor outside a newest-first window.
 - Timeline polls recheck pages that can contain events in the checkpoint
-  second, even if the last page is unchanged. If the initial poll cannot
+  second, even if the last page is unchanged. Review polls also revisit pages
+  with pending reviews and report `truncated` if the five-page limit prevents
+  locating or rechecking them. If the initial poll cannot
   locate the end within five pages, it returns `ResourceExhausted` rather than
   replaying history. A later poll that cannot recover its boundary reports
   `truncated`. Each feed tracks up to 24 distinct IDs at its checkpoint

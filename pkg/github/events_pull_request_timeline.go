@@ -3,6 +3,7 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -15,8 +16,9 @@ import (
 
 type pullTimelinePosition struct {
 	pullFeedPosition
-	Page   int    `json:"p"`
-	Anchor string `json:"a,omitempty"`
+	Page         int    `json:"p"`
+	Anchor       string `json:"a,omitempty"`
+	PendingPages []int  `json:"r,omitempty"`
 }
 
 type pullTimelineItem struct {
@@ -53,7 +55,7 @@ type pullTimelinePage struct {
 	validator          pullValidator
 	anchor             string
 	oldest, newest     int64
-	anchored           bool
+	anchored, pending  bool
 	items              []pullTimelineItem
 }
 
@@ -107,7 +109,11 @@ func (p *pullPoll) timelinePage(number int, state pullTimelinePosition, reviews 
 			page.newest = max(page.newest, pos.At)
 		}
 		if reviews {
-			if item.Event != "review_dismissed" && (item.Event != "reviewed" || item.SubmittedAt.IsZero()) {
+			if item.Event == "reviewed" && item.SubmittedAt.IsZero() {
+				page.pending = true
+				continue
+			}
+			if item.Event != "review_dismissed" && item.Event != "reviewed" {
 				continue
 			}
 		} else if !slices.Contains(pullTimelineActions, item.Event) {
@@ -130,6 +136,9 @@ func (p *pullPoll) timeline(reviews bool) error {
 		}
 	}
 	pages := make(map[int]*pullTimelinePage)
+	atLimit := func(number int) bool {
+		return len(pages) == maxPullFeedPages && pages[number] == nil
+	}
 	read := func(number int) (*pullTimelinePage, error) {
 		if page := pages[number]; page != nil {
 			return page, nil
@@ -152,7 +161,6 @@ func (p *pullPoll) timeline(reviews bool) error {
 		p.result.State = p.req.State
 		return nil
 	}
-	var items []pullTimelineItem
 	if p.req.State == nil {
 		// Never hand out a cursor from partway through existing history.
 		for page.next != 0 || page.last > page.number {
@@ -161,26 +169,31 @@ func (p *pullPoll) timeline(reviews bool) error {
 				return err
 			}
 		}
-		// Unrelated records can establish a time boundary, never an ID
-		// boundary. Collect matching IDs tied across its preceding pages.
-		for previous := page; ; {
-			state.At = max(state.At, previous.newest)
-			for _, item := range previous.items {
-				if item.position().At == state.At {
-					items = append(items, item)
-				}
-			}
-			if !previous.mayHaveEarlierTies(state.At) {
-				break
-			}
+		// Establish the full timestamp boundary before spending the
+		// remaining budget on pending reviews.
+		previous := page
+		state.At = page.newest
+		for previous.mayHaveEarlierTies(state.At) {
 			previous, err = read(previous.number - 1)
 			if err != nil {
+				return err
+			}
+			state.At = max(state.At, previous.newest)
+		}
+		// A pending review can be submitted in place on an older page.
+		// Page one was already read to find the tail.
+		for n := previous.number - 1; reviews && n > 1; n-- {
+			if atLimit(n) {
+				p.result.Truncated = true
+				break
+			}
+			if _, err := read(n); err != nil {
 				return err
 			}
 		}
 	} else {
 		for page.mayHaveEarlierTies(state.At) && !page.anchored {
-			if len(pages) == maxPullFeedPages {
+			if atLimit(page.number - 1) {
 				p.result.Truncated = true
 				break
 			}
@@ -189,22 +202,34 @@ func (p *pullPoll) timeline(reviews bool) error {
 				return err
 			}
 		}
-		for {
-			for _, item := range page.items {
-				if state.unseen(item.position()) {
-					items = append(items, item)
-				}
-			}
-			if page.next == 0 {
-				break
-			}
-			if len(pages) == maxPullFeedPages && pages[page.next] == nil {
+		for page.next != 0 {
+			if atLimit(page.next) {
 				p.result.HasMore = true
 				break
 			}
 			page, err = read(page.next)
 			if err != nil {
 				return err
+			}
+		}
+		for _, number := range state.PendingPages {
+			if !reviews || number < 1 || number >= state.Page {
+				return events.InvalidParams("invalid pending review page")
+			}
+			if atLimit(number) {
+				p.result.Truncated = true
+				continue
+			}
+			if _, err := read(number); err != nil {
+				return err
+			}
+		}
+	}
+	var items []pullTimelineItem
+	for _, number := range slices.Sorted(maps.Keys(pages)) {
+		for _, item := range pages[number].items {
+			if state.unseen(item.position()) {
+				items = append(items, item)
 			}
 		}
 	}
@@ -254,6 +279,24 @@ func (p *pullPoll) timeline(reviews bool) error {
 			}
 		} else {
 			state.Page = resume.number
+		}
+	}
+	// Keep hints we couldn't recheck this time. The normal scan already
+	// covers the resume page onward, so reserve one read for it.
+	state.PendingPages = slices.DeleteFunc(state.PendingPages, func(n int) bool {
+		return n >= state.Page || pages[n] != nil
+	})
+	for number, seen := range pages {
+		if seen.pending && number < state.Page {
+			state.PendingPages = append(state.PendingPages, number)
+		}
+	}
+	if len(state.PendingPages) > 0 {
+		state.pullValidator = pullValidator{}
+		slices.Sort(state.PendingPages)
+		if len(state.PendingPages) >= maxPullFeedPages {
+			state.PendingPages = state.PendingPages[:maxPullFeedPages-1]
+			p.result.Truncated = true
 		}
 	}
 	p.result.State = encodeEventState(state)

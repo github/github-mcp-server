@@ -75,6 +75,28 @@ func TestPullEventDiscovery(t *testing.T) {
 	assert.Empty(t, listedEvents(t, newEventsServer(t, client, opts)))
 }
 
+func TestPullEventListingAccess(t *testing.T) {
+	t.Parallel()
+	poller := &countingPoller{}
+	reg, err := NewEventsRegistry(EventBackends{
+		EventPullRequestLifecycleChange: {Poller: poller},
+		EventPullRequestReviewChange:    {Poller: poller},
+	}, EventAccess{ToolConfigured: func(tool string) bool { return tool == "pull_request_read" }})
+	require.NoError(t, err)
+
+	repo := events.PollParams{Name: EventPullRequestLifecycleChange, Arguments: json.RawMessage(`{"owner":"o","repo":"r"}`)}
+	pr := events.PollParams{Name: EventPullRequestReviewChange, Arguments: json.RawMessage(`{"owner":"o","repo":"r","pull_number":9}`)}
+	_, err = reg.Poll(t.Context(), repo)
+	require.ErrorContains(t, err, "list_pull_requests")
+	assert.Zero(t, poller.count())
+	_, err = reg.Poll(t.Context(), pr)
+	require.NoError(t, err)
+	reader, _ := EventReader(repo.Name, repo.Arguments)
+	assert.Equal(t, "list_pull_requests", reader)
+	reader, _ = EventReader(pr.Name, pr.Arguments)
+	assert.Equal(t, "pull_request_read", reader)
+}
+
 const pullRepoPath = "/repos/fixture/widgets/"
 
 func pullResponse(api *fakeGitHub, path, body string, headers ...string) {
@@ -181,16 +203,9 @@ func TestPullEventTimelineTail(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
 	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
-	api.fail(pullRepoPath+"issues/9/timeline", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("page") == "1" {
-			w.Header().Set("Link", `<https://api.github.com/repo?page=2>; rel="next", <https://api.github.com/repo?page=5>; rel="last"`)
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		assert.Equal(t, "5", r.URL.Query().Get("page"))
-		_, _ = w.Write([]byte(`[{"event":"reviewed","state":"approved","id":55,"submitted_at":"2026-01-01T00:00:00Z"},
-			{"event":"labeled","id":1234,"created_at":"2026-01-01T00:00:01Z"}]`))
-	})
+	pullTimelinePages(api, `[]`, `[]`, `[]`, `[]`,
+		`[{"event":"reviewed","state":"approved","id":55,"submitted_at":"2026-01-01T00:00:00Z"},
+			{"event":"labeled","id":1234,"created_at":"2026-01-01T00:00:01Z"}]`)
 	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewChange, pullArgs)
 	api.takeRequests()
 	api.fail(pullRepoPath+"issues/9/timeline", func(w http.ResponseWriter, r *http.Request) {
@@ -330,9 +345,15 @@ func TestPullEventReviewOnEarlierPage(t *testing.T) {
 	t.Parallel()
 	const earlier = `{"event":"labeled","id":1,"created_at":"2026-01-01T00:00:00Z"}`
 	const late = `{"event":"reviewed","id":8,"state":"commented","submitted_at":"2026-01-01T00:00:01Z"}`
-	const tail = `[{"event":"reviewed","id":90,"state":"approved","submitted_at":"2026-01-01T00:00:01Z"}]`
-	for _, tag := range []string{"", `"unchanged"`} {
-		t.Run("etag="+tag, func(t *testing.T) {
+	const boundary = `{"event":"reviewed","id":90,"state":"approved","submitted_at":"2026-01-01T00:00:01Z"}`
+	const older = `{"event":"labeled","id":2,"created_at":"2026-01-01T00:00:00Z"},`
+	for _, tc := range []struct{ name, prefix, tag string }{
+		{"same second", "", ""},
+		{"same second with ETag", "", `"unchanged"`},
+		{"mixed timestamps", older, ""},
+		{"mixed timestamps with ETag", older, `"unchanged"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			api, client := newFakeGitHub(t)
 			pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
 			setPages := func(first string) {
@@ -342,12 +363,12 @@ func TestPullEventReviewOnEarlierPage(t *testing.T) {
 						_, _ = w.Write([]byte(first))
 						return
 					}
-					if tag != "" && r.Header.Get("If-None-Match") == tag {
+					if tc.tag != "" && r.Header.Get("If-None-Match") == tc.tag {
 						w.WriteHeader(http.StatusNotModified)
 						return
 					}
-					w.Header().Set("ETag", tag)
-					_, _ = w.Write([]byte(tail))
+					w.Header().Set("ETag", tc.tag)
+					_, _ = w.Write([]byte(`[` + tc.prefix + boundary + `]`))
 				})
 			}
 			setPages(`[` + earlier + `,{"event":"reviewed","id":8,"state":"pending"}]`)
@@ -358,6 +379,29 @@ func TestPullEventReviewOnEarlierPage(t *testing.T) {
 			assert.Empty(t, sub.poll(0, 0).Events)
 		})
 	}
+}
+
+func TestPullEventPendingReviewCoverage(t *testing.T) {
+	t.Parallel()
+	api, client := newFakeGitHub(t)
+	pullResponse(api, "pulls/9", `{"id":71,"number":9}`)
+	const pending = `[{"event":"reviewed","id":8,"state":"pending"}]`
+	const submitted = `[{"event":"reviewed","id":8,"state":"approved","submitted_at":"2026-01-01T00:00:02Z"}]`
+	const tail = `[{"event":"labeled","id":1,"created_at":"2026-01-01T00:00:00Z"},{"event":"closed","id":2,"created_at":"2026-01-01T00:00:01Z"}]`
+	pullTimelinePages(api, `[]`, pending, tail)
+	sub := subscribe(t, restRegistry(t, client), EventPullRequestReviewChange, pullArgs)
+	api.takeRequests()
+	pullTimelinePages(api, `[]`, pending, tail, `[]`, `[]`, `[]`, tail)
+	assert.True(t, sub.poll(0, 0).Truncated, "new activity used the budget before the pending page could be checked")
+	assert.LessOrEqual(t, len(api.takeRequests()), maxPullFeedPages+1)
+	pullTimelinePages(api, `[]`, submitted, tail, `[]`, `[]`, `[]`, tail)
+	assert.Equal(t, []string{"pull-review:8"}, ids(sub.poll(0, 0).Events))
+
+	pullTimelinePages(api, `[]`, pending, `[]`, `[]`, `[]`, tail)
+	api.takeRequests()
+	wide := eventsSubscription{t: t, reg: sub.reg, name: sub.name, args: pullArgs}
+	assert.True(t, wide.poll(0, 0).Truncated, "not all pages could be checked for pending reviews")
+	assert.LessOrEqual(t, len(api.takeRequests()), maxPullFeedPages+1)
 }
 
 func TestPullEventReviewTieBeyondWindow(t *testing.T) {
@@ -371,6 +415,11 @@ func TestPullEventReviewTieBeyondWindow(t *testing.T) {
 		pages = append(pages, fmt.Sprintf(`[{"event":"reviewed","id":%d,"state":"approved","submitted_at":"2026-01-01T00:00:01Z"}]`, i+1))
 	}
 	pullTimelinePages(api, pages...)
+	fresh := eventsSubscription{t: t, reg: sub.reg, name: sub.name, args: pullArgs}
+	_, err := fresh.pollErr(0, 0)
+	code, _ := rpcCode(t, err)
+	assert.EqualValues(t, events.CodeResourceExhausted, code, "never start partway through existing tied reviews")
+
 	first := sub.poll(0, 0)
 	assert.True(t, first.Truncated)
 	assert.True(t, first.HasMore)

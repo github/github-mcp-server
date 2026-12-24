@@ -16,7 +16,7 @@ import (
 func init() {
 	registerEventArea(eventArea{
 		definitions: []eventDefinition{
-			{contract: PullRequestLifecycleChangedContract, reader: "pull_request_read", withheldInLockdown: true},
+			{contract: PullRequestLifecycleChangedContract, reader: "pull_request_read", lister: "list_pull_requests", withheldInLockdown: true},
 			{contract: PullRequestReviewChangedContract, reader: "pull_request_read", withheldInLockdown: true},
 			{contract: PullRequestTimelineChangedContract, reader: "pull_request_read", withheldInLockdown: true},
 			{contract: PullRequestStateChangedContract, reader: "pull_request_read", withheldInLockdown: true},

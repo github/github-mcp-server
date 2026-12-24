@@ -21,6 +21,8 @@ type PullRequestEventArgs struct {
 	PullNumber int    `json:"pull_number,omitempty"`
 }
 
+func (a PullRequestEventArgs) listsRepository() bool { return a.PullNumber == 0 }
+
 type PullRequestLifecycleChangedData struct {
 	PullRequestID int64  `json:"pull_request_id"`
 	PullNumber    int    `json:"pull_number"`
