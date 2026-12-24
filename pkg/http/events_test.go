@@ -34,6 +34,8 @@ type eventsRouterOptions struct {
 	// tools are configured in addition to the toolsets.
 	tools    []string
 	lockdown bool
+	// factory, when set, builds the MCP server in place of the default.
+	factory GitHubMCPServerFactoryFunc
 }
 
 // newEventsRouter serves the real handler and routing, backed by a GitHub API
@@ -61,6 +63,15 @@ func newEventsRouter(t *testing.T, opts eventsRouterOptions) http.Handler {
 
 	apiHost, err := utils.NewAPIHost("https://api.github.com")
 	require.NoError(t, err)
+	options := []HandlerOption{
+		WithInventoryFactory(func(_ *http.Request) (*inventory.Inventory, error) {
+			return github.NewInventory(translations.NullTranslationHelper).WithToolsets(opts.toolsets).WithTools(opts.tools).WithFeatureChecker(checker).Build()
+		}),
+		WithScopeFetcher(allScopesFetcher{}),
+	}
+	if opts.factory != nil {
+		options = append(options, WithGitHubMCPServerFactory(opts.factory))
+	}
 	handler := NewHTTPMcpHandler(
 		context.Background(),
 		&ServerConfig{Version: "test"},
@@ -68,10 +79,7 @@ func newEventsRouter(t *testing.T, opts eventsRouterOptions) http.Handler {
 		translations.NullTranslationHelper,
 		slog.Default(),
 		apiHost,
-		WithInventoryFactory(func(_ *http.Request) (*inventory.Inventory, error) {
-			return github.NewInventory(translations.NullTranslationHelper).WithToolsets(opts.toolsets).WithTools(opts.tools).WithFeatureChecker(checker).Build()
-		}),
-		WithScopeFetcher(allScopesFetcher{}),
+		options...,
 	)
 	router := chi.NewRouter()
 	handler.RegisterMiddleware(router)
@@ -248,6 +256,13 @@ func TestEventsRoutingIsLeftAloneWhereTheyAreNotServed(t *testing.T) {
 			// are restricted there.
 			name: "issue events withheld in lockdown",
 			opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{}, tools: []string{"issue_read"}, lockdown: true},
+		},
+		{
+			name: "a server factory that serves no events",
+			opts: eventsRouterOptions{eventsEnabled: true, toolsets: []string{"actions", "issues"}, factory: func(r *http.Request, deps github.ToolDependencies, inv *inventory.Inventory, cfg *github.MCPServerConfig) (*mcp.Server, error) {
+				cfg.EventBackends = github.EventBackends{}
+				return DefaultGitHubMCPServerFactory(r, deps, inv, cfg)
+			}},
 		},
 	}
 	for _, tc := range tests {

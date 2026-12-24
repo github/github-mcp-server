@@ -246,13 +246,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	if h.rejectInvalidEventsRouting(w, r, serverCfg, invToUse) {
-		return
-	}
-
 	ghServer, err := h.githubMcpServerFactory(r, h.deps, invToUse, serverCfg)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	// Checked against the configuration the factory finished with, which may
+	// change how events are served.
+	if h.rejectInvalidEventsRouting(w, r, serverCfg, invToUse) {
 		return
 	}
 
