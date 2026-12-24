@@ -1,13 +1,9 @@
 # Repository, Git and star events
 
-Enable [MCP events](../feature-flags.md#mcp-events) and the relevant tools, for
-example `--features=events --toolsets=repos,git,stargazers,pull_requests`. These are `poll`
-subscriptions, not tools. All take `owner` and `repo`. Start with a null
-cursor and save each returned cursor. Over Streamable HTTP, send the event
-name in `Mcp-Name` and mirror `owner` and `repo` in the `Mcp-Param-owner`
-and `Mcp-Param-repo` headers.
-
-To wait for commits touching a path, send `events/poll` with:
+With [MCP events](../feature-flags.md#mcp-events) on and the tool in the
+Reader column available (for example
+`--features=events --toolsets=repos,git,stargazers,pull_requests`), these
+events take `owner` and `repo`, plus the extra arguments listed:
 
 ```json
 {"name":"repos.file.changed","arguments":{"owner":"octo","repo":"widgets","ref":"refs/heads/main","path":"go.mod"},"cursor":null}
@@ -39,29 +35,28 @@ status description or webhook body is delivered.
 
 ## Choosing a watch
 
-- **Activity feed:** [GitHub's Events API](https://docs.github.com/rest/activity/events)
+- **Activity feed** (`/events`): [GitHub's Events API](https://docs.github.com/rest/activity/events)
   retains at most 300 events over 30 days and can lag by 30 seconds to six
-  hours. Watches on the same fixed-token client share the first feed page
-  for `X-Poll-Interval`. Later pages and clients with a token provider
-  always go back to GitHub. A missing feed anchor sets `truncated`.
-  The baseline is the latest visible event, so delayed activity can appear
-  after subscription. Use `git.ref.changed` for a prompt signal on an
-  existing ref (including a force push), not a history of individual pushes.
+  hours. A missing feed anchor sets `truncated`. The baseline is the latest
+  visible event, so delayed activity can appear after subscription. Use
+  `git.ref.changed` for a prompt signal on an existing ref (including a force
+  push), not a history of individual pushes.
 - **Commit and path history:** Comparing successive ref tips includes newly
   reachable side-branch commits after a merge. Path watches report only
   commits also listed in GitHub's path history at the new tip, not byte
-  differences. Both tips stay fixed while draining a batch. Timestamps are
-  committer dates, not push times. Status watches report individual commit
-  statuses, not check runs. Each history or comparison reads at most three
-  pages of 100 entries. A page limit, missing status anchor or history
-  rewrite sets `truncated`; if GitHub cannot find a comparison, the watch
-  resumes at the new tip. Re-read state on truncation.
-- **Snapshots:** The other direct watches compare successive reads. Changes
-  that cancel out between polls cannot be reconstructed. Timestamps are
-  observation times. IDs combine the event name with a fingerprint of the
-  subscription, previous observation and change; replaying the same cursor
-  against the same state yields the same IDs. Feed and history IDs use the
-  event name followed by `:` and the GitHub event ID, status ID or commit SHA.
+  differences. Timestamps are committer dates, not push times. Status watches
+  report individual commit statuses, not check runs. Each history or
+  comparison reads at most three pages of 100 entries. A page limit, missing
+  status anchor or history rewrite sets `truncated`; if GitHub cannot find a
+  comparison, the watch resumes at the new tip.
+- **Snapshots:** The other watches compare successive reads, so changes that
+  cancel out between polls are not reported, and timestamps are observation
+  times.
+- **`eventId`s:** feed and history events use the event name followed by `:`
+  and the GitHub event ID, status ID or commit SHA. Snapshot events combine the
+  event name with a fingerprint of the subscription, previous observation and
+  change, so replaying the same cursor against the same state yields the same
+  IDs.
 - **Releases and collaborators:** To fit the 2 KiB cursor, release watches
   compare the first 30 visible releases. Supply `release_id` to watch an
   existing release outside that window. A new published release also counts
@@ -81,15 +76,9 @@ status description or webhook body is delivered.
 
 ## Webhook forwarding
 
-Requests revalidate using ETag or Last-Modified when available. Optional
-[stdio forwarding](../feature-flags.md#webhook-forwarding-stdio-optional)
-uses `create`, `delete`, `push`, `fork`, `star`, `status`,
-`member`, `repository` and `release` as repository-scoped wake-ups only.
-Creation of a repository is polled without forwarding because a webhook
-cannot be installed before the repository exists. A hint cannot make a
-delayed event appear in GitHub's feed any sooner. When GitHub supplies
-`X-Poll-Interval`, forwarding checks the feed again once the interval
-passes, even without another hint. When `hasMore` is true, poll again
-immediately, for example to drain a cached first page. If resuming requires
-another request to GitHub and an upstream interval applies, `hasMore` is
-false. Wait `nextPollMs` before polling with the saved cursor.
+With [webhook forwarding](../feature-flags.md#webhook-forwarding-stdio-optional),
+`create`, `delete`, `push`, `fork`, `star`, `status`, `member`, `repository` and
+`release` deliveries wake these watches for their repository. Repository
+creation is always polled, because a webhook cannot be installed before the
+repository exists. A delivery cannot make a delayed event appear in GitHub's
+activity feed any sooner.

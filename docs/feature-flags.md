@@ -235,7 +235,10 @@ Polling follows the extension's rules:
 - A poll reads a bounded number of GitHub API pages and returns immediately; a
   long backlog drains over successive polls. Each poll costs a few GitHub API
   requests against the caller's rate limit, and rate limiting is reported as
-  `ResourceExhausted`.
+  `ResourceExhausted`. Where GitHub supplies an `ETag` or `Last-Modified`, REST
+  pages read before are revalidated with `If-None-Match` or
+  `If-Modified-Since`, so a quiet poll usually costs a `304 Not Modified`,
+  which GitHub does not count against the primary rate limit.
 
 Over Streamable HTTP, `events/poll` requires an `Mcp-Name` header equal to
 `params.name` (or its `=?base64?...?=` form). The HTTP server in `pkg/http`
