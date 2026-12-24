@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -115,14 +116,8 @@ var (
 				}
 			}
 
-			readOnly, err := parseBoolFlag("read-only")
-			if err != nil {
-				return err
-			}
-			lockdownMode, err := parseBoolFlag("lockdown-mode")
-			if err != nil {
-				return err
-			}
+			readOnly := parseBoolFlag("read-only")
+			lockdownMode := parseBoolFlag("lockdown-mode")
 			ttl := viper.GetDuration("repo-access-cache-ttl")
 			stdioServerConfig := ghmcp.StdioServerConfig{
 				Version:              serverVersion,
@@ -210,14 +205,8 @@ var (
 				}
 			}
 
-			readOnly, err := parseBoolFlag("read-only")
-			if err != nil {
-				return err
-			}
-			lockdownMode, err := parseBoolFlag("lockdown-mode")
-			if err != nil {
-				return err
-			}
+			readOnly := parseBoolFlag("read-only")
+			lockdownMode := parseBoolFlag("lockdown-mode")
 			ttl := viper.GetDuration("repo-access-cache-ttl")
 			httpConfig := ghhttp.ServerConfig{
 				Version:              version,
@@ -390,28 +379,43 @@ func wordSepNormalizeFunc(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 	return pflag.NormalizedName(name)
 }
 
-// parseBoolFlag reads a boolean config value that may come from a flag or an
-// environment variable. The pflag Bool flag already fails closed on an invalid
-// value, but viper.GetBool silently coerces unrecognized strings (e.g. "yes",
-// "on", or the typo "tru") to false. The read-only and lockdown switches keep
-// write tools away from an agent, so they must fail closed rather than silently
-// turn off.
-func parseBoolFlag(key string) (bool, error) {
+// warnWriter receives warnings about misconfigured boolean settings.
+var warnWriter io.Writer = os.Stderr
+
+// maxWarnValueLen bounds how much of a rejected value is echoed back.
+const maxWarnValueLen = 32
+
+// parseBoolFlag reads a security-sensitive boolean setting (read-only,
+// lockdown-mode) from a flag or an environment variable; flags take precedence.
+// viper.GetBool silently coerces unrecognized strings such as "yes" or "on" to
+// false, which would leave write tools exposed. Common spellings are accepted;
+// a set but unrecognized value (including whitespace-only) fails closed: the
+// restrictive mode is enabled and a warning is printed, so existing
+// configurations keep starting. An absent setting, or an environment variable
+// that is set but empty (as templated configs often produce), uses the default
+// (false); the empty case prints a warning.
+func parseBoolFlag(key string) bool {
+	envName := "GITHUB_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_"))
+	if flag := rootCmd.PersistentFlags().Lookup(key); flag == nil || !flag.Changed {
+		if value, set := os.LookupEnv(envName); set && value == "" {
+			fmt.Fprintf(warnWriter, "warning: %s is set but empty; using the default (false)\n", envName)
+			return false
+		}
+	}
 	raw := viper.GetString(key)
 	if raw == "" {
-		return false, nil
+		return false
 	}
-	// A whitespace-only value is not a valid setting, so it falls through to
-	// the error below instead of trimming to the unset default.
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "0", "f", "false", "no", "n", "off", "disabled":
-		return false, nil
-	case "1", "t", "true", "yes", "y", "on", "enabled":
-		return true, nil
-	default:
-		return false, fmt.Errorf(
-			"invalid boolean value %q for --%s (or GITHUB_%s)",
-			raw, key, strings.ToUpper(strings.ReplaceAll(key, "-", "_")),
-		)
+	case "1", "t", "true", "yes", "y", "on":
+		return true
+	case "0", "f", "false", "no", "n", "off":
+		return false
 	}
+	shown := raw
+	if len(shown) > maxWarnValueLen {
+		shown = shown[:maxWarnValueLen] + "..."
+	}
+	fmt.Fprintf(warnWriter, "warning: unrecognized boolean value %q for --%s or %s; treating it as true. Use true or false.\n", shown, key, envName)
+	return true
 }

@@ -27,6 +27,8 @@ All configuration options are **composable**: you can combine toolsets, individu
 
 Note: **read-only** mode acts as a strict security filter that takes precedence over any other configuration, by disabling write tools even when explicitly requested.
 
+Note: for the local server, `--read-only` / `GITHUB_READ_ONLY` and `--lockdown-mode` / `GITHUB_LOCKDOWN_MODE` accept `true`, `1`, `yes`, `on`, `y`, `t` and `false`, `0`, `no`, `off`, `n`, `f` (case-insensitive). An unset variable means `false`, and a variable that is set but empty also means `false`, with a warning on stderr. Any other value (for example `tru` or whitespace) fails closed: the mode is **enabled** and a warning naming the setting is printed to stderr, so a typo can never silently leave write tools exposed. The command-line flags themselves only accept the strict forms (`--read-only=true|false`) and take precedence over the environment variables.
+
 Note: **excluded tools** takes precedence over toolsets and individual tools — listed tools are always excluded, even if their toolset is enabled or they are explicitly added via `--tools` / `X-MCP-Tools`.
 
 Note: server-side **lockdown mode** (`--lockdown-mode` / `GITHUB_LOCKDOWN_MODE`) is an upper bound in HTTP mode — once an operator enables it, the `X-MCP-Lockdown` header can no longer disable it for a given request. A request may still use the header to enable lockdown mode for itself when the operator has not already enabled it server-wide, but it can never relax lockdown mode below what the operator configured. Lockdown mode remains a best-effort content filter, not a security boundary.

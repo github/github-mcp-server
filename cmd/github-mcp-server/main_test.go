@@ -153,48 +153,139 @@ func TestSchemaTypeString(t *testing.T) {
 	}
 }
 
-func TestParseBoolFlag(t *testing.T) {
-	tests := []struct {
-		name    string
-		value   string
-		want    bool
-		wantErr bool
-	}{
-		{name: "empty", value: "", want: false},
-		{name: "true", value: "true", want: true},
-		{name: "TRUE", value: "TRUE", want: true},
-		{name: "one", value: "1", want: true},
-		{name: "t", value: "t", want: true},
-		{name: "yes", value: "yes", want: true},
-		{name: "y", value: "y", want: true},
-		{name: "on", value: "on", want: true},
-		{name: "enabled", value: "enabled", want: true},
-		{name: "false", value: "false", want: false},
-		{name: "zero", value: "0", want: false},
-		{name: "no", value: "no", want: false},
-		{name: "off", value: "off", want: false},
-		{name: "disabled", value: "disabled", want: false},
-		{name: "typo", value: "tru", wantErr: true},
-		{name: "garbage", value: "maybe", wantErr: true},
-		{name: "whitespace only", value: " ", wantErr: true},
-		{name: "padded true", value: " true ", want: true},
+// setupBoolSetting resets the flag and environment state for key and returns
+// the captured warning output.
+func setupBoolSetting(t *testing.T, key string) *strings.Builder {
+	t.Helper()
+	initConfig()
+	flag := rootCmd.PersistentFlags().Lookup(key)
+	require.NotNil(t, flag)
+	reset := func() {
+		require.NoError(t, flag.Value.Set(flag.DefValue))
+		flag.Changed = false
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			viper.Set("read-only", tc.value)
-			got, err := parseBoolFlag("read-only")
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("parseBoolFlag(%q) = %v, want error", tc.value, got)
+	reset()
+	t.Cleanup(reset)
+
+	// Make sure the variable is absent unless a test sets it.
+	envName := "GITHUB_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_"))
+	t.Setenv(envName, "")
+	require.NoError(t, os.Unsetenv(envName))
+
+	var warnings strings.Builder
+	previous := warnWriter
+	warnWriter = &warnings
+	t.Cleanup(func() { warnWriter = previous })
+	return &warnings
+}
+
+func TestParseBoolFlag(t *testing.T) {
+	envValues := []struct {
+		value    string
+		want     bool
+		wantWarn bool
+	}{
+		{value: "true", want: true},
+		{value: "TRUE", want: true},
+		{value: "1", want: true},
+		{value: "yes", want: true},
+		{value: "on", want: true},
+		{value: " true ", want: true},
+		{value: "false", want: false},
+		{value: "0", want: false},
+		{value: "no", want: false},
+		{value: "off", want: false},
+		{value: "garbage", want: true, wantWarn: true},
+		{value: "tru", want: true, wantWarn: true},
+		{value: "   ", want: true, wantWarn: true},
+		{value: "", want: false, wantWarn: true},
+	}
+
+	for _, key := range []string{"read-only", "lockdown-mode"} {
+		envName := "GITHUB_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_"))
+
+		t.Run(key+"/absent defaults to false", func(t *testing.T) {
+			warnings := setupBoolSetting(t, key)
+			assert.False(t, parseBoolFlag(key))
+			assert.Empty(t, warnings.String())
+		})
+
+		for _, tc := range envValues {
+			t.Run(key+"/env/"+tc.value, func(t *testing.T) {
+				warnings := setupBoolSetting(t, key)
+				t.Setenv(envName, tc.value)
+				assert.Equal(t, tc.want, parseBoolFlag(key))
+				if tc.wantWarn {
+					assert.Contains(t, warnings.String(), envName)
+				} else {
+					assert.Empty(t, warnings.String())
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("parseBoolFlag(%q) error: %v", tc.value, err)
-			}
-			if got != tc.want {
-				t.Errorf("parseBoolFlag(%q) = %v, want %v", tc.value, got, tc.want)
+			})
+		}
+
+		t.Run(key+"/flag true", func(t *testing.T) {
+			warnings := setupBoolSetting(t, key)
+			require.NoError(t, rootCmd.PersistentFlags().Set(key, "true"))
+			assert.True(t, parseBoolFlag(key))
+			assert.Empty(t, warnings.String())
+		})
+
+		t.Run(key+"/explicit flag false overrides env true", func(t *testing.T) {
+			setupBoolSetting(t, key)
+			t.Setenv(envName, "yes")
+			require.NoError(t, rootCmd.PersistentFlags().Set(key, "false"))
+			assert.False(t, parseBoolFlag(key))
+		})
+
+		t.Run(key+"/flag true overrides env false", func(t *testing.T) {
+			setupBoolSetting(t, key)
+			t.Setenv(envName, "off")
+			require.NoError(t, rootCmd.PersistentFlags().Set(key, "true"))
+			assert.True(t, parseBoolFlag(key))
+		})
+
+		t.Run(key+"/flag rejects unrecognized value", func(t *testing.T) {
+			setupBoolSetting(t, key)
+			assert.Error(t, rootCmd.PersistentFlags().Set(key, "yes"))
+		})
+	}
+
+	t.Run("warning truncates long values", func(t *testing.T) {
+		warnings := setupBoolSetting(t, "read-only")
+		t.Setenv("GITHUB_READ_ONLY", strings.Repeat("x", 500))
+		assert.True(t, parseBoolFlag("read-only"))
+		assert.Less(t, len(warnings.String()), 200)
+	})
+}
+
+func TestReadOnlyEnvHidesWriteTools(t *testing.T) {
+	tr := translations.NullTranslationHelper
+	for _, value := range []string{"true", "1", "TRUE", "yes", "on", "garbage", "   "} {
+		t.Run(value, func(t *testing.T) {
+			setupBoolSetting(t, "read-only")
+			t.Setenv("GITHUB_READ_ONLY", value)
+
+			inv, err := github.NewInventory(tr).WithReadOnly(parseBoolFlag("read-only")).Build()
+			require.NoError(t, err)
+			tools := inv.AvailableTools(t.Context())
+			require.NotEmpty(t, tools)
+			for _, tool := range tools {
+				assert.True(t, tool.IsReadOnly(), "write tool %s exposed", tool.Tool.Name)
 			}
 		})
 	}
+
+	t.Run("no/off leave write tools available", func(t *testing.T) {
+		for _, value := range []string{"no", "off", "false"} {
+			setupBoolSetting(t, "read-only")
+			t.Setenv("GITHUB_READ_ONLY", value)
+			inv, err := github.NewInventory(tr).WithReadOnly(parseBoolFlag("read-only")).Build()
+			require.NoError(t, err)
+			hasWrite := false
+			for _, tool := range inv.AvailableTools(t.Context()) {
+				hasWrite = hasWrite || !tool.IsReadOnly()
+			}
+			assert.True(t, hasWrite, value)
+		}
+	})
 }
