@@ -71,7 +71,6 @@ func TestFilesExtensionDownloads(t *testing.T) {
 		{name: "public", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1},
 		{name: "abbreviated commit", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1, shortSHA: true},
 		{name: "renamed public with IFC", flag: true, capability: capability, visibility: "public", anonymous: string(content), wantTarget: true, wantLookups: 1, renamed: true, ifc: true},
-		{name: "private", flag: true, capability: capability, visibility: "private", wantLookups: 1},
 		{name: "visibility unknown", flag: true, capability: capability, visibility: "unknown", wantLookups: 1},
 		{name: "visibility missing", flag: true, capability: capability, visibility: "missing", wantLookups: 1},
 		{name: "unavailable public file", flag: true, capability: capability, visibility: "public", wantError: true, wantLookups: 1},
@@ -242,12 +241,6 @@ func TestFilesExtensionDownloadTransport(t *testing.T) {
 			name:       "enterprise API host rejected",
 			baseURL:    "https://ghe.example/api/v3/",
 			visibility: "public",
-		},
-		{
-			name:       "private repository rejected",
-			baseURL:    "https://api.github.com/",
-			visibility: "private",
-			wantLookup: 1,
 		},
 		{
 			name:       "unknown visibility rejected",

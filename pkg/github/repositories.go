@@ -1078,6 +1078,10 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 			var fileSHA string
 			opts := &github.RepositoryContentGetOptions{Ref: ref}
 
+			// Opted-in requests must never carry a Contents API download_url, which
+			// can hold a temporary token, in model-visible output.
+			filesExtensionOptIn := deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req)
+			contentsRequestStart := time.Now()
 			// Always call GitHub Contents API first to get metadata including SHA and determine if it's a file or directory
 			fileContent, dirContent, respContents, err := client.Repositories.GetContents(ctx, owner, repo, path, opts)
 			if respContents != nil {
@@ -1125,14 +1129,20 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					return repositoryContentResult(attachIFC(utils.NewToolResultText(marshalRepositoryPathMetadata(read.Metadata, "not_returned", successNote))))
 				}
 
-				if read.Metadata == nil && deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) && clientAcceptsFileDownloads(req) {
-					if canonical, ok := publicGitHubRepository(ctx, client, owner, repo); ok {
+				if read.Metadata == nil && filesExtensionOptIn {
+					canonical, public, private := githubRepositoryVisibility(ctx, client, owner, repo)
+					if public {
 						transport := fileDownloadTransport(ctx, deps)
 						if transport == nil {
 							transport = downloadTransport
 						}
 						result := publicFileDownload(ctx, client, transport, canonical, path, rawOpts, fileContent, successNote)
 						return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(false)))
+					}
+					if private {
+						if result := signedFileDownload(canonical, ref, path, contentsRequestStart, fileContent, successNote); result != nil {
+							return repositoryContentResult(attachStaticIFCLabel(ctx, deps, result, ifc.LabelGetFileContents(true)))
+						}
 					}
 				}
 
@@ -1163,6 +1173,10 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					}
 					message := fmt.Sprintf("File %s is too large to display (%d bytes). Use the download URL to fetch the content: %s (SHA: %s)%s",
 						path, fileSize, fileContent.GetDownloadURL(), fileSHA, successNote)
+					if filesExtensionOptIn || tokenBearingDownloadURL(fileContent.GetDownloadURL()) {
+						message = fmt.Sprintf("File %s is too large to display (%d bytes). Read it through the resource link (SHA: %s)%s",
+							path, fileSize, fileSHA, successNote)
+					}
 					if read.Metadata != nil {
 						resourceLink.Title = fmt.Sprintf("Dereferenced target %s via symlink %s", read.Metadata.ResolvedTargetPath, path)
 					}
@@ -1210,6 +1224,11 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 			} else if dirContent != nil {
 				// file content or file SHA is nil which means it's a directory
+				for _, entry := range dirContent {
+					if entry != nil && (filesExtensionOptIn || tokenBearingDownloadURL(entry.GetDownloadURL())) {
+						entry.DownloadURL = nil
+					}
+				}
 				filtered := false
 				var payload any = dirContent
 				if len(fields) > 0 {

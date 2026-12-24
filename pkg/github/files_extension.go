@@ -65,18 +65,27 @@ func clientAcceptsFileDownloads(req *mcp.CallToolRequest) bool {
 	return json.Unmarshal(value.Download, &download) == nil && download != nil
 }
 
-func publicGitHubRepository(ctx context.Context, client *github.Client, owner, repo string) (string, bool) {
+// githubRepositoryVisibility classifies a github.com repository from an
+// explicit visibility value; anything else (internal, missing, unknown) is
+// neither public nor private. fullName is the canonical owner/repo.
+func githubRepositoryVisibility(ctx context.Context, client *github.Client, owner, repo string) (fullName string, public, private bool) {
 	if client.BaseURL() != "https://api.github.com/" {
-		return "", false
+		return "", false, false
 	}
 	r, resp, err := client.Repositories.Get(ctx, owner, repo)
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	if err != nil || r == nil || r.Private == nil || *r.Private || r.GetVisibility() != "public" {
-		return "", false
+	if err != nil || r == nil || r.Private == nil || r.GetFullName() == "" {
+		return "", false, false
 	}
-	return r.GetFullName(), true
+	switch {
+	case !*r.Private && r.GetVisibility() == "public":
+		return r.GetFullName(), true, false
+	case *r.Private && r.GetVisibility() == "private":
+		return r.GetFullName(), false, true
+	}
+	return "", false, false
 }
 
 func publicFileDownload(ctx context.Context, client *github.Client, transport http.RoundTripper, repository, path string, ref *raw.ContentOpts, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
@@ -163,4 +172,129 @@ func publicFileDownload(ctx context.Context, client *github.Client, transport ht
 		}},
 	}}
 	return result
+}
+
+const (
+	// GitHub documents no lifetime for these tokens. They are assumed to last
+	// about a minute from issue, which is unverified at runtime, so the
+	// advertised expiry subtracts a safety margin from that assumption.
+	assumedSignedFileDownloadTTL   = 60 * time.Second
+	signedFileDownloadExpiryMargin = 30 * time.Second
+	maxFileDownloadSize            = 100 * 1024 * 1024
+	lfsPointerPrefix               = "version https://git-lfs.github.com/spec/v1"
+)
+
+// signedDownloadHosts are the only hosts a Contents API download_url may point
+// at before it is handed to a client. Media (LFS) and render hosts are not
+// verified and are therefore excluded.
+var signedDownloadHosts = map[string]bool{"raw.githubusercontent.com": true}
+
+func isLFSPointer(file *github.RepositoryContent) bool {
+	content, err := file.GetContent()
+	return err == nil && strings.HasPrefix(content, lfsPointerPrefix)
+}
+
+// validSignedDownloadURL reports whether rawURL is exactly the GitHub
+// raw-content URL for the canonical repository, one of the accepted ref
+// spellings and the requested path. The URL carries a bearer token, so nothing
+// about it may be echoed in errors or logs.
+func validSignedDownloadURL(rawURL, repository, ref, path string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Port() != "" ||
+		!signedDownloadHosts[strings.ToLower(u.Hostname())] {
+		return false
+	}
+	escaped := strings.ToLower(u.EscapedPath())
+	if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") || strings.Contains(u.Path, "\\") {
+		return false
+	}
+	if !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+	for segment := range strings.SplitSeq(u.Path[1:], "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	refs := []string{ref}
+	for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+		if short, ok := strings.CutPrefix(ref, prefix); ok {
+			refs = append(refs, short)
+		}
+	}
+	for _, candidate := range refs {
+		if candidate == "" {
+			continue
+		}
+		suffix := "/" + candidate + "/" + path
+		repoPart, ok := strings.CutSuffix(u.Path, suffix)
+		if ok && strings.EqualFold(repoPart, "/"+repository) {
+			return true
+		}
+	}
+	return false
+}
+
+// signedFileDownload hands GitHub's short-lived Contents API download_url to
+// an opted-in client in the extension _meta only. The URL is a bearer
+// capability: anyone holding it can fetch the file until it expires. Callers
+// must have checked the flag, the client's download capability and that the
+// repository is private. A nil result means the legacy behavior applies.
+//
+// requestStart must be captured before the Contents API call: the token is
+// issued during that call, so counting from it can never outlive the token.
+func signedFileDownload(repository, ref, path string, requestStart time.Time, file *github.RepositoryContent, successNote string) *mcp.CallToolResult {
+	if isLFSPointer(file) {
+		return nil
+	}
+	expiresAt := requestStart.Add(assumedSignedFileDownloadTTL - signedFileDownloadExpiryMargin).Truncate(time.Second)
+	size := int64(file.GetSize())
+	if file.Size == nil || size < 0 || size > maxFileDownloadSize || !validSignedDownloadURL(file.GetDownloadURL(), repository, ref, path) || !expiresAt.After(time.Now()) {
+		return utils.NewToolResultError("file download is unavailable")
+	}
+	result := utils.NewToolResultText(fmt.Sprintf("File %s is available for download until %s (SHA: %s).%s", file.GetName(), expiresAt.UTC().Format(time.RFC3339), file.GetSHA(), successNote))
+	result.Meta = mcp.Meta{filesExtensionID: map[string]any{
+		"downloads": []any{map[string]any{
+			"name": file.GetName(), "mimeType": "application/octet-stream", "size": size,
+			"url": file.GetDownloadURL(), "credentials": "omit",
+			"expiresAt": expiresAt.UTC().Format(time.RFC3339),
+		}},
+	}}
+	return result
+}
+
+// tokenBearingDownloadURL reports whether a Contents API download_url may carry
+// a credential. It is a fail-closed allowlist: a URL is shown only if it is an
+// absolute http(s) URL with a host, no userinfo, and no '?', '#' or ';', and
+// every percent-escape decodes to a byte that is neither a query/path-parameter
+// delimiter (/ ? # ; & = %) nor a control character. Everything else is treated
+// as a bearer credential that must never reach the model, logs or telemetry.
+func tokenBearingDownloadURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	if strings.ContainsAny(rawURL, "?#;") {
+		return true
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return true
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "https" && scheme != "http") || strings.Trim(u.Hostname(), ".") == "" {
+		return true
+	}
+	for i := range len(rawURL) {
+		if rawURL[i] != '%' {
+			continue
+		}
+		if i+2 >= len(rawURL) {
+			return true
+		}
+		decoded, err := hex.DecodeString(rawURL[i+1 : i+3])
+		if err != nil || decoded[0] < 0x20 || decoded[0] == 0x7f || strings.IndexByte("/?#;&=%", decoded[0]) >= 0 {
+			return true
+		}
+	}
+	return false
 }

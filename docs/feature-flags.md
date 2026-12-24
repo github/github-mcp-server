@@ -40,13 +40,79 @@ end users. Insiders-only flags are not user-toggleable.
 The `files_extension` flag opts into the draft `io.modelcontextprotocol/files`
 extension. It is off by default and is not enabled by Insiders Mode. Clients
 must use MCP 2026-07-28 or later and declare the download capability on each
-tool call. For public github.com repositories, `get_file_contents` can return
-a commit-pinned anonymous raw-content URL instead of inline file bytes. Private
-repositories, GitHub Enterprise, and clients without the capability retain the
-existing behavior. Uploads and authenticated private downloads are not supported.
-Library integrations may provide a separate credential-free transport for the
-anonymous raw-content request; it must not reuse the authenticated GitHub
-transport. The download rejects redirects.
+tool call; clients without it, and servers without the flag, keep the existing
+behavior. The extension draft has not been reviewed by the MCP working group
+and may change.
+
+For public github.com repositories, `get_file_contents` can return a
+commit-pinned anonymous raw-content URL instead of inline file bytes. Library
+integrations may provide a separate credential-free transport for that
+anonymous request; it must not reuse the authenticated GitHub transport. The
+download rejects redirects.
+
+For private github.com repositories, `get_file_contents` can return GitHub's
+short-lived `download_url` from the Contents API as a download target with
+`credentials: "omit"`. The URL appears only in the extension's `_meta`, never in
+the tool's text or structured content or errors. Before it is handed out, the server requires the repository to be explicitly `private`
+(internal or unknown visibility keeps the existing behavior) and an `https` URL
+on `raw.githubusercontent.com` whose complete path is exactly
+`/<canonical owner>/<canonical repo>/<ref>/<file path>` for the repository's
+current name, with no empty or dot segments, userinfo or port, and a file of at
+most 100 MiB. Git LFS pointer files, GitHub Enterprise, and any URL that
+fails these checks fall back to the existing behavior or an error; media (LFS)
+hosts are not supported.
+
+For requests that opted in (flag enabled and the client declared the download
+capability), `get_file_contents` never puts a Contents API `download_url` in
+model-visible output in any repository: directory listings omit `download_url`
+from every entry (including when selected through `fields`), and a file of 1 MiB
+or more for which no download target can be issued returns a message and a
+resource link, without the URL, so it can still be read through
+`resources/read`. Without the flag or the capability, directory listings omit `download_url` only
+for entries whose URL may carry a credential (same detection as below); anonymous,
+query-free URLs are preserved.
+
+Regardless of the flag, the message for a file of 1 MiB or more never contains a
+Contents API `download_url` that may carry a credential: it points to the
+resource link instead. Only an absolute http(s) URL with a host and no
+userinfo, query or fragment is shown (anonymous URLs in public repositories are
+unchanged); any query, fragment, userinfo, scheme-less or relative value or
+unparseable URL is treated as a credential and omitted.
+
+The private download URL is a bearer capability. GitHub checks the requester's
+access when the URL is issued and again when it is fetched, but anyone holding
+the URL can fetch the file until it expires, and the server cannot verify who
+that is. The advertised `expiresAt` is derived from the time the server started
+the Contents API request (the token is issued during that call), not from when
+the response was processed: start plus 30 seconds, truncated to the second.
+That is a conservative bound, not a guarantee: GitHub does not document the
+token lifetime, about one minute from issue is only an unverified assumption,
+and 30 seconds is subtracted as a safety margin. If the user loses access
+before the URL is fetched, the fetch fails. A fresh URL is issued on every
+call, and clients must fetch it immediately, must not follow redirects, and
+must treat the URL as a secret (keep it out of model context, logs, and
+telemetry). The server does not fetch or probe the URL, so the target is not
+verified to be fetchable and carries no digest.
+
+`--enable-command-logging` redacts credentials in URLs in the logged copy of
+each message only (for every request, not just this feature); the transmitted
+response, including the `_meta` target, is unchanged and other text is logged
+exactly as written. A URL is treated as sensitive, using a bounded
+percent-decoding for detection, when it has userinfo, a `githubusercontent.com`
+host (including a trailing dot) with a query or fragment, or a query with a
+parameter named like `token`, `sig`, `signature`, `secret` or `password`; its
+userinfo, or its whole query or fragment up to the next raw whitespace or quote,
+is replaced with `[REDACTED]`. Each write is matched on its own, so a secret
+split across two writes is not recognized (the SDK writes each message in one
+call).
+
+This server cannot show that the `_meta` target stays out of the model, logs or
+telemetry once it leaves the server: that depends on the client or harness,
+which must consume the target without exposing it. The following are not
+verified: client or harness consumption and redaction of `_meta`, hosted or
+remote pass-through of `_meta` and capability negotiation, the real token
+lifetime, the real download host and path shapes for private repositories, and
+Git LFS media behavior.
 
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
