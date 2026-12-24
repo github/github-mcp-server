@@ -293,18 +293,22 @@ Things to know:
 - It relies on a beta GitHub mechanism that is not publicly documented: its
   behavior can change, and it has been verified with OAuth tokens only, not with
   classic or fine-grained personal access tokens. If it is refused, the
-  repository falls back to polling and is retried with a growing delay.
+  repository falls back to polling and forwarding is tried again after 10
+  minutes; a connection that fails or drops at once is retried with a growing
+  delay, which starts over once a connection has held.
 - Hooks are removed when the connection closes, on exit (the server waits up to
   10 seconds for this) and, if the process is killed, by GitHub when the socket
   drops. A hook that was created but never connected is not removed by GitHub;
-  the server deletes such a hook when a connection fails and reuses an inactive
-  one at least two minutes old. A repository allows one such hook, so a second
+  the server deletes such a hook when a connection fails or GitHub returns no
+  forwarding address for it, and reuses an inactive one at least two minutes
+  old. A repository allows one such hook, so a second
   process, `gh webhook forward` included, on the same repository makes this
   server fall back to polling there.
 - At most 10 repositories are forwarded at once, and a repository is released
   after 10 minutes without polling.
 - The token is sent only to the forwarding address GitHub returns, and only if
-  it is a `wss` address on the same parent domain as the API host.
+  it is a `wss` address on the API host or under it (under `github.com` or the
+  `ghe.com` tenant domain for those hosts). Redirects are not followed.
 - GitHub Enterprise Server and organization-owned forwarding have not been
   tested.
 

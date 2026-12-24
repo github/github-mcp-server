@@ -34,7 +34,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,6 +54,12 @@ const (
 	// DefaultMaxRepos bounds the repositories forwarded at once, and so the
 	// hooks this process holds.
 	DefaultMaxRepos = 10
+
+	// maxRefused bounds the repositories remembered as refusing forwarding.
+	maxRefused = 1000
+	// stableSession is how long a connection must hold for its end to be an
+	// ordinary drop rather than another failure to back off from.
+	stableSession = time.Minute
 
 	// staleHookAge is how old an unconnected hook must be before it is taken
 	// to be abandoned and reused, which leaves a window for a hook another
@@ -129,15 +134,20 @@ type Forwarder struct {
 	wg     sync.WaitGroup
 
 	// Tuning that tests shorten or relax.
-	insecure bool // accept ws:// and addresses off the API's domain
-	retry    time.Duration
-	retryMax time.Duration
-	stale    time.Duration
-	ping     time.Duration
+	insecure   bool // accept ws:// and addresses off the API's domain
+	retry      time.Duration
+	retryMax   time.Duration
+	stale      time.Duration
+	ping       time.Duration
+	stable     time.Duration
+	maxRefused int
 
-	mu     sync.Mutex
-	links  map[string]*link
-	closed bool
+	mu    sync.Mutex
+	links map[string]*link
+	// refused holds, for repositories that refused forwarding, when it may
+	// be tried again. They hold no link, so they take no slot or worker.
+	refused map[string]time.Time
+	closed  bool
 }
 
 // New returns a Forwarder that stops when ctx is done. Nothing is created on
@@ -157,7 +167,8 @@ func New(ctx context.Context, cfg Config, handle Handler) *Forwarder {
 	return &Forwarder{
 		cfg: cfg, handle: handle, log: logger, ctx: ctx, cancel: cancel,
 		retry: retryBase, retryMax: retryMax, stale: staleHookAge, ping: pingEvery,
-		links: map[string]*link{},
+		stable: stableSession, maxRefused: maxRefused,
+		links: map[string]*link{}, refused: map[string]time.Time{},
 	}
 }
 
@@ -173,33 +184,71 @@ func (f *Forwarder) Watch(owner, repo string) Status {
 	key := strings.ToLower(owner + "/" + repo)
 
 	f.mu.Lock()
+	st, settled := f.settled(key)
+	f.mu.Unlock()
+	if settled {
+		return st
+	}
+	// The token provider may block while it refreshes a token, so it is
+	// asked without holding the lock that every poll's Watch takes.
+	if f.cfg.Token == nil || f.cfg.Token() == "" {
+		return Status{}
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.closed {
-		return Status{}
+	if st, settled := f.settled(key); settled {
+		return st
 	}
-	l := f.links[key]
-	if l == nil {
-		if f.active() >= f.cfg.MaxRepos || f.cfg.Token == nil || f.cfg.Token() == "" {
-			return Status{}
-		}
-		// The new link connects in the background and may come up before
-		// this returns; it is reported down until the next call regardless.
-		f.start(key, owner, repo)
-		return Status{}
-	}
-	return l.touch()
+	// The new link connects in the background and may come up before this
+	// returns; it is reported down until the next call regardless.
+	f.start(key, owner, repo)
+	return Status{}
 }
 
-// active counts the links that are not parked as unavailable, so repositories
-// that cannot be forwarded do not crowd out those that can.
-func (f *Forwarder) active() int {
-	n := 0
-	for _, l := range f.links {
-		if !l.isParked() {
-			n++
+// settled reports the repository's status when Watch is not to start a link
+// for it: the forwarder is closed, the repository has a link already, it
+// refused forwarding recently, or every slot is taken. f.mu must be held.
+func (f *Forwarder) settled(key string) (Status, bool) {
+	if f.closed {
+		return Status{}, true
+	}
+	if l := f.links[key]; l != nil {
+		return l.touch(), true
+	}
+	if until, ok := f.refused[key]; ok {
+		if time.Now().Before(until) {
+			return Status{}, true
+		}
+		delete(f.refused, key)
+	}
+	return Status{}, len(f.links) >= f.cfg.MaxRepos
+}
+
+// refuse retires a link whose repository cannot be forwarded, remembering
+// not to try it again until retryMax has passed. The memory is bounded: when
+// it is full, the repository due to be retried soonest is forgotten first.
+func (f *Forwarder) refuse(l *link) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.links[l.key] == l {
+		delete(f.links, l.key)
+	}
+	now := time.Now()
+	for key, until := range f.refused {
+		if !now.Before(until) {
+			delete(f.refused, key)
 		}
 	}
-	return n
+	if len(f.refused) >= f.maxRefused {
+		soonest := ""
+		for key, until := range f.refused {
+			if soonest == "" || until.Before(f.refused[soonest]) {
+				soonest = key
+			}
+		}
+		delete(f.refused, soonest)
+	}
+	f.refused[l.key] = now.Add(f.retryMax)
 }
 
 func (f *Forwarder) start(key, owner, repo string) {
@@ -261,7 +310,6 @@ type link struct {
 	mu      sync.Mutex
 	up      bool
 	epoch   uint64
-	parked  bool
 	lastUse time.Time
 }
 
@@ -278,16 +326,10 @@ func (l *link) lastUseTime() time.Time {
 	return l.lastUse
 }
 
-func (l *link) isParked() bool {
+func (l *link) set(up bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.parked
-}
-
-func (l *link) set(up, parked bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.up, l.parked = up, parked
+	l.up = up
 	if up {
 		l.epoch++
 	}
@@ -303,17 +345,23 @@ func (l *link) run(ctx context.Context) {
 
 	failures := 0
 	for ctx.Err() == nil {
-		err := l.session(ctx)
-		l.set(false, false)
+		held, err := l.session(ctx)
+		l.set(false)
 		if ctx.Err() != nil {
 			return
 		}
-		wait := min(l.f.retry<<min(failures, 10), l.f.retryMax)
 		var unavailable *unavailableError
 		if errors.As(err, &unavailable) && unavailable.permanent {
-			wait = l.f.retryMax
-			l.set(false, true)
+			l.f.refuse(l)
+			l.f.log.Info("webhook forwarding unavailable; polling continues", "repo", l.name(), "reason", err.Error(), "retryIn", l.f.retryMax.String())
+			return
 		}
+		// A connection that held has dropped as connections do; only one that
+		// failed or dropped at once is a reason to wait longer each time.
+		if held >= l.f.stable {
+			failures = 0
+		}
+		wait := min(l.f.retry<<min(failures, 10), l.f.retryMax)
 		failures++
 		l.f.log.Info("webhook forwarding unavailable; polling continues", "repo", l.name(), "reason", err.Error(), "retryIn", wait.String())
 		select {
@@ -349,26 +397,28 @@ type unavailableError struct {
 func (e *unavailableError) Error() string { return e.reason }
 
 // session holds one connection: it acquires a hook, connects, activates it and
-// reads until the socket or ctx ends, and always removes the hook it used.
-func (l *link) session(ctx context.Context) error {
+// reads until the socket or ctx ends, and always removes the hook it used. It
+// reports how long the connection was up.
+func (l *link) session(ctx context.Context) (time.Duration, error) {
 	h, err := l.acquireHook(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer l.deleteHook(ctx, h.ID)
 
 	conn, err := l.dial(ctx, h.WSURL)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = conn.CloseNow() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close(websocket.StatusNormalClosure, "forwarding stopped") })
 	defer stop()
 
 	if err := l.activate(ctx, h.ID); err != nil {
-		return err
+		return 0, err
 	}
-	l.set(true, false)
+	l.set(true)
+	up := time.Now()
 	l.f.log.Info("webhook forwarding connected", "repo", l.name())
 
 	pingCtx, stopPing := context.WithCancel(ctx)
@@ -379,9 +429,9 @@ func (l *link) session(ctx context.Context) error {
 		_, raw, err := conn.Read(context.Background())
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return time.Since(up), nil
 			}
-			return fmt.Errorf("forwarder connection lost: %w", err)
+			return time.Since(up), fmt.Errorf("forwarder connection lost: %w", err)
 		}
 		l.deliver(ctx, conn, raw)
 	}
@@ -493,7 +543,12 @@ func (l *link) acquireHook(ctx context.Context) (hook, error) {
 	}, &h)
 	if err == nil {
 		if h.ID == 0 || h.WSURL == "" {
-			return hook{}, &unavailableError{reason: "GitHub returned a hook without a forwarder address"}
+			// A hook that is never connected is never removed by GitHub,
+			// and would hold the repository's only forwarding hook.
+			if h.ID != 0 {
+				l.deleteHook(ctx, h.ID)
+			}
+			return hook{}, &unavailableError{reason: "GitHub returned a hook without a forwarder address", permanent: true}
 		}
 		return h, nil
 	}
@@ -550,8 +605,14 @@ func (l *link) dial(ctx context.Context, wsURL string) (*websocket.Conn, error) 
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 	// The forwarder rejects requests that carry an Origin header, which
-	// browsers always send and this client does not.
-	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {token}}})
+	// browsers always send and this client does not. Redirects are refused:
+	// only the checked address may receive the token.
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {token}},
+		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the forwarder redirected the connection")
+		}},
+	})
 	// The library may hand back a response without a body.
 	if resp != nil && resp.Body != nil {
 		defer func() { _ = resp.Body.Close() }()
@@ -567,8 +628,9 @@ func (l *link) dial(ctx context.Context, wsURL string) (*websocket.Conn, error) 
 }
 
 // checkAddress keeps the token from being sent anywhere but a GitHub-operated
-// forwarder: the address must be secure and sit under the same parent domain
-// as the REST API.
+// forwarder: the address must be secure and sit on the REST API's host or
+// under it. For GitHub's own domains, whose API host is api.<domain>, the
+// domain itself is the boundary.
 func (l *link) checkAddress(wsURL string) error {
 	if l.f.insecure {
 		return nil
@@ -581,12 +643,12 @@ func (l *link) checkAddress(wsURL string) error {
 	if err != nil {
 		return errors.New("the API address is not valid")
 	}
-	api := apiURL.Hostname()
+	api := strings.ToLower(apiURL.Hostname())
 	parent := api
-	if labels := strings.Split(api, "."); len(labels) > 2 && net.ParseIP(api) == nil {
-		parent = strings.Join(labels[1:], ".")
+	if api == "api.github.com" || (strings.HasPrefix(api, "api.") && strings.HasSuffix(api, ".ghe.com")) {
+		parent = strings.TrimPrefix(api, "api.")
 	}
-	host := u.Hostname()
+	host := strings.ToLower(u.Hostname())
 	if host != parent && !strings.HasSuffix(host, "."+parent) {
 		return errors.New("the forwarder address is not on the GitHub host")
 	}
