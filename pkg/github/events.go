@@ -157,6 +157,16 @@ func NewEventsRegistry(backends EventBackends, access EventAccess) (*events.Regi
 	return registry, nil
 }
 
+// EventReaders maps each event name to the tool that reads the same data, whose
+// scope policy a poll of the event is held to.
+func EventReaders() map[string]string {
+	readers := make(map[string]string, len(registeredEvents.definitions))
+	for _, def := range registeredEvents.definitions {
+		readers[def.contract.Definition.Name] = def.reader
+	}
+	return readers
+}
+
 // ValidateEventParamHeaders checks the Mcp-Param-* headers of an events/poll
 // against its arguments, as events.ValidateParamHeaders describes, using the
 // named event's contract. It needs no connection, so an HTTP front end can

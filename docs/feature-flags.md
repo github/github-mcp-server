@@ -205,8 +205,9 @@ another tool of the toolset does not offer the event. Events whose reads
 lockdown mode restricts are withheld in lockdown, so a locked down connection
 never receives data a normal read would withhold. Only the caller's own token
 is used to read GitHub, so a caller can never receive more than it could read
-with the tools. Payloads carry identifiers and outcomes, not titles, bodies or
-actors.
+with the tools. Over HTTP, an OAuth token lacking the scopes of that tool gets
+the scope challenge a call of the tool would. Payloads carry identifiers and
+outcomes, not titles, bodies or actors.
 
 When the stdio server logs in with OAuth instead of a configured token, a poll
 before the session has a token starts authorization, as a tool call does.

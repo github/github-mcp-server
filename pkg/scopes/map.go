@@ -2,6 +2,7 @@ package scopes
 
 import (
 	"encoding/json"
+	"maps"
 
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 )
@@ -49,6 +50,27 @@ func SetGlobalToolScopeMap(m ToolScopeMap) {
 // GetToolScopeAccess returns the immutable request-time scope policy for a tool.
 func GetToolScopeAccess(toolName string) (ToolScopeAccess, bool) {
 	access, ok := globalToolScopeMap[toolName]
+	return access, ok
+}
+
+var globalEventReaders map[string]string
+
+// SetEventReaders records, for each event name, the tool that reads the same
+// data, so a poll of the event is challenged as a call of that tool would be.
+func SetEventReaders(readers map[string]string) {
+	globalEventReaders = maps.Clone(readers)
+}
+
+// GetEventScopeAccess returns the scope policy of the tool that reads an
+// event's data. Event arguments are not that tool's arguments, so the tool's
+// argument normalizer is left out.
+func GetEventScopeAccess(event string) (ToolScopeAccess, bool) {
+	tool, ok := globalEventReaders[event]
+	if !ok {
+		return ToolScopeAccess{}, false
+	}
+	access, ok := globalToolScopeMap[tool]
+	access.argumentNormalizer = nil
 	return access, ok
 }
 
