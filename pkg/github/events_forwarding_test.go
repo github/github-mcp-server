@@ -283,6 +283,9 @@ func TestAFailedReadIsNotMistakenForQuiet(t *testing.T) {
 func TestForwardingOverMCPLeavesTheClientContractUnchanged(t *testing.T) {
 	t.Parallel()
 	api, client := newFakeGitHub(t)
+	// Cursors hold positions on GitHub's clock, which must not tick between
+	// the plain and forwarded reads that are compared.
+	api.date = eventsTestEpoch
 	api.setIssue(7, false)
 	link := &fakeLink{}
 	link.set(true, 1)

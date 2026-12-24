@@ -457,7 +457,8 @@ func TestAbandonedHookIsReusedButAnotherProcessesHookIsNot(t *testing.T) {
 func TestFailedConnectionDeletesItsHook(t *testing.T) {
 	gh, client := newFakeGitHub(t)
 	gh.refuseWS = true
-	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retryMax = time.Hour })
+	// One attempt only: a retry would create and delete another hook.
+	fw := newTestForwarder(t, client, &recorder{}, func(f *Forwarder) { f.retry, f.retryMax = time.Hour, time.Hour })
 
 	fw.Watch("octo", "widgets")
 	require.Eventually(t, func() bool { return gh.count("DELETE /repos/octo/widgets/hooks") == 1 }, 5*time.Second, 2*time.Millisecond)

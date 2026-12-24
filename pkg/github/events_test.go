@@ -39,6 +39,8 @@ type fakeGitHub struct {
 	issues   map[int]*fakeIssue
 	failures map[string]http.HandlerFunc
 	requests []string
+	// date, when set, is GitHub's clock in Date headers; the real time otherwise.
+	date time.Time
 }
 
 type fakeIssue struct {
@@ -68,6 +70,9 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 	f.requests = append(f.requests, path+"?"+r.URL.RawQuery)
+	if !f.date.IsZero() {
+		w.Header().Set("Date", f.date.Format(http.TimeFormat))
+	}
 
 	if fail, ok := f.failures[path]; ok {
 		fail(w, r)
