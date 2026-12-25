@@ -25,6 +25,7 @@ import {
 } from "@primer/octicons-react";
 import { AppProvider } from "../../components/AppProvider";
 import { useMcpApp } from "../../hooks/useMcpApp";
+import { useLoadingTimeout } from "../../hooks/useLoadingTimeout";
 import { completedToolResult } from "../../lib/toolResult";
 import { parseUIGetResult } from "../../lib/uiGetResult";
 import { MarkdownEditor } from "../../components/MarkdownEditor";
@@ -310,6 +311,9 @@ function EditPRApp() {
   // normal deferred flow. See github/copilot-mcp-core#1864.
   const resultPR = useMemo(() => completedToolResult<PRResult>(toolResult), [toolResult]);
   const shownPR = successPR ?? resultPR;
+  const initializationTimedOut = useLoadingTimeout(
+    !shownPR && !appError && (!app || toolInput === null),
+  );
 
   useEffect(() => {
     setTitle("");
@@ -539,7 +543,32 @@ function EditPRApp() {
     );
   }
 
-  if (!app && !appError) {
+  if (appError) {
+    return (
+      <AppProvider hostContext={hostContext}>
+        <Banner variant="critical" title={appError.message} />
+      </AppProvider>
+    );
+  }
+
+  if (initializationTimedOut) {
+    return (
+      <AppProvider hostContext={hostContext}>
+        <Banner variant="critical" title="Unable to load the pull request form">
+          <p>
+            {app
+              ? "The host connected but did not send the pull request details."
+              : "The host did not finish connecting to the form."}
+            {" "}Retry the request. If this continues, enable the{" "}
+            <code>mcp_apps_disable_form_deferral</code> feature flag in your server
+            configuration to update pull requests without the form.
+          </p>
+        </Banner>
+      </AppProvider>
+    );
+  }
+
+  if (!app) {
     return (
       <AppProvider hostContext={hostContext}>
         <div
@@ -552,14 +581,6 @@ function EditPRApp() {
         >
           <Spinner size="medium" />
         </div>
-      </AppProvider>
-    );
-  }
-
-  if (appError) {
-    return (
-      <AppProvider hostContext={hostContext}>
-        <Banner variant="critical" title={appError.message} />
       </AppProvider>
     );
   }
