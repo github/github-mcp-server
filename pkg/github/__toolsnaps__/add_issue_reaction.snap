@@ -1,7 +1,7 @@
 {
   "annotations": {
     "destructiveHint": false,
-    "idempotentHint": false,
+    "idempotentHint": true,
     "openWorldHint": true,
     "readOnlyHint": false,
     "title": "Add Reaction to Issue or Pull Request"
