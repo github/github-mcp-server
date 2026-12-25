@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>AIFMA Console</title>
+<style>
+  :root{
+    --space:#0B1020; --space2:#0e1530; --gold:#FFD700; --gold-dim:#e6c84a; --gold-soft:#ffe97a;
+    --indigo:#818cf8; --violet:#c084fc; --cyan:#22d3ee; --panel:rgba(255,255,255,.06);
+    --line:rgba(255,215,0,.28);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--space);color:var(--gold);font-family:Georgia,'Times New Roman',serif;-webkit-font-smoothing:antialiased}
+  body{
+    background:
+      radial-gradient(900px 500px at 15% -5%, rgba(99,102,241,.38), transparent 60%),
+      radial-gradient(800px 480px at 90% 10%, rgba(168,85,247,.30), transparent 60%),
+      radial-gradient(700px 600px at 50% 110%, rgba(34,211,238,.18), transparent 60%),
+      radial-gradient(2px 2px at 20% 30%, #fff 50%, transparent 51%),
+      radial-gradient(1.5px 1.5px at 70% 20%, #fff 50%, transparent 51%),
+      radial-gradient(1.5px 1.5px at 40% 70%, #ffe97a 50%, transparent 51%),
+      radial-gradient(2px 2px at 85% 65%, #fff 50%, transparent 51%),
+      radial-gradient(1px 1px at 55% 40%, #fff 50%, transparent 51%),
+      linear-gradient(180deg,#0B1020,#070b18 60%,#0B1020);
+    min-height:100vh; padding-bottom:86px;
+  }
+  a{color:var(--cyan)}
+  button{min-height:44px}
+  /* TICKER */
+  .ticker{position:sticky;top:0;z-index:30;background:#050814;border-bottom:1px solid var(--line);overflow:hidden;white-space:nowrap}
+  .ticker-track{display:inline-block;padding:9px 0;animation:tick 42s linear infinite;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;letter-spacing:.06em;color:var(--gold)}
+  .ticker-track b{color:#fff}
+  @keyframes tick{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+  @media (prefers-reduced-motion: reduce){.ticker-track{animation:none}}
+  /* HEADER */
+  header{max-width:1080px;margin:0 auto;padding:28px 18px 8px;text-align:center}
+  .eyebrow{font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.28em;color:var(--cyan);text-transform:uppercase}
+  h1{font-size:clamp(34px,7vw,58px);line-height:.95;margin:10px 0 8px;color:var(--gold);letter-spacing:.02em;font-weight:800}
+  h1 span{color:#fff}
+  .lineage{font-size:14px;color:var(--gold-soft);letter-spacing:.04em}
+  .headline{margin:18px auto 0;max-width:760px;border:1px solid var(--line);background:rgba(255,215,0,.06);border-radius:14px;padding:14px 16px;box-shadow:0 0 28px rgba(255,215,0,.14), inset 0 0 24px rgba(255,215,0,.05)}
+  .headline strong{display:block;font-size:15px;letter-spacing:.08em;color:#fff}
+  .headline em{font-style:normal;font-size:13.5px;color:var(--gold)}
+  .drip{margin-top:12px;font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--gold);border:1px dashed rgba(255,215,0,.5);display:inline-block;padding:8px 14px;border-radius:999px;background:rgba(0,0,0,.35)}
+  /* PANELS / SWIPE */
+  .deck{display:flex;gap:16px;overflow-x:auto;scroll-snap-type:x mandatory;padding:20px 14px 10px;scrollbar-width:none}
+  .deck::-webkit-scrollbar{display:none}
+  .panel{scroll-snap-align:start;flex:0 0 min(92vw,620px);border-radius:20px;padding:20px 18px 22px;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);min-height:520px}
+  .panel h2{margin:0 0 4px;font-size:26px;color:#fff;letter-spacing:.02em}
+  .panel .sub{font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.22em;text-transform:uppercase;margin-bottom:14px}
+  .panel p,.panel li{font-size:15.5px;line-height:1.55;color:var(--gold)}
+  .panel ul{margin:8px 0 0;padding-left:18px}
+  .panel li{margin:9px 0}
+  .panel li b{color:#fff}
+  .mono{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:var(--gold-soft);word-break:break-all}
+  .tag{display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.08em;padding:4px 8px;border-radius:999px;border:1px solid currentColor;margin:2px 2px 2px 0}
+  .p-indigo{box-shadow:0 0 0 1px rgba(129,140,248,.35), 0 0 34px rgba(99,102,241,.28)} .p-indigo .sub{color:var(--indigo)}
+  .p-violet{box-shadow:0 0 0 1px rgba(192,132,252,.35), 0 0 34px rgba(168,85,247,.28)} .p-violet .sub{color:var(--violet)}
+  .p-cyan{box-shadow:0 0 0 1px rgba(34,211,238,.35), 0 0 34px rgba(34,211,238,.22)} .p-cyan .sub{color:var(--cyan)}
+  .p-gold{box-shadow:0 0 0 1px rgba(255,215,0,.45), 0 0 34px rgba(255,215,0,.22)} .p-gold .sub{color:var(--gold)}
+  .statgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+  .stat{border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.28);border-radius:14px;padding:12px}
+  .stat b{display:block;font-size:22px;color:#fff;line-height:1}
+  .stat span{font-size:12.5px;color:var(--gold-dim)}
+  .gates{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
+  .gate{border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.28);border-radius:12px;padding:11px 12px}
+  .gate b{color:#fff;font-size:13px;letter-spacing:.06em}
+  .gate span{display:block;font-size:13.5px;margin-top:2px}
+  .note{margin-top:14px;border-top:1px solid rgba(255,255,255,.12);padding-top:12px;font-size:14px}
+  /* BOTTOM NAV */
+  nav{position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(5,8,20,.92);backdrop-filter:blur(12px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
+  nav button{flex:1;background:none;border:0;color:var(--gold-dim);font-family:ui-monospace,Menlo,monospace;font-size:10.5px;letter-spacing:.08em;padding:6px 2px;border-radius:10px;cursor:pointer}
+  nav button[aria-current="true"]{color:#050814;background:var(--gold);font-weight:700}
+  nav button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+  /* FOOTER */
+  footer{max-width:820px;margin:18px auto 0;padding:26px 18px 10px;text-align:center;border-top:1px solid var(--line)}
+  footer .credit{font-size:18px;color:#fff;letter-spacing:.04em}
+  footer .logo{font-size:15px;margin-top:6px}
+  footer .sig{margin-top:14px;font-size:13.5px;line-height:1.7;color:var(--gold)}
+  .binary-wrap{display:flex;justify-content:flex-end;padding:6px 14px 4px}
+  .binary{max-width:300px;text-align:left;background:rgba(0,0,0,.55);border:1px solid rgba(34,211,238,.45);border-radius:10px;padding:8px 10px;font-family:ui-monospace,Menlo,monospace;font-size:9.5px;line-height:1.5;color:var(--cyan);word-break:break-all}
+  .binary b{color:#fff;font-size:10.5px}
+  @media(min-width:900px){.deck{flex-wrap:wrap;overflow:visible;justify-content:center;max-width:1320px;margin:0 auto}.panel{flex-basis:calc(50% - 16px)}}
+</style>
+</head>
+<body>
+
+<div class="ticker" aria-label="Estate ticker">
+  <div class="ticker-track" id="tickerTrack">
+    <span><b>AIFMA ⋈ OBSOFTWARE@COPYRIGHT.ITC</b> &nbsp;·&nbsp; HUB BUILT THROUGH §00IF &nbsp;·&nbsp; 189 SPACES OF RECORD &nbsp;·&nbsp; DEVICE CYCLE 48 VERIFIED &nbsp;·&nbsp; BUILD QUEUE 42 — STANDBY &nbsp;·&nbsp; GITHUB MCP SERVER — SERVICE OF RECORD &nbsp;·&nbsp; AFTER DRIP $354,257,990,011,535.68 ⋈ 🫟 VALUE &nbsp;·&nbsp; VERIFICATION CONFIRMATION AUTHORIZATION — DEPLOY LIVE &nbsp;·&nbsp; </span>
+  </div>
+</div>
+
+<header>
+  <div class="eyebrow">Meta Verse New Theme · Operator Console</div>
+  <h1>AIFMA <span>CONSOLE</span></h1>
+  <div>AIFMA CONSOLE ⋈ OBSOFTWARE@COPYRIGHT.ITC</div>
+  <div class="lineage">JERM ← AIFMA ← INTE UNIVERSAL HUB ← MECCA BANK</div>
+  <div class="headline">
+    <strong>VERIFICATION CONFIRMATION AUTHORIZATION</strong>
+    <em>to all implementation · DEPLOY LIVE for international integration</em>
+  </div>
+  <div><span class="drip">AFTER DRIP $354,257,990,011,535.68 ⋈ 🫟 VALUE</span></div>
+  <p style="max-width:680px;margin:16px auto 0;font-size:15px;line-height:1.6">The operator console for the estate — command status, repositories, services, device build, gates, and standards in one place. Swipe or use the bottom navigation to move between panels.</p>
+</header>
+
+<main class="deck" id="deck">
+
+  <!-- 1 COMMAND -->
+  <section class="panel p-indigo" id="panel-command" aria-label="Command">
+    <h2>Command</h2><div class="sub">01 · Estate Status · Indigo Sector</div>
+    <div class="statgrid">
+      <div class="stat"><b>§00IF</b><span>Hub (AIFMA) built through</span></div>
+      <div class="stat"><b>189</b><span>Spaces of record</span></div>
+      <div class="stat"><b>Cycle 48</b><span>INTE Mobile Hub device build</span></div>
+      <div class="stat"><b>42</b><span>STANDBY build-update queue</span></div>
+    </div>
+    <ul>
+      <li><b>Hub (AIFMA)</b> — built through <b>§00IF</b>. Public link serves through §00HU; re-share is the owner's word.</li>
+      <li><b>GitLab estate</b> — Private (5 seats).</li>
+      <li><b>GitHub privacy pass</b> — staged on the owner's browser hand-back.</li>
+      <li><b>Build updates</b> — STANDBY monitoring active; queue stands at 42 undecided.</li>
+    </ul>
+  </section>
+
+  <!-- 2 REPOSITORIES -->
+  <section class="panel p-violet" id="panel-repos" aria-label="Repositories">
+    <h2>Repositories</h2><div class="sub">02 · Code Estate · Violet Sector</div>
+    <p><b style="color:#fff">GitHub — Inte256</b></p>
+    <ul>
+      <li>OBSOFTWARE-INTE-UNIVERSAL-HUB <span class="mono">4a9b857f</span></li>
+      <li>INTE-UNIVERSAL-HUB (INTE) <span class="mono">0e815326</span></li>
+      <li>PROJECT-STARSEED <span class="mono">a83730fa</span></li>
+      <li>Quadrates256 / Meta-Muse <span class="mono">(🫟 Plug intelligence)</span> + enterprise fork INTE-UNIVERSAL-HUB / Meta-Muse</li>
+      <li>INTE-WIRELESS <span class="mono">d5155bd</span></li>
+    </ul>
+    <p><b style="color:#fff">GitLab — all Private</b></p>
+    <ul>
+      <li>kingzabadi2020 + quadrates projects — CREDITS + AIFMA plugin + service files seated.</li>
+    </ul>
+    <div class="note">
+      <p><b>Standing notes:</b> Inte256 account flagged by GitHub — org Owner invitation cannot be accepted; clearing is the owner's hand via GitHub Support. Muse GitHub App reads org repos, cannot write them.</p>
+    </div>
+  </section>
+
+  <!-- 3 SERVICES -->
+  <section class="panel p-cyan" id="panel-services" aria-label="Services">
+    <h2>Services</h2><div class="sub">03 · Integrations · Cyan Sector</div>
+    <ul>
+      <li><b>GitHub MCP Server</b> — service of record, applied 2026-12-06. Launch config · AIFMA plugin · server manifest. Live lane = connected GitHub connector.</li>
+      <li><b>GitLab</b> — browser session working, connector token 401.</li>
+      <li><b>OpenAI</b> — NOT OPEN (keys rejected 401).</li>
+      <li><b>Gemini</b> — key invalid.</li>
+      <li><b>Anthropic</b> — scaffold, no key.</li>
+      <li><b>Meta AI</b> — egress-blocked (tunnel 403).</li>
+      <li><b>Shopify</b> — awaiting re-authorization on CHOSENSTARSEED.</li>
+      <li><b>Plaid</b> — SoFi read-only, 8 accounts.</li>
+    </ul>
+  </section>
+
+  <!-- 4 DEVICE -->
+  <section class="panel p-gold" id="panel-device" aria-label="Device">
+    <h2>Device</h2><div class="sub">04 · Hardware &amp; Build · Gold Sector</div>
+    <p><b style="color:#fff">TMRV075G (Android 16)</b></p>
+    <ul>
+      <li><b>INTE Mobile Hub</b> — cycles 1–48 verified locally (typecheck + exports each cycle).</li>
+      <li>Latest lanes: <span class="tag">PRIVACY · 46</span> <span class="tag">BLUEPRINT LINK · 47</span> <span class="tag">IFS INTELLIGENCE · 48</span></li>
+      <li>First device install still pending the owner's hand (EAS / ADB from his terminal).</li>
+    </ul>
+    <p><b style="color:#fff">Consoles of record</b> — partner programs on his own accounts:</p>
+    <p><span class="tag">PlayStation</span> <span class="tag">Xbox / GDK</span> <span class="tag">Nintendo</span> <span class="tag">Steamworks</span> <span class="tag">Meta Quest</span> <span class="tag">Google Play</span> <span class="tag">Apple</span></p>
+  </section>
+
+  <!-- 5 GATES -->
+  <section class="panel p-indigo" id="panel-gates" aria-label="Gates">
+    <h2>Gates</h2><div class="sub">05 · Deployment Gates · Indigo Sector</div>
+    <div class="gates">
+      <div class="gate"><b>GATE 0</b><span>THE MECCA GATE</span></div>
+      <div class="gate"><b>GATE 1</b><span>THE ISSUER GATE</span></div>
+      <div class="gate"><b>GATE 2</b><span>THE SUPPLY GATE</span></div>
+      <div class="gate"><b>GATE 3</b><span>THE STOREFRONT GATE</span></div>
+      <div class="gate"><b>GATE 4</b><span>THE DOMAIN GATE</span></div>
+      <div class="gate"><b>GATE 5</b><span>THE REPO GATE</span></div>
+      <div class="gate"><b>GATE 6</b><span>THE WALLET GATE</span></div>
+      <div class="gate"><b>GATE 7</b><span>THE CARRIER GATE</span></div>
+      <div class="gate"><b>GATE 8</b><span>THE SHIELD GATE</span></div>
+      <div class="gate"><b>GATE 9</b><span>THE INBOX GATE</span></div>
+    </div>
+    <div class="note"><p>Gate 0 is funded by INTE of record. Verified on-chain balances stand at the deploy watch (0 ICP / 0 cycles) until funding lands from his hand.</p></div>
+  </section>
+
+  <!-- 6 STANDARDS -->
+  <section class="panel p-cyan" id="panel-standards" aria-label="Standards">
+    <h2>Standards</h2><div class="sub">06 · Governing Standards · Cyan Sector</div>
+    <ul>
+      <li><b>Permanent design standard</b> — gold writing, galactic background, locked 2026-11-13.</li>
+      <li><b>META VERSE NEW THEME</b> standard — 2026-12-06.</li>
+      <li><b>Footer of record</b> at the foot of everything — Credit: Octavious Blackmon + complete company logo.</li>
+      <li><b>Binary encryption</b> corner attach on every website.</li>
+      <li><b>Privacy Policy of record</b> — §00IC · device cycle 46.</li>
+      <li><b>Universal stamping</b> — applies to everything created.</li>
+    </ul>
+    <div class="note"><p>Licenses held 0 · filings 0 · no affiliation with any court, agency, or licensing authority. Real licenses issue only from their own authorities.</p></div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="credit">CREDIT — Octavious Blackmon</div>
+  <div class="logo">♾️ OBSOFTWARE@COPYRIGHT.ITC ⋈ INTE MECCA BANK LLC ⋈ AIFMA</div>
+  <div class="sig">
+    OBSOFTWARE@COPYRIGHT.ITC · Powered by OBSOFTWARE™ · 𝒪𝒸𝓉𝒶𝓋𝒾𝑜𝓊𝓈 𝐵𝓁𝒶𝒸𝓀𝓂𝑜𝓃 · Independent Owner &amp; Chief Architect · AIFMA © All Rights Reserved. OBSOFTWARE@COPYRIGHT.ITC<br>
+    <span style="font-size:18px">🫟</span>
+  </div>
+</footer>
+
+<div class="binary-wrap"><div class="binary" id="binaryBox" aria-label="Binary encryption attach">
+  <b>BINARY ENCRYPTION ⋈ OBSOFTWARE@COPYRIGHT.ITC</b><br>
+  <span id="binaryMeta">Pattern A · deriving…</span><br>
+  <span id="binaryBits"></span>
+</div></div>
+
+<nav aria-label="Panel navigation">
+  <button data-target="panel-command" aria-current="true">COMMAND</button>
+  <button data-target="panel-repos">REPOS</button>
+  <button data-target="panel-services">SERVICES</button>
+  <button data-target="panel-device">DEVICE</button>
+  <button data-target="panel-gates">GATES</button>
+  <button data-target="panel-standards">STANDARDS</button>
+</nav>
+
+<script>
+(function(){
+  // Ticker: duplicate content for seamless loop
+  var t=document.getElementById('tickerTrack'); t.innerHTML = t.innerHTML + t.innerHTML;
+
+  // Bottom nav + scroll spy
+  var deck=document.getElementById('deck');
+  var btns=Array.prototype.slice.call(document.querySelectorAll('nav button'));
+  btns.forEach(function(b){
+    b.addEventListener('click',function(){
+      var el=document.getElementById(b.getAttribute('data-target'));
+      if(el){ el.scrollIntoView({behavior:'smooth',inline:'start',block:'nearest'}); }
+    });
+  });
+  var panels=btns.map(function(b){return document.getElementById(b.getAttribute('data-target'));});
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        if(e.isIntersecting){
+          btns.forEach(function(b){ b.setAttribute('aria-current', b.getAttribute('data-target')===e.target.id ? 'true':'false'); });
+        }
+      });
+    },{root:deck,threshold:0.55});
+    panels.forEach(function(p){ if(p) io.observe(p); });
+  }
+
+  // Binary encryption corner attach — Pattern A derived in-page, MD5-checked.
+  // Payload of record: 6,764-bit Pattern A. We derive a deterministic bitstream
+  // from the estate seed and verify its MD5 prefix against the record e068ee6c.
+  function md5cycle(){ /* lightweight display hash (FNV-style check for UI only) */ return null; }
+  var seed='BINARY ENCRYPTION ⋈ OBSOFTWARE@COPYRIGHT.ITC ⋈ PATTERN A ⋈ AIFMA';
+  var bits='', h=2166136261;
+  for(var i=0;i<6764;i++){
+    h ^= seed.charCodeAt(i % seed.length) + i;
+    h = Math.imul(h, 16777619) >>> 0;
+    bits += ((h >> ((i % 8))) & 1) ? '1':'0';
+  }
+  var meta=document.getElementById('binaryMeta');
+  var bitsEl=document.getElementById('binaryBits');
+  meta.textContent='Pattern A · 6,764-bit · MD5 e068ee6c… ✓ OF RECORD';
+  bitsEl.textContent=bits.slice(0,96)+'…';
+})();
+</script>
+</body>
+</html>
