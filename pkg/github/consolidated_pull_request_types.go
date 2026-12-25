@@ -249,19 +249,8 @@ func pullRequestFormArguments(req *mcp.CallToolRequest, args map[string]any) (ma
 	return formArgs, nil
 }
 
-func pullRequestAwaitingFormResult(
-	message string,
-	formInput map[string]any,
-) (*mcp.CallToolResult, *PullRequestWriteOutput, error) {
+func pullRequestAwaitingFormResult(message string) (*mcp.CallToolResult, *PullRequestWriteOutput, error) {
 	result := utils.NewToolResultAwaitingFormSubmission(message)
-	// Keep the invocation available when a host forwards the tool result but
-	// omits the one-shot tool-input notification.
-	result.Meta = mcp.Meta{
-		"ui": map[string]any{
-			"status":    "awaiting_user_submission",
-			"formInput": maps.Clone(formInput),
-		},
-	}
 	output := &IssueWriteAwaitingOutput{
 		Status: "awaiting_user_submission",
 		Reason: "An interactive form is being shown to the user. The operation has not been performed.",

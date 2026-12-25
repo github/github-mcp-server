@@ -1,5 +1,6 @@
 import { StrictMode, useState, useCallback, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
+import { z } from "zod/v4";
 import {
   Text,
   TextInput,
@@ -25,10 +26,22 @@ import {
 } from "@primer/octicons-react";
 import { AppProvider } from "../../components/AppProvider";
 import { useMcpApp } from "../../hooks/useMcpApp";
-import { useLoadingTimeout } from "../../hooks/useLoadingTimeout";
 import { completedToolResult } from "../../lib/toolResult";
 import { parseUIGetResult } from "../../lib/uiGetResult";
 import { MarkdownEditor } from "../../components/MarkdownEditor";
+
+const prEditInput = z.object({
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  pullNumber: z.number().int().positive(),
+  title: z.string().optional(),
+  body: z.string().optional(),
+  state: z.enum(["open", "closed"]).optional(),
+  draft: z.boolean().optional(),
+  base: z.string().optional(),
+  maintainer_can_modify: z.boolean().optional(),
+  reviewers: z.array(z.string()).optional(),
+});
 
 interface PRResult {
   ID?: string;
@@ -297,6 +310,9 @@ function EditPRApp() {
 
   const { app, error: appError, toolInput, toolResult, callTool, hostContext, setModelContext, openLink } = useMcpApp({
     appName: "github-mcp-server-edit-pull-request",
+    recoverToolInput: (result) => result.isError
+      ? prEditInput.safeParse(result._meta?.["github.com/prEditInput"]).data
+      : undefined,
   });
 
   const owner = (toolInput?.owner as string) || "";
@@ -311,9 +327,17 @@ function EditPRApp() {
   // normal deferred flow. See github/copilot-mcp-core#1864.
   const resultPR = useMemo(() => completedToolResult<PRResult>(toolResult), [toolResult]);
   const shownPR = successPR ?? resultPR;
-  const initializationTimedOut = useLoadingTimeout(
-    !shownPR && !appError && (!app || toolInput === null),
-  );
+  const initializing = !shownPR && !appError && (!app || toolInput === null);
+  const [initializationTimedOut, setInitializationTimedOut] = useState(false);
+
+  useEffect(() => {
+    if (!initializing) {
+      setInitializationTimedOut(false);
+      return;
+    }
+    const timeout = setTimeout(() => setInitializationTimedOut(true), 30_000);
+    return () => clearTimeout(timeout);
+  }, [initializing]);
 
   useEffect(() => {
     setTitle("");
@@ -551,54 +575,16 @@ function EditPRApp() {
     );
   }
 
-  if (initializationTimedOut) {
+  if (!app || toolInput === null) {
     return (
       <AppProvider hostContext={hostContext}>
-        <Banner variant="critical" title="Unable to load the pull request form">
-          <p>
-            {app
-              ? "The host connected but did not send the pull request details."
-              : "The host did not finish connecting to the form."}
-            {" "}Retry the request. If this continues, enable the{" "}
-            <code>mcp_apps_disable_form_deferral</code> feature flag in your server
-            configuration only if you intentionally want to skip this review form
-            for supported write tools.
-          </p>
-        </Banner>
-      </AppProvider>
-    );
-  }
-
-  if (!app) {
-    return (
-      <AppProvider hostContext={hostContext}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 24,
-          }}
-        >
-          <Spinner size="medium" />
-        </div>
-      </AppProvider>
-    );
-  }
-
-  if (toolInput === null) {
-    return (
-      <AppProvider hostContext={hostContext}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 24,
-          }}
-        >
-          <Spinner size="medium" />
-        </div>
+        {initializationTimedOut ? (
+          <Banner variant="critical" title="The pull request form did not load. Retry the request." />
+        ) : (
+          <div style={{ display: "flex", justifyContent: "center", padding: 24 }}>
+            <Spinner size="medium" />
+          </div>
+        )}
       </AppProvider>
     );
   }

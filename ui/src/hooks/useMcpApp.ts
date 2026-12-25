@@ -3,12 +3,12 @@ import type {
   App,
   McpUiDisplayMode,
   McpUiHostContext,
+  McpUiToolInputNotification,
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { openExternalLink } from "../lib/links";
-import { recoverDeferredToolInput } from "../lib/toolResult";
 
 interface UseMcpAppOptions {
   appName: string;
@@ -22,6 +22,7 @@ interface UseMcpAppOptions {
   availableDisplayModes?: McpUiDisplayMode[];
   onToolResult?: (result: CallToolResult) => void;
   onToolInput?: (input: Record<string, unknown>) => void;
+  recoverToolInput?: (result: CallToolResult) => McpUiToolInputNotification["params"]["arguments"];
 }
 
 interface UseMcpAppReturn {
@@ -51,11 +52,11 @@ export function useMcpApp({
   availableDisplayModes = ["inline"],
   onToolResult,
   onToolInput,
+  recoverToolInput,
 }: UseMcpAppOptions): UseMcpAppReturn {
   const [toolResult, setToolResult] = useState<CallToolResult | null>(null);
   const [toolInput, setToolInput] = useState<Record<string, unknown> | null>(null);
   const [hostContext, setHostContext] = useState<McpUiHostContext | undefined>(undefined);
-  const canonicalToolInputPending = useRef(false);
 
   // The SDK's autoResize=true installs a ResizeObserver that emits
   // `ui/notifications/size-changed` automatically; no manual wiring needed.
@@ -65,16 +66,19 @@ export function useMcpApp({
     autoResize: true,
     strict: import.meta.env.DEV,
     onAppCreated: (app) => {
+      let receivedInput = false;
       app.ontoolresult = async (result) => {
-        const canonicalInputReceived = canonicalToolInputPending.current;
-        canonicalToolInputPending.current = false;
+        if (!receivedInput) {
+          const fallback = recoverToolInput?.(result);
+          if (fallback) setToolInput(fallback);
+        }
+        receivedInput = false;
         setToolResult(result);
-        setToolInput((current) => recoverDeferredToolInput(current, result, canonicalInputReceived));
         onToolResult?.(result);
       };
       app.ontoolinput = async (input) => {
         const args = (input.arguments ?? {}) as Record<string, unknown>;
-        canonicalToolInputPending.current = true;
+        receivedInput = true;
         setToolInput(args);
         // A tool-input notification marks a new invocation, and the spec
         // guarantees it is delivered before that invocation's tool-result.
@@ -85,9 +89,9 @@ export function useMcpApp({
         setToolResult(null);
         onToolInput?.(args);
       };
-      app.ontoolcancelled = () => {
-        canonicalToolInputPending.current = false;
-      };
+      if (recoverToolInput) {
+        app.ontoolcancelled = () => { receivedInput = false; };
+      }
       app.onhostcontextchanged = (params) => {
         setHostContext((prev) => ({ ...(prev ?? {}), ...params }));
       };
