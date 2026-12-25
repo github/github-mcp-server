@@ -356,10 +356,18 @@ func repositoryContentOutput(result *mcp.CallToolResult) (*RepositoryContentsOut
 			if block.Resource.Blob != nil {
 				blob := base64.StdEncoding.EncodeToString(block.Resource.Blob)
 				resource.Blob = &blob
-			} else if block.Resource.Text != "" {
+			} else {
 				resource.Text = &block.Resource.Text
 			}
 			out.Content = append(out.Content, RepositoryContentBlock{Resource: &RepositoryResourceBlock{Type: "resource", Resource: resource}})
+		case *mcp.ImageContent:
+			// Image files returned without embedded resources (disable_embedded_resources)
+			// are still described as resource blocks to keep the output schema unchanged.
+			uri, _ := block.Meta["uri"].(string)
+			blob := base64.StdEncoding.EncodeToString(block.Data)
+			out.Content = append(out.Content, RepositoryContentBlock{Resource: &RepositoryResourceBlock{Type: "resource", Resource: RepositoryResourceOutput{
+				URI: uri, MIMEType: block.MIMEType, Blob: &blob,
+			}}})
 		case *mcp.ResourceLink:
 			out.Content = append(out.Content, RepositoryContentBlock{Link: &RepositoryLinkBlock{
 				Type: "resource_link", URI: block.URI, Name: block.Name, Title: block.Title, Size: block.Size,
