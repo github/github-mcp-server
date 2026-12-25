@@ -1047,7 +1047,7 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 				return nil, nil, err
 			}
 			if shouldDeferToForm(ctx, deps, req, formArgs, pullRequestUpdateFormParams) {
-				return pullRequestAwaitingFormResult(fmt.Sprintf(
+				result, output, err := pullRequestAwaitingFormResult(fmt.Sprintf(
 					"An interactive form has been shown to the user for editing pull request #%d in %s/%s. "+
 						"STOP — do not call any other tools, do not respond as if the pull request was updated, "+
 						"and do not claim the operation succeeded. The pull request has NOT been updated yet; "+
@@ -1055,6 +1055,9 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 						"When they do, the real result will be delivered to your context automatically.",
 					pullNumber, owner, repo,
 				))
+				input.UISubmitted = nil
+				result.Meta = mcp.Meta{"github.com/prEditInput": input}
+				return result, output, err
 			}
 
 			_, draftProvided := args["draft"]

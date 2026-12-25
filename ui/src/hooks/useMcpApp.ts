@@ -3,6 +3,7 @@ import type {
   App,
   McpUiDisplayMode,
   McpUiHostContext,
+  McpUiToolInputNotification,
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
@@ -21,6 +22,7 @@ interface UseMcpAppOptions {
   availableDisplayModes?: McpUiDisplayMode[];
   onToolResult?: (result: CallToolResult) => void;
   onToolInput?: (input: Record<string, unknown>) => void;
+  recoverToolInput?: (result: CallToolResult) => McpUiToolInputNotification["params"]["arguments"];
 }
 
 interface UseMcpAppReturn {
@@ -50,6 +52,7 @@ export function useMcpApp({
   availableDisplayModes = ["inline"],
   onToolResult,
   onToolInput,
+  recoverToolInput,
 }: UseMcpAppOptions): UseMcpAppReturn {
   const [toolResult, setToolResult] = useState<CallToolResult | null>(null);
   const [toolInput, setToolInput] = useState<Record<string, unknown> | null>(null);
@@ -63,12 +66,19 @@ export function useMcpApp({
     autoResize: true,
     strict: import.meta.env.DEV,
     onAppCreated: (app) => {
+      let receivedInput = false;
       app.ontoolresult = async (result) => {
+        if (!receivedInput) {
+          const fallback = recoverToolInput?.(result);
+          if (fallback) setToolInput(fallback);
+        }
+        receivedInput = false;
         setToolResult(result);
         onToolResult?.(result);
       };
       app.ontoolinput = async (input) => {
         const args = (input.arguments ?? {}) as Record<string, unknown>;
+        receivedInput = true;
         setToolInput(args);
         // A tool-input notification marks a new invocation, and the spec
         // guarantees it is delivered before that invocation's tool-result.
@@ -79,6 +89,9 @@ export function useMcpApp({
         setToolResult(null);
         onToolInput?.(args);
       };
+      if (recoverToolInput) {
+        app.ontoolcancelled = () => { receivedInput = false; };
+      }
       app.onhostcontextchanged = (params) => {
         setHostContext((prev) => ({ ...(prev ?? {}), ...params }));
       };
