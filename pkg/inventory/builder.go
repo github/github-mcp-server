@@ -45,7 +45,6 @@ type Builder struct {
 	toolsetIDs           []string // raw input, processed at Build()
 	toolsetIDsIsNil      bool     // tracks if nil was passed (nil = defaults)
 	additionalTools      []string // raw input, processed at Build()
-	excludeTools         []string // raw input, processed at Build()
 	featureChecker       FeatureFlagChecker
 	filters              []ToolFilter // filters to apply to all tools
 	generateInstructions bool
@@ -150,15 +149,14 @@ func (b *Builder) WithFilter(filter ToolFilter) *Builder {
 // WithExcludeTools specifies tools that should be disabled regardless of other settings.
 // These tools will be excluded even if their toolset is enabled or they are in the
 // additional tools list. This takes precedence over all other tool enablement settings.
-// Input is cleaned (trimmed, deduplicated) during Build().
-// Deprecated tool aliases are automatically resolved to their canonical names during Build(),
-// so excluding a tool by its old name still excludes the tool it was renamed to. Because
-// several old names can be consolidated into one tool, excluding any one of them excludes
-// the whole consolidated tool. The order of this call relative to WithDeprecatedAliases
-// does not matter.
+// Input is cleaned (trimmed, deduplicated) before applying. Deprecated tool
+// aliases are resolved to their canonical names, regardless of builder call order.
 // Returns self for chaining.
 func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
-	b.excludeTools = append(b.excludeTools, toolNames...)
+	cleaned := cleanTools(toolNames)
+	if len(cleaned) > 0 {
+		b.filters = append(b.filters, createExcludeToolsFilter(cleaned, b.deprecatedAliases))
+	}
 	return b
 }
 
@@ -166,36 +164,25 @@ func (b *Builder) WithExcludeTools(toolNames []string) *Builder {
 // Any tool whose name appears in the excluded list will be filtered out.
 // The input slice should already be cleaned (trimmed, deduplicated).
 func CreateExcludeToolsFilter(excluded []string) ToolFilter {
+	return createExcludeToolsFilter(excluded, nil)
+}
+
+func createExcludeToolsFilter(excluded []string, aliases map[string]string) ToolFilter {
 	set := make(map[string]struct{}, len(excluded))
 	for _, name := range excluded {
 		set[name] = struct{}{}
 	}
 	return func(_ context.Context, tool *ServerTool) (bool, error) {
-		_, blocked := set[tool.Tool.Name]
-		return !blocked, nil
-	}
-}
-
-// resolveExcludedTools cleans the excluded tool names and adds the canonical name of each
-// deprecated alias, so that a tool excluded by an old name stays excluded after a rename.
-// The name as given is kept as well, in case a tool still carries it.
-func (b *Builder) resolveExcludedTools() []string {
-	cleaned := cleanTools(b.excludeTools)
-	resolved := make([]string, 0, len(cleaned))
-	seen := make(map[string]bool, len(cleaned))
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			resolved = append(resolved, name)
+		if _, blocked := set[tool.Tool.Name]; blocked {
+			return false, nil
 		}
-	}
-	for _, name := range cleaned {
-		add(name)
-		if canonical, isAlias := b.deprecatedAliases[name]; isAlias {
-			add(canonical)
+		for name := range set {
+			if canonical, isAlias := aliases[name]; isAlias && canonical == tool.Tool.Name {
+				return false, nil
+			}
 		}
+		return true, nil
 	}
-	return resolved
 }
 
 // cleanTools trims whitespace and removes duplicates from tool names.
@@ -228,10 +215,6 @@ func (b *Builder) Build() (*Inventory, error) {
 	tools := b.tools
 
 	filters := b.filters
-	if excluded := b.resolveExcludedTools(); len(excluded) > 0 {
-		// Clip so that appending never writes into the builder's own backing array.
-		filters = append(slices.Clip(filters), CreateExcludeToolsFilter(excluded))
-	}
 
 	r := &Inventory{
 		tools:             tools,

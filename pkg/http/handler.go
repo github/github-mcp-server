@@ -231,6 +231,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Translator:        h.t,
 		ContentWindowSize: h.config.ContentWindowSize,
 		Logger:            h.logger,
+		LogToolCalls:      h.config.LogToolCalls,
 		RepoAccessTTL:     h.config.RepoAccessCacheTTL,
 		// Capabilities (no list-changed advertising) are set by NewMCPServer;
 		// here we only supply the remote-specific schema cache.
@@ -316,6 +317,11 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 	validToolNames := make(map[string]bool, len(staticTools))
 	for i := range staticTools {
 		validToolNames[staticTools[i].Tool.Name] = true
+	}
+	for alias, canonical := range github.DeprecatedToolAliases {
+		if validToolNames[canonical] {
+			validToolNames[alias] = true
+		}
 	}
 
 	return func(r *http.Request) (*inventory.Inventory, error) {
