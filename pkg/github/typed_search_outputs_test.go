@@ -122,7 +122,7 @@ func TestTypedProjectedReadToolOutputSchemas(t *testing.T) {
 			assert.JSONEq(t, mustMarshalJSON(t, ifc.LabelRepoMetadata(false)), mustMarshalJSON(t, branches.Meta["ifc"]))
 			if protocolVersion == inventory.ProtocolVersionMultiRoundTrip {
 				assert.Equal(t, "[]", mustMarshalJSON(t, branches.StructuredContent))
-				require.NoError(t, outputSchemas["list_branches"].Validate(branches.StructuredContent))
+				require.NoError(t, outputSchemas["list_branches"].Validate(mustJSONValue(t, branches.StructuredContent)))
 			} else {
 				assert.Nil(t, branches.StructuredContent)
 			}
@@ -141,7 +141,7 @@ func TestTypedProjectedReadToolOutputSchemas(t *testing.T) {
 				structured, err := json.Marshal(result.StructuredContent)
 				require.NoError(t, err)
 				assert.JSONEq(t, getTextResult(t, result).Text, string(structured))
-				require.NoError(t, outputSchemas["list_tags"].Validate(result.StructuredContent))
+				require.NoError(t, outputSchemas["list_tags"].Validate(mustJSONValue(t, result.StructuredContent)))
 			}
 
 			result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -164,7 +164,7 @@ func TestTypedProjectedReadToolOutputSchemas(t *testing.T) {
 				structured, err := json.Marshal(result.StructuredContent)
 				require.NoError(t, err)
 				assert.JSONEq(t, getTextResult(t, result).Text, string(structured))
-				require.NoError(t, outputSchemas["search_code"].Validate(result.StructuredContent))
+				require.NoError(t, outputSchemas["search_code"].Validate(mustJSONValue(t, result.StructuredContent)))
 			}
 
 			result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -178,7 +178,7 @@ func TestTypedProjectedReadToolOutputSchemas(t *testing.T) {
 			}
 			if protocolVersion == inventory.ProtocolVersionMultiRoundTrip {
 				assert.JSONEq(t, `{"total_count":1,"incomplete_results":false,"items":[{"name":"main.go","path":"cmd/main.go","sha":"abc123","repository":"owner/repo","text_matches":[{"object_type":"FileContent","property":"content","fragment":"func main()","matches":[{"text":"main","indices":[5,9]}]}]}]}`, getTextResult(t, result).Text)
-				require.NoError(t, outputSchemas["search_code"].Validate(result.StructuredContent))
+				require.NoError(t, outputSchemas["search_code"].Validate(mustJSONValue(t, result.StructuredContent)))
 				assert.JSONEq(t, getTextResult(t, result).Text, mustMarshalJSON(t, result.StructuredContent))
 			}
 
@@ -194,7 +194,7 @@ func TestTypedProjectedReadToolOutputSchemas(t *testing.T) {
 			} else {
 				assert.JSONEq(t, `{"total_count":1,"incomplete_results":false,"items":[{"number":42,"title":"A title","body":"A body","state":"open"}]}`, getTextResult(t, result).Text)
 				assert.JSONEq(t, getTextResult(t, result).Text, mustMarshalJSON(t, result.StructuredContent))
-				require.NoError(t, outputSchemas["search_issues"].Validate(result.StructuredContent))
+				require.NoError(t, outputSchemas["search_issues"].Validate(mustJSONValue(t, result.StructuredContent)))
 			}
 
 			failure, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -425,6 +425,13 @@ func mustMarshalJSON(t *testing.T, value any) string {
 	encoded, err := json.Marshal(value)
 	require.NoError(t, err)
 	return string(encoded)
+}
+
+func mustJSONValue(t *testing.T, value any) any {
+	t.Helper()
+	var decoded any
+	require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, value)), &decoded))
+	return decoded
 }
 
 func TestNormalizeTypedReadArgumentsStringNumbersAreExact(t *testing.T) {
