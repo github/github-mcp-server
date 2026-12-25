@@ -362,8 +362,8 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 
 // filterRequestTools returns a shallow copy of the request with any per-request
 // tool names (from X-MCP-Tools header) filtered to only include tools that exist
-// in validNames. This ensures requests for statically-excluded tools are silently
-// ignored rather than causing build errors.
+// in validNames, or deprecated aliases of tools that do. This ensures requests for
+// statically-excluded tools are silently ignored rather than causing build errors.
 func filterRequestTools(r *http.Request, validNames map[string]bool) *http.Request {
 	reqTools := ghcontext.GetTools(r.Context())
 	if len(reqTools) == 0 {
@@ -372,7 +372,9 @@ func filterRequestTools(r *http.Request, validNames map[string]bool) *http.Reque
 
 	filtered := make([]string, 0, len(reqTools))
 	for _, name := range reqTools {
-		if validNames[name] {
+		// A deprecated alias is kept when the tool it was renamed to is inside the
+		// static bounds; the per-request builder resolves it to the canonical name.
+		if validNames[name] || validNames[github.DeprecatedToolAliases[name]] {
 			filtered = append(filtered, name)
 		}
 	}
