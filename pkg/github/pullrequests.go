@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -563,16 +564,56 @@ func GetPullRequestReviewComments(ctx context.Context, gqlClient *githubv4.Clien
 }
 
 func getPullRequestReviewComments(ctx context.Context, gqlClient *githubv4.Client, deps ToolDependencies, owner, repo string, pullNumber int, pagination CursorPaginationParams) (*mcp.CallToolResult, *PullRequestReadOutput, error) {
+	threads, err := fetchPullRequestReviewThreads(ctx, gqlClient, deps, owner, repo, pullNumber, pagination)
+	if err != nil {
+		if gqlErr, ok := errors.AsType[*reviewThreadsGraphQLError](err); ok {
+			return ghErrors.NewGitHubGraphQLErrorResponse(ctx,
+				"failed to get pull request review threads",
+				gqlErr.err,
+			), nil, nil
+		}
+		if paginationErr, ok := errors.AsType[*reviewThreadsPaginationError](err); ok {
+			return utils.NewToolResultError(fmt.Sprintf("invalid pagination parameters: %v", paginationErr.err)), nil, nil
+		}
+		return nil, nil, err
+	}
+	return MarshalledTextResult(threads), &PullRequestReadOutput{ReviewThreads: &threads}, nil
+}
+
+// reviewThreadsGraphQLError marks a failed review-threads GraphQL query, for
+// example when the pull request does not exist. Callers that fetch threads
+// for several pull requests can report it per pull request instead of
+// failing the whole call.
+type reviewThreadsGraphQLError struct{ err error }
+
+func (e *reviewThreadsGraphQLError) Error() string {
+	return fmt.Sprintf("failed to get pull request review threads: %v", e.err)
+}
+
+func (e *reviewThreadsGraphQLError) Unwrap() error { return e.err }
+
+type reviewThreadsPaginationError struct{ err error }
+
+func (e *reviewThreadsPaginationError) Error() string {
+	return fmt.Sprintf("invalid pagination parameters: %v", e.err)
+}
+
+func (e *reviewThreadsPaginationError) Unwrap() error { return e.err }
+
+// fetchPullRequestReviewThreads returns the review threads of a single pull
+// request, applying lockdown-mode filtering. It is shared by the single-PR
+// get_review_comments method and the batch review-threads tool.
+func fetchPullRequestReviewThreads(ctx context.Context, gqlClient *githubv4.Client, deps ToolDependencies, owner, repo string, pullNumber int, pagination CursorPaginationParams) (MinimalReviewThreadsResponse, error) {
 	cache, err := deps.GetRepoAccessCache(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
+		return MinimalReviewThreadsResponse{}, fmt.Errorf("failed to get repo access cache: %w", err)
 	}
 	ff := deps.GetFlags(ctx)
 
 	// Convert pagination parameters to GraphQL format
 	gqlParams, err := pagination.ToGraphQLParams()
 	if err != nil {
-		return utils.NewToolResultError(fmt.Sprintf("invalid pagination parameters: %v", err)), nil, nil
+		return MinimalReviewThreadsResponse{}, &reviewThreadsPaginationError{err: err}
 	}
 
 	// Build variables for GraphQL query
@@ -594,16 +635,13 @@ func getPullRequestReviewComments(ctx context.Context, gqlClient *githubv4.Clien
 	// Execute GraphQL query
 	var query reviewThreadsQuery
 	if err := gqlClient.Query(ctx, &query, vars); err != nil {
-		return ghErrors.NewGitHubGraphQLErrorResponse(ctx,
-			"failed to get pull request review threads",
-			err,
-		), nil, nil
+		return MinimalReviewThreadsResponse{}, &reviewThreadsGraphQLError{err: err}
 	}
 
 	// Lockdown mode filtering
 	if ff.LockdownMode {
 		if cache == nil {
-			return nil, nil, fmt.Errorf("lockdown cache is not configured")
+			return MinimalReviewThreadsResponse{}, fmt.Errorf("lockdown cache is not configured")
 		}
 
 		// Iterate through threads and filter comments
@@ -616,7 +654,7 @@ func getPullRequestReviewComments(ctx context.Context, gqlClient *githubv4.Clien
 				if login != "" {
 					isSafeContent, err := cache.IsSafeContent(ctx, login, owner, repo)
 					if err != nil {
-						return nil, nil, fmt.Errorf("failed to check lockdown mode: %w", err)
+						return MinimalReviewThreadsResponse{}, fmt.Errorf("failed to check lockdown mode: %w", err)
 					}
 					if isSafeContent {
 						filteredComments = append(filteredComments, comment)
@@ -629,8 +667,7 @@ func getPullRequestReviewComments(ctx context.Context, gqlClient *githubv4.Clien
 		}
 	}
 
-	threads := convertToMinimalReviewThreadsResponse(query)
-	return MarshalledTextResult(threads), &PullRequestReadOutput{ReviewThreads: &threads}, nil
+	return convertToMinimalReviewThreadsResponse(query), nil
 }
 
 func GetPullRequestReviews(ctx context.Context, client *github.Client, deps ToolDependencies, owner, repo string, pullNumber int, pagination PaginationParams) (*mcp.CallToolResult, error) {
