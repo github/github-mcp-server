@@ -6,8 +6,9 @@ import type {
   McpUiUpdateModelContextRequest,
 } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { openExternalLink } from "../lib/links";
+import { recoverDeferredToolInput } from "../lib/toolResult";
 
 interface UseMcpAppOptions {
   appName: string;
@@ -54,6 +55,7 @@ export function useMcpApp({
   const [toolResult, setToolResult] = useState<CallToolResult | null>(null);
   const [toolInput, setToolInput] = useState<Record<string, unknown> | null>(null);
   const [hostContext, setHostContext] = useState<McpUiHostContext | undefined>(undefined);
+  const canonicalToolInputPending = useRef(false);
 
   // The SDK's autoResize=true installs a ResizeObserver that emits
   // `ui/notifications/size-changed` automatically; no manual wiring needed.
@@ -64,11 +66,15 @@ export function useMcpApp({
     strict: import.meta.env.DEV,
     onAppCreated: (app) => {
       app.ontoolresult = async (result) => {
+        const canonicalInputReceived = canonicalToolInputPending.current;
+        canonicalToolInputPending.current = false;
         setToolResult(result);
+        setToolInput((current) => recoverDeferredToolInput(current, result, canonicalInputReceived));
         onToolResult?.(result);
       };
       app.ontoolinput = async (input) => {
         const args = (input.arguments ?? {}) as Record<string, unknown>;
+        canonicalToolInputPending.current = true;
         setToolInput(args);
         // A tool-input notification marks a new invocation, and the spec
         // guarantees it is delivered before that invocation's tool-result.
@@ -78,6 +84,9 @@ export function useMcpApp({
         // result, if any, arrives next via ontoolresult.
         setToolResult(null);
         onToolInput?.(args);
+      };
+      app.ontoolcancelled = () => {
+        canonicalToolInputPending.current = false;
       };
       app.onhostcontextchanged = (params) => {
         setHostContext((prev) => ({ ...(prev ?? {}), ...params }));

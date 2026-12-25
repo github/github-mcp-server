@@ -561,7 +561,8 @@ function EditPRApp() {
               : "The host did not finish connecting to the form."}
             {" "}Retry the request. If this continues, enable the{" "}
             <code>mcp_apps_disable_form_deferral</code> feature flag in your server
-            configuration to update pull requests without the form.
+            configuration only if you intentionally want to skip this review form
+            for supported write tools.
           </p>
         </Banner>
       </AppProvider>

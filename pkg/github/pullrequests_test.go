@@ -3253,6 +3253,18 @@ func Test_CreatePullRequest_MCPAppsFeature_UIGate(t *testing.T) {
 		textContent := getTextResult(t, result)
 		assert.Contains(t, textContent.Text, "interactive form has been shown to the user for creating a new pull request")
 		assert.True(t, result.IsError, "form-routing stub should be marked IsError so agents don't claim success")
+		assert.Equal(t, mcp.Meta{
+			"ui": map[string]any{
+				"status": "awaiting_user_submission",
+				"formInput": map[string]any{
+					"owner": "owner",
+					"repo":  "repo",
+					"title": "Test PR",
+					"head":  "feature",
+					"base":  "main",
+				},
+			},
+		}, result.Meta)
 	})
 
 	t.Run("UI client with _ui_submitted executes directly", func(t *testing.T) {
@@ -3270,6 +3282,7 @@ func Test_CreatePullRequest_MCPAppsFeature_UIGate(t *testing.T) {
 		textContent := getTextResult(t, result)
 		assert.Contains(t, textContent.Text, "https://github.com/owner/repo/pull/42",
 			"tool should return the created PR URL")
+		assert.Nil(t, result.Meta, "submitted form results should not carry deferred form metadata")
 	})
 
 	t.Run("non-UI client executes directly without _ui_submitted", func(t *testing.T) {
@@ -3354,6 +3367,17 @@ func Test_UpdatePullRequest_MCPAppsFeature_UIGate(t *testing.T) {
 		textContent := getTextResult(t, result)
 		assert.Contains(t, textContent.Text, "interactive form has been shown to the user for editing pull request #42")
 		assert.True(t, result.IsError, "form-routing stub should be marked IsError so agents don't claim success")
+		assert.Equal(t, mcp.Meta{
+			"ui": map[string]any{
+				"status": "awaiting_user_submission",
+				"formInput": map[string]any{
+					"owner":      "owner",
+					"repo":       "repo",
+					"pullNumber": float64(42),
+					"title":      "Updated",
+				},
+			},
+		}, result.Meta)
 	})
 
 	t.Run("UI client with _ui_submitted executes directly", func(t *testing.T) {
@@ -3371,6 +3395,7 @@ func Test_UpdatePullRequest_MCPAppsFeature_UIGate(t *testing.T) {
 		assert.False(t, result.IsError, "submitted form should execute successfully: %s", textContent.Text)
 		assert.Contains(t, textContent.Text, "https://github.com/owner/repo/pull/42",
 			"submitted form should return the updated PR URL")
+		assert.Nil(t, result.Meta, "submitted form results should not carry deferred form metadata")
 	})
 
 	t.Run("non-UI client executes directly without _ui_submitted", func(t *testing.T) {

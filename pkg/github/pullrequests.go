@@ -824,7 +824,7 @@ func CreatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 						"only the form was rendered. Wait silently for the user to review and click Submit. "+
 						"When they do, the real result will be delivered to your context automatically.",
 					owner, repo,
-				))
+				), formArgs)
 			}
 
 			// When creating PR, title/head/base are required
@@ -1054,7 +1054,7 @@ func UpdatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 						"only the form was rendered. Wait silently for the user to review and click Submit. "+
 						"When they do, the real result will be delivered to your context automatically.",
 					pullNumber, owner, repo,
-				))
+				), formArgs)
 			}
 
 			_, draftProvided := args["draft"]
