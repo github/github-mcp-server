@@ -121,12 +121,16 @@ type statusUpdateNodeQuery struct {
 	} `graphql:"node(id: $id)"`
 }
 
+type projectViewNodeBasic struct {
+	ID     githubv4.ID
+	Number githubv4.Int
+	Name   githubv4.String
+	Layout githubv4.ProjectV2ViewLayout
+	Filter *githubv4.String
+}
+
 type projectViewNode struct {
-	ID            githubv4.ID
-	Number        githubv4.Int
-	Name          githubv4.String
-	Layout        githubv4.ProjectV2ViewLayout
-	Filter        *githubv4.String
+	projectViewNodeBasic
 	Configuration projectViewConfiguration
 }
 
@@ -158,8 +162,18 @@ type projectViewNodeWithProject struct {
 	Project projectVisibility
 }
 
+type projectViewNodeBasicWithProject struct {
+	projectViewNodeBasic
+	Project projectVisibility
+}
+
 type projectViewConnection struct {
 	Nodes    []projectViewNode
+	PageInfo PageInfoFragment
+}
+
+type projectViewBasicConnection struct {
+	Nodes    []projectViewNodeBasic
 	PageInfo PageInfoFragment
 }
 
@@ -169,9 +183,21 @@ type projectViewsProject struct {
 	Views  projectViewConnection `graphql:"views(first: $first, after: $after, last: $last, before: $before)"`
 }
 
+type projectViewsBasicProject struct {
+	ID     githubv4.ID
+	Public githubv4.Boolean
+	Views  projectViewBasicConnection `graphql:"views(first: $first, after: $after, last: $last, before: $before)"`
+}
+
 type projectViewsUserQuery struct {
 	User struct {
 		ProjectV2 projectViewsProject `graphql:"projectV2(number: $projectNumber)"`
+	} `graphql:"user(login: $owner)"`
+}
+
+type projectViewsUserQueryWithoutConfiguration struct {
+	User struct {
+		ProjectV2 projectViewsBasicProject `graphql:"projectV2(number: $projectNumber)"`
 	} `graphql:"user(login: $owner)"`
 }
 
@@ -181,9 +207,21 @@ type projectViewsOrgQuery struct {
 	} `graphql:"organization(login: $owner)"`
 }
 
+type projectViewsOrgQueryWithoutConfiguration struct {
+	Organization struct {
+		ProjectV2 projectViewsBasicProject `graphql:"projectV2(number: $projectNumber)"`
+	} `graphql:"organization(login: $owner)"`
+}
+
 type projectViewNodeQuery struct {
 	Node struct {
 		ProjectView projectViewNodeWithProject `graphql:"... on ProjectV2View"`
+	} `graphql:"node(id: $id)"`
+}
+
+type projectViewNodeQueryWithoutConfiguration struct {
+	Node struct {
+		ProjectView projectViewNodeBasicWithProject `graphql:"... on ProjectV2View"`
 	} `graphql:"node(id: $id)"`
 }
 
@@ -1986,15 +2024,31 @@ func listProjectViews(ctx context.Context, gqlClient *githubv4.Client, args map[
 	if ownerType == "org" {
 		var query projectViewsOrgQuery
 		if err := gqlClient.Query(ctx, &query, vars); err != nil {
-			return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, err)), false, nil, nil
+			if !isUnsupportedProjectViewConfigurationSchemaError(err) {
+				return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, err)), false, nil, nil
+			}
+			var fallbackQuery projectViewsOrgQueryWithoutConfiguration
+			if fallbackErr := gqlClient.Query(ctx, &fallbackQuery, vars); fallbackErr != nil {
+				return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, fallbackErr)), false, nil, nil
+			}
+			project = projectViewsBasicToFull(fallbackQuery.Organization.ProjectV2)
+		} else {
+			project = query.Organization.ProjectV2
 		}
-		project = query.Organization.ProjectV2
 	} else {
 		var query projectViewsUserQuery
 		if err := gqlClient.Query(ctx, &query, vars); err != nil {
-			return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, err)), false, nil, nil
+			if !isUnsupportedProjectViewConfigurationSchemaError(err) {
+				return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, err)), false, nil, nil
+			}
+			var fallbackQuery projectViewsUserQueryWithoutConfiguration
+			if fallbackErr := gqlClient.Query(ctx, &fallbackQuery, vars); fallbackErr != nil {
+				return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewListFailedError, fallbackErr)), false, nil, nil
+			}
+			project = projectViewsBasicToFull(fallbackQuery.User.ProjectV2)
+		} else {
+			project = query.User.ProjectV2
 		}
-		project = query.User.ProjectV2
 	}
 	if project.ID == nil || project.ID == "" {
 		return utils.NewToolResultError(fmt.Sprintf("%s: project was not found", ProjectViewListFailedError)), false, nil, nil
@@ -2023,19 +2077,108 @@ func listProjectViews(ctx context.Context, gqlClient *githubv4.Client, args map[
 func getProjectView(ctx context.Context, gqlClient *githubv4.Client, viewID string) (*mcp.CallToolResult, bool, any, error) {
 	var query projectViewNodeQuery
 	vars := map[string]any{"id": githubv4.ID(viewID)}
+	var viewNode projectViewNode
+	var isPublic bool
 	if err := gqlClient.Query(ctx, &query, vars); err != nil {
-		return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewGetFailedError, err)), false, nil, nil
+		if !isUnsupportedProjectViewConfigurationSchemaError(err) {
+			return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewGetFailedError, err)), false, nil, nil
+		}
+		var fallbackQuery projectViewNodeQueryWithoutConfiguration
+		if fallbackErr := gqlClient.Query(ctx, &fallbackQuery, vars); fallbackErr != nil {
+			return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewGetFailedError, fallbackErr)), false, nil, nil
+		}
+		viewNode = projectViewNode{projectViewNodeBasic: fallbackQuery.Node.ProjectView.projectViewNodeBasic}
+		isPublic = bool(fallbackQuery.Node.ProjectView.Project.Public)
+	} else {
+		viewNode = query.Node.ProjectView.projectViewNode
+		isPublic = bool(query.Node.ProjectView.Project.Public)
 	}
-	if query.Node.ProjectView.ID == nil || query.Node.ProjectView.ID == "" {
+	if viewNode.ID == nil || viewNode.ID == "" {
 		return utils.NewToolResultError(fmt.Sprintf("%s: node is not a ProjectV2View or was not found", ProjectViewGetFailedError)), false, nil, nil
 	}
 
-	view := convertToMinimalProjectView(query.Node.ProjectView.projectViewNode)
+	view := convertToMinimalProjectView(viewNode)
 	result, err := json.Marshal(view)
 	if err != nil {
 		return nil, false, nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
-	return utils.NewToolResultText(string(result)), !bool(query.Node.ProjectView.Project.Public), nil, nil
+	return utils.NewToolResultText(string(result)), !isPublic, nil, nil
+}
+
+func projectViewsBasicToFull(basic projectViewsBasicProject) projectViewsProject {
+	nodes := make([]projectViewNode, 0, len(basic.Views.Nodes))
+	for _, node := range basic.Views.Nodes {
+		nodes = append(nodes, projectViewNode{projectViewNodeBasic: node})
+	}
+	return projectViewsProject{
+		ID:     basic.ID,
+		Public: basic.Public,
+		Views: projectViewConnection{
+			Nodes:    nodes,
+			PageInfo: basic.Views.PageInfo,
+		},
+	}
+}
+
+func mentionsGraphQLType(msg, typeName string) bool {
+	return strings.Contains(msg, "on type '"+typeName+"'") ||
+		strings.Contains(msg, `on type "`+typeName+`"`) ||
+		strings.Contains(msg, "on type "+typeName)
+}
+
+func isMissingGraphQLFieldMessage(msg string) bool {
+	return strings.Contains(msg, "doesn't exist on type") ||
+		strings.Contains(msg, "does not exist on type") ||
+		strings.Contains(msg, "cannot query field") ||
+		strings.Contains(msg, "is not defined on type")
+}
+
+func isUnknownGraphQLTypeMessage(msg string) bool {
+	return strings.Contains(msg, "doesn't exist") ||
+		strings.Contains(msg, "does not exist") ||
+		strings.Contains(msg, "no such type") ||
+		strings.Contains(msg, "unknown type") ||
+		strings.Contains(msg, "isn't a defined input type") ||
+		strings.Contains(msg, "is not a defined input type") ||
+		strings.Contains(msg, "isn't a defined type") ||
+		strings.Contains(msg, "is not a defined type")
+}
+
+func isUnsupportedProjectViewConfigurationSchemaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !isMissingGraphQLFieldMessage(msg) {
+		return false
+	}
+	if strings.Contains(msg, "configuration") && mentionsGraphQLType(msg, "projectv2view") {
+		return true
+	}
+	if strings.Contains(msg, "visiblefields") && mentionsGraphQLType(msg, "projectv2viewconfiguration") {
+		return true
+	}
+	return false
+}
+
+func isUnsupportedProjectViewMutationSchemaError(err error, mutationName, inputTypeName string) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, strings.ToLower(mutationName)) &&
+		mentionsGraphQLType(msg, "mutation") &&
+		isMissingGraphQLFieldMessage(msg) {
+		return true
+	}
+	return strings.Contains(msg, strings.ToLower(inputTypeName)) && isUnknownGraphQLTypeMessage(msg)
+}
+
+func formatProjectViewMutationError(prefix, action, mutationName, inputTypeName string, err error) string {
+	if isUnsupportedProjectViewMutationSchemaError(err, mutationName, inputTypeName) {
+		return fmt.Sprintf("%s: %s is not supported by this GitHub host's GraphQL schema (for example, older GitHub Enterprise Server versions): %v", prefix, action, err)
+	}
+	return fmt.Sprintf("%s: %v", prefix, err)
 }
 
 func projectViewVisibleFieldsInput(ctx context.Context, gqlClient *githubv4.Client, args map[string]any, owner, ownerType string, projectNumber int) (*ProjectV2ViewConfigurationInput, error) {
@@ -2159,7 +2302,7 @@ func createProjectView(ctx context.Context, gqlClient *githubv4.Client, args map
 	}
 	var mutation createProjectV2ViewMutation
 	if err := gqlClient.Mutate(ctx, &mutation, input, nil); err != nil {
-		return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewCreateFailedError, err)), nil, nil
+		return utils.NewToolResultError(formatProjectViewMutationError(ProjectViewCreateFailedError, "creating project views", "createProjectV2View", "CreateProjectV2ViewInput", err)), nil, nil
 	}
 	view := mutation.CreateProjectV2View.ProjectV2View
 	if view.ID == nil || view.ID == "" {
@@ -2276,7 +2419,7 @@ func updateProjectView(ctx context.Context, gqlClient *githubv4.Client, args map
 
 	var mutation updateProjectV2ViewMutation
 	if err := gqlClient.Mutate(ctx, &mutation, input, nil); err != nil {
-		return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewUpdateFailedError, err)), nil, nil
+		return utils.NewToolResultError(formatProjectViewMutationError(ProjectViewUpdateFailedError, "updating project views", "updateProjectV2View", "UpdateProjectV2ViewInput", err)), nil, nil
 	}
 	if mutation.UpdateProjectV2View.ProjectV2View.ID == nil || mutation.UpdateProjectV2View.ProjectV2View.ID == "" {
 		return utils.NewToolResultError(fmt.Sprintf("%s: response did not include a project view", ProjectViewUpdateFailedError)), nil, nil
@@ -2311,7 +2454,7 @@ func deleteProjectView(ctx context.Context, gqlClient *githubv4.Client, args map
 		return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewDeleteFailedError, err)), nil, nil
 	}
 	if err := deleteProjectViewByID(ctx, gqlClient, githubv4.ID(viewID)); err != nil {
-		return utils.NewToolResultError(fmt.Sprintf("%s: %v", ProjectViewDeleteFailedError, err)), nil, nil
+		return utils.NewToolResultError(formatProjectViewMutationError(ProjectViewDeleteFailedError, "deleting project views", "deleteProjectV2View", "DeleteProjectV2ViewInput", err)), nil, nil
 	}
 	return MarshalledTextResult(map[string]string{"deleted_view_id": viewID}), nil, nil
 }
