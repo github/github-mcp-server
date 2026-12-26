@@ -3139,6 +3139,54 @@ func Test_CreatePullRequest(t *testing.T) {
 			expectedPR:  mockPR,
 		},
 		{
+			name: "omits unset draft and maintainer_can_modify",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposPullsByOwnerByRepo: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					_, hasDraft := body["draft"]
+					_, hasMaintainerCanModify := body["maintainer_can_modify"]
+					assert.False(t, hasDraft, "expected unset draft to be omitted")
+					assert.False(t, hasMaintainerCanModify, "expected unset maintainer_can_modify to be omitted")
+					mockResponse(t, http.StatusCreated, mockPR)(w, r)
+				}),
+			}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+				"title": "Test PR",
+				"head":  "feature-branch",
+				"base":  "main",
+			},
+			expectError: false,
+			expectedPR:  mockPR,
+		},
+		{
+			name: "preserves explicit false maintainer_can_modify",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				PostReposPullsByOwnerByRepo: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					val, ok := body["maintainer_can_modify"]
+					assert.True(t, ok, "expected explicit maintainer_can_modify to be sent")
+					assert.Equal(t, false, val)
+					_, hasDraft := body["draft"]
+					assert.False(t, hasDraft, "expected unset draft to be omitted")
+					mockResponse(t, http.StatusCreated, mockPR)(w, r)
+				}),
+			}),
+			requestArgs: map[string]any{
+				"owner":                 "owner",
+				"repo":                  "repo",
+				"title":                 "Test PR",
+				"head":                  "feature-branch",
+				"base":                  "main",
+				"maintainer_can_modify": false,
+			},
+			expectError: false,
+			expectedPR:  mockPR,
+		},
+		{
 			name:         "missing required parameter",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{}),
 			requestArgs: map[string]any{

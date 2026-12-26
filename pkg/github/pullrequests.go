@@ -855,12 +855,12 @@ func CreatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 
-			draft, err := OptionalParam[bool](args, "draft")
+			draft, hasDraft, err := OptionalParamOK[bool](args, "draft")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
 
-			maintainerCanModify, err := OptionalParam[bool](args, "maintainer_can_modify")
+			maintainerCanModify, hasMaintainerCanModify, err := OptionalParamOK[bool](args, "maintainer_can_modify")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
 			}
@@ -880,8 +880,12 @@ func CreatePullRequest(t translations.TranslationHelperFunc) inventory.ServerToo
 				newPR.Body = new(body)
 			}
 
-			newPR.Draft = new(draft)
-			newPR.MaintainerCanModify = new(maintainerCanModify)
+			if hasDraft {
+				newPR.Draft = new(draft)
+			}
+			if hasMaintainerCanModify {
+				newPR.MaintainerCanModify = new(maintainerCanModify)
+			}
 
 			client, err := deps.GetClient(ctx)
 			if err != nil {
