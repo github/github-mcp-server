@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -181,6 +182,25 @@ func TestNoDuplicateToolNames(t *testing.T) {
 			continue
 		}
 		assert.False(t, featureDeclarationsOverlap(variants), "tool variants for %q can be enabled together", name)
+	}
+}
+
+// TestToolDescriptionsNameExistingTools keeps a description such as "use the
+// 'issue_write' tool" from sending a model to a tool that was renamed or removed.
+func TestToolDescriptionsNameExistingTools(t *testing.T) {
+	tools := AllTools(stubTranslation)
+	require.NotEmpty(t, tools, "AllTools should return at least one tool")
+
+	names := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		names[tool.Tool.Name] = true
+	}
+
+	namedTool := regexp.MustCompile(`\b([a-z]+(?:_[a-z]+)+)'? tool\b`)
+	for _, tool := range tools {
+		for _, match := range namedTool.FindAllStringSubmatch(tool.Tool.Description, -1) {
+			assert.True(t, names[match[1]], "The description of %q names the tool %q, which does not exist", tool.Tool.Name, match[1])
+		}
 	}
 }
 
