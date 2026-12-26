@@ -5,7 +5,7 @@
     "readOnlyHint": false,
     "title": "Write operations on repository labels"
   },
-  "description": "Create, update, or delete repository labels. To set labels on issues, use the 'issue_write' tool.",
+  "description": "Create, update, or delete repository labels. To set labels on issues, update the issue instead.",
   "inputSchema": {
     "properties": {
       "color": {

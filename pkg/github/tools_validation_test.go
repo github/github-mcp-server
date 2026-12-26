@@ -185,8 +185,8 @@ func TestNoDuplicateToolNames(t *testing.T) {
 	}
 }
 
-// TestToolDescriptionsNameExistingTools keeps a description such as "use the
-// 'issue_write' tool" from sending a model to a tool that was renamed or removed.
+// TestToolDescriptionsNameExistingTools keeps a description such as "call the
+// get_file_contents tool" from sending a model to a tool that was renamed or removed.
 func TestToolDescriptionsNameExistingTools(t *testing.T) {
 	tools := AllTools(stubTranslation)
 	require.NotEmpty(t, tools, "AllTools should return at least one tool")
