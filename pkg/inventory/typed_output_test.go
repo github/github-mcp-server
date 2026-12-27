@@ -31,6 +31,22 @@ type typedTestOutput struct {
 	Query string `json:"query"`
 }
 
+func TestTypedHandlerMatchesExactInputKeys(t *testing.T) {
+	// A permissive schema lets both keys reach the typed decoder.
+	schema, err := (&jsonschema.Schema{Type: "object"}).Resolve(nil)
+	require.NoError(t, err)
+	handler := wrapTypedHandler(func(_ context.Context, _ *mcp.CallToolRequest, input typedTestInput) (*mcp.CallToolResult, typedTestOutput, error) {
+		assert.Equal(t, "octo", input.Owner)
+		assert.Empty(t, input.Repo)
+		return nil, typedTestOutput{Query: input.Query}, nil
+	}, schema)
+	query := strings.Repeat("x", 64<<10)
+	result, output, err := handler(t.Context(), nil, map[string]any{"owner": "octo", "Repo": "ignored", "query": query})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	assert.Equal(t, typedTestOutput{Query: query}, output)
+}
+
 func TestTypedExplicitErrorOutputProtocolGate(t *testing.T) {
 	schema := &jsonschema.Schema{
 		Type: "object",

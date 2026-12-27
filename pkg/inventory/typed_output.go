@@ -64,9 +64,8 @@ func wrapTypedHandler[In, Out any](handler mcp.ToolHandlerFor[In, Out], inputSch
 			return typedInputErrorResult(fmt.Errorf("validating \"arguments\": marshalling with defaults: %w", err)), nil, nil
 		}
 		var input In
-		decoder := sdkjson.NewDecoder(bytes.NewReader(encoded))
-		decoder.DontMatchCaseInsensitiveStructFields()
-		if err := decoder.Decode(&input); err != nil {
+		// Marshal produced one complete value, so parse it without a stream buffer.
+		if _, err := sdkjson.Parse(encoded, &input, sdkjson.DontMatchCaseInsensitiveStructFields); err != nil {
 			return typedInputErrorResult(err), nil, nil
 		}
 		var output any
