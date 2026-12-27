@@ -53,7 +53,7 @@ const (
 type RepoAccessOption func(*RepoAccessCache)
 
 // WithTTL overrides the default TTL applied to cache entries. A non-positive
-// duration disables expiration.
+// duration disables caching so every lookup queries GitHub directly.
 func WithTTL(ttl time.Duration) RepoAccessOption {
 	return func(c *RepoAccessCache) {
 		c.ttl = ttl
@@ -203,6 +203,26 @@ func (c *RepoAccessCache) setViewerLogin(login string) {
 func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner, repo string) (RepoAccessInfo, error) {
 	if c == nil {
 		return RepoAccessInfo{}, fmt.Errorf("nil repo access cache")
+	}
+
+	if c.ttl <= 0 {
+		c.logDebug(ctx, fmt.Sprintf("repo access cache disabled (ttl=%s), fetching fresh access info for user %s to %s/%s", c.ttl, username, owner, repo))
+
+		isPrivate, viewerLogin, queryErr := c.queryRepoAccessInfo(ctx, owner, repo)
+		if queryErr != nil {
+			return RepoAccessInfo{}, queryErr
+		}
+		c.setViewerLogin(viewerLogin)
+
+		hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
+		if pushErr != nil {
+			return RepoAccessInfo{}, pushErr
+		}
+
+		return RepoAccessInfo{
+			IsPrivate:     isPrivate,
+			HasPushAccess: hasPush,
+		}, nil
 	}
 
 	key := c.cacheKey(owner, repo)

@@ -302,3 +302,68 @@ func TestRepoAccessCacheRejectsEmptyViewerLogin(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "empty")
 }
+
+func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+	}{
+		{name: "zero_ttl", ttl: 0},
+		{name: "negative_ttl", ttl: -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			table := cache2go.Cache(t.Name())
+			t.Cleanup(table.Flush)
+
+			var (
+				mu         sync.Mutex
+				permission = "write"
+				restCalls  int
+			)
+			restServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				perm := permission
+				restCalls++
+				mu.Unlock()
+				resp := gogithub.RepositoryPermissionLevel{Permission: new(perm)}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(resp)
+			}))
+			t.Cleanup(restServer.Close)
+
+			restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(restServer.URL+"/", restServer.URL+"/"))
+			require.NoError(t, err)
+
+			gqlClient, gqlTransport := newMockGQLClient("viewer", false)
+			cache := NewRepoAccessCache(
+				gqlClient,
+				restClient,
+				WithTTL(tc.ttl),
+				WithCacheName(t.Name()),
+			)
+
+			// First check: contributor has write access -> content is safe.
+			safe, err := cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.True(t, safe)
+			require.EqualValues(t, 0, table.Count(), "non-positive TTL must not persist entries in the cache")
+
+			// Revoke contributor's push permission.
+			mu.Lock()
+			permission = "read"
+			mu.Unlock()
+
+			// Second check: with caching disabled, must re-query and detect revoked access immediately.
+			safe, err = cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.False(t, safe, "revoked push access must be reflected immediately when TTL disables caching")
+			require.EqualValues(t, 2, gqlTransport.CallCount(), "each lookup must query GraphQL when caching is disabled")
+
+			mu.Lock()
+			gotRestCalls := restCalls
+			mu.Unlock()
+			require.EqualValues(t, 2, gotRestCalls, "each lookup must query REST permissions when caching is disabled")
+		})
+	}
+}
