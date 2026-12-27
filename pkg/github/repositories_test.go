@@ -90,6 +90,21 @@ func repositoryPathMetadataFromResult(t *testing.T, result *mcp.CallToolResult) 
 	return metadata
 }
 
+func TestRepositoryContentBytesBase64(t *testing.T) {
+	file := &github.RepositoryContent{Encoding: new("base64"), Content: new("AP8B\r\nAg==\n")}
+	content, available, err := repositoryContentBytes(file)
+	require.NoError(t, err)
+	assert.True(t, available)
+	assert.Equal(t, []byte{0, 255, 1, 2}, content)
+
+	// A corrupt suffix can leave a partially decoded prefix. Discard it.
+	file.Content = new("AP8B!g==")
+	content, available, err = repositoryContentBytes(file)
+	require.ErrorAs(t, err, new(base64.CorruptInputError))
+	assert.False(t, available)
+	assert.Nil(t, content)
+}
+
 func Test_GetFileContents(t *testing.T) {
 	// Verify tool definition once
 	serverTool := GetFileContents(translations.NullTranslationHelper)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // Git object IDs use SHA-1 by definition.
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -219,6 +220,15 @@ func repositoryContentBytes(file *github.RepositoryContent) ([]byte, bool, error
 	// Files over 1 MB come back with encoding "none" and no content.
 	if file.Content == nil || file.GetEncoding() == "none" {
 		return []byte{}, file.GetType() != "symlink" && file.GetSize() == 0, nil
+	}
+	// GetContent converts decoded bytes to a string. Keep the bytes for blob
+	// verification and content detection instead of copying the file twice.
+	if file.GetEncoding() == "base64" {
+		content, err := base64.StdEncoding.DecodeString(*file.Content)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to decode file content: %w", err)
+		}
+		return content, true, nil
 	}
 	content, err := file.GetContent()
 	if err != nil {
