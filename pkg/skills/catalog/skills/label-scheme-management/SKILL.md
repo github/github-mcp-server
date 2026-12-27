@@ -48,7 +48,8 @@ issue already carrying it. This is a repository-wide edit dressed up as a small 
   the *current* name; `new_name` is the target.
 - `color` — six hex characters with no leading marker. Required when creating.
 - `description` — optional, and the difference between a scheme people follow and one
-  they guess at.
+  they guess at. On update, omit it to keep the current description or pass an empty
+  string to clear it.
 - `method` — `create`, `update`, `delete`. There is no bulk form; each label is its own
   call and its own decision.
 

@@ -1195,7 +1195,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
 - **label_write** - Write operations on repository labels
   - **OAuth Challenge Scopes**: `repo`
   - `color`: Label color as 6-character hex code without '#' prefix (e.g., 'f29513'). Required for 'create', optional for 'update'. (string, optional)
-  - `description`: Label description text. Optional for 'create' and 'update'. (string, optional)
+  - `description`: Label description text. Optional for 'create' and 'update'. Pass an empty string to clear a description on update. (string, optional)
   - `method`: Operation to perform: 'create', 'update', or 'delete' (string, required)
   - `name`: Label name - required for all operations (string, required)
   - `new_name`: New name for the label (used only with 'update' method to rename) (string, optional)

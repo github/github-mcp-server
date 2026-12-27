@@ -317,7 +317,7 @@ func labelWriteLegacy(t translations.TranslationHelperFunc) inventory.ServerTool
 					},
 					"description": {
 						Type:        "string",
-						Description: "Label description text. Optional for 'create' and 'update'.",
+						Description: "Label description text. Optional for 'create' and 'update'. Pass an empty string to clear a description on update.",
 					},
 				},
 				Required: []string{"method", "owner", "repo", "name"},
@@ -348,9 +348,18 @@ func labelWriteLegacy(t translations.TranslationHelperFunc) inventory.ServerTool
 			}
 
 			// Get optional parameters
-			newName, _ := OptionalParam[string](args, "new_name")
-			color, _ := OptionalParam[string](args, "color")
-			description, _ := OptionalParam[string](args, "description")
+			newName, err := OptionalParam[string](args, "new_name")
+			if err != nil {
+				return utils.NewToolResultError(err.Error()), nil, nil
+			}
+			color, err := OptionalParam[string](args, "color")
+			if err != nil {
+				return utils.NewToolResultError(err.Error()), nil, nil
+			}
+			description, hasDescription, err := OptionalParamOK[string](args, "description")
+			if err != nil {
+				return utils.NewToolResultError(err.Error()), nil, nil
+			}
 
 			client, err := deps.GetGQLClient(ctx)
 			if err != nil {
@@ -397,7 +406,7 @@ func labelWriteLegacy(t translations.TranslationHelperFunc) inventory.ServerTool
 
 			case "update":
 				// Validate required params for update
-				if newName == "" && color == "" && description == "" {
+				if newName == "" && color == "" && !hasDescription {
 					return utils.NewToolResultError("at least one of new_name, color, or description must be provided for update"), nil, nil
 				}
 
@@ -418,7 +427,7 @@ func labelWriteLegacy(t translations.TranslationHelperFunc) inventory.ServerTool
 					c := githubv4.String(color)
 					input.Color = &c
 				}
-				if description != "" {
+				if hasDescription {
 					d := githubv4.String(description)
 					input.Description = &d
 				}

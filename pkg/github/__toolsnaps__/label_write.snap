@@ -13,7 +13,7 @@
         "type": "string"
       },
       "description": {
-        "description": "Label description text. Optional for 'create' and 'update'.",
+        "description": "Label description text. Optional for 'create' and 'update'. Pass an empty string to clear a description on update.",
         "type": "string"
       },
       "method": {
