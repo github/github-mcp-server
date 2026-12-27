@@ -39,32 +39,37 @@ func ProcessResponseAsRingBufferToEnd(httpResp *http.Response, maxJobLogLines in
 		maxJobLogLines = 100000
 	}
 
-	lines := make([]string, maxJobLogLines)
-	validLines := make([]bool, maxJobLogLines)
+	lines := make([][]byte, maxJobLogLines)
 	totalLines := 0
 	writeIndex := 0
 
 	const readBufferSize = 64 * 1024 // 64KB read buffer
+	const maxReusableSize = 1024     // Limit spare capacity retained per ring slot.
 	const maxDisplayLength = 1000    // Keep first 1000 chars of truncated lines
 
 	readBuf := make([]byte, readBufferSize)
-	var currentLine strings.Builder
+	var currentLine []byte
 	lineTruncated := false
 
 	// storeLine saves the current line to the ring buffer and resets state
 	storeLine := func() {
-		line := currentLine.String()
-		if lineTruncated && len(line) > maxDisplayLength {
-			line = line[:maxDisplayLength]
-		}
 		if lineTruncated {
-			line += "... [TRUNCATED]"
+			// Copy the prefix so the ring doesn't retain the full oversized line.
+			const marker = "... [TRUNCATED]"
+			prefix := make([]byte, maxDisplayLength+len(marker))
+			copy(prefix, currentLine)
+			copy(prefix[maxDisplayLength:], marker)
+			currentLine = prefix
 		}
-		lines[writeIndex] = line
-		validLines[writeIndex] = true
+		// Reuse only evicted storage: EOF may follow the last newline.
+		evicted := lines[writeIndex]
+		lines[writeIndex] = currentLine
+		currentLine = evicted[:0]
+		if cap(currentLine) > maxReusableSize {
+			currentLine = nil
+		}
 		totalLines++
 		writeIndex = (writeIndex + 1) % maxJobLogLines
-		currentLine.Reset()
 		lineTruncated = false
 	}
 
@@ -73,18 +78,9 @@ func ProcessResponseAsRingBufferToEnd(httpResp *http.Response, maxJobLogLines in
 		if lineTruncated {
 			return
 		}
-		remaining := maxLineSize - currentLine.Len()
-		if remaining <= 0 {
-			lineTruncated = true
-			return
-		}
-		if remaining > len(data) {
-			remaining = len(data)
-		}
-		currentLine.Write(data[:remaining])
-		if currentLine.Len() >= maxLineSize {
-			lineTruncated = true
-		}
+		n := min(len(data), maxLineSize-len(currentLine))
+		currentLine = append(currentLine, data[:n]...)
+		lineTruncated = len(currentLine) == maxLineSize
 	}
 
 	for {
@@ -104,7 +100,7 @@ func ProcessResponseAsRingBufferToEnd(httpResp *http.Response, maxJobLogLines in
 		}
 
 		if err == io.EOF {
-			if currentLine.Len() > 0 {
+			if len(currentLine) > 0 {
 				storeLine()
 			}
 			break
@@ -114,7 +110,6 @@ func ProcessResponseAsRingBufferToEnd(httpResp *http.Response, maxJobLogLines in
 		}
 	}
 
-	var result []string
 	linesInBuffer := min(totalLines, maxJobLogLines)
 
 	startIndex := 0
@@ -122,12 +117,18 @@ func ProcessResponseAsRingBufferToEnd(httpResp *http.Response, maxJobLogLines in
 		startIndex = writeIndex
 	}
 
+	var result strings.Builder
+	size := max(0, linesInBuffer-1)
+	for _, line := range lines[:linesInBuffer] {
+		size += len(line)
+	}
+	result.Grow(size)
 	for i := range linesInBuffer {
-		idx := (startIndex + i) % maxJobLogLines
-		if validLines[idx] {
-			result = append(result, lines[idx])
+		if i > 0 {
+			result.WriteByte('\n')
 		}
+		result.Write(lines[(startIndex+i)%maxJobLogLines])
 	}
 
-	return strings.Join(result, "\n"), totalLines, httpResp, nil
+	return result.String(), totalLines, httpResp, nil
 }

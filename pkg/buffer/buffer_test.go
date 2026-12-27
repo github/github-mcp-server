@@ -12,6 +12,16 @@ import (
 )
 
 func TestProcessResponseAsRingBufferToEnd(t *testing.T) {
+	t.Run("reused lines preserve empty and unterminated entries", func(t *testing.T) {
+		body := "first long line\nsecond long line\nthird\nfourth\nshort\n\nend"
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(body))}
+		result, count, respOut, err := ProcessResponseAsRingBufferToEnd(resp, 3)
+		defer respOut.Body.Close()
+		require.NoError(t, err)
+		assert.Equal(t, 7, count)
+		assert.Equal(t, "short\n\nend", result)
+	})
+
 	t.Run("normal lines", func(t *testing.T) {
 		body := "line1\nline2\nline3\n"
 		resp := &http.Response{
