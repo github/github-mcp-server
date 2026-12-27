@@ -364,6 +364,103 @@ func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
 			gotRestCalls := restCalls
 			mu.Unlock()
 			require.EqualValues(t, 2, gotRestCalls, "each lookup must query REST permissions when caching is disabled")
+
+			// Disabled caching must also ignore pre-existing stale entries populated
+			// by another instance in the shared table without mutating them.
+			mu.Lock()
+			permission = "write"
+			mu.Unlock()
+			cached := NewRepoAccessCache(gqlClient, restClient, WithTTL(time.Minute), WithCacheName(t.Name()))
+			info, err := cached.getRepoAccessInfo(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.True(t, info.HasPushAccess)
+			require.EqualValues(t, 1, table.Count())
+
+			mu.Lock()
+			permission = "read"
+			mu.Unlock()
+			safe, err = cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.False(t, safe, "disabled caching must ignore stale entries from a positive-TTL instance")
+			require.EqualValues(t, 1, table.Count())
+			cacheItem, err := table.Value(cache.cacheKey(testOwner, testRepo))
+			require.NoError(t, err)
+			entry, ok := cacheItem.Data().(*repoAccessCacheEntry)
+			require.True(t, ok)
+			require.True(t, entry.knownUsers["former-contributor"], "disabled caching must leave the existing entry unchanged")
+		})
+	}
+}
+
+func TestRepoAccessCacheNonPositiveTTLUsesFreshViewerLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+	}{
+		{name: "zero_ttl", ttl: 0},
+		{name: "negative_ttl", ttl: -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			var (
+				mu            sync.Mutex
+				currentViewer = "account-a"
+			)
+			gqlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var reqBody struct {
+					Query string `json:"query"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&reqBody)
+
+				mu.Lock()
+				viewer := currentViewer
+				mu.Unlock()
+
+				data := map[string]any{
+					"viewer": map[string]any{"login": viewer},
+				}
+				if strings.Contains(reqBody.Query, "repository") {
+					data["repository"] = map[string]any{"isPrivate": false}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+			}))
+			t.Cleanup(gqlServer.Close)
+
+			gqlClient := githubv4.NewEnterpriseClient(gqlServer.URL, gqlServer.Client())
+			restClient := newMockRESTServer(t, "read")
+			cache := NewRepoAccessCache(
+				gqlClient,
+				restClient,
+				WithTTL(tc.ttl),
+				WithCacheName(t.Name()),
+			)
+
+			// While authenticated as account-a, content authored by account-a is safe.
+			safe, err := cache.IsSafeContent(ctx, "account-a", testOwner, testRepo)
+			require.NoError(t, err)
+			require.True(t, safe)
+
+			// Simulate a long-lived client switching tokens from account-a to account-b.
+			mu.Lock()
+			currentViewer = "account-b"
+			mu.Unlock()
+
+			// Account-a has no push access and is no longer the viewer, so its content must be rejected.
+			safe, err = cache.IsSafeContent(ctx, "account-a", testOwner, testRepo)
+			require.NoError(t, err)
+			require.False(t, safe, "non-positive TTL must use the fresh viewer login rather than a stale cached viewer")
+
+			// Content authored by the new viewer (account-b) must be trusted.
+			safe, err = cache.IsSafeContent(ctx, "account-b", testOwner, testRepo)
+			require.NoError(t, err)
+			require.True(t, safe)
+
+			// Direct viewerLoginFor lookups must also return the fresh viewer without caching.
+			viewer, err := cache.viewerLoginFor(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "account-b", viewer)
 		})
 	}
 }
