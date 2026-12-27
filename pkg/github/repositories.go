@@ -1226,15 +1226,10 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				}
 				recordDirContentsFieldsUsage(ctx, deps, dirContent, filtered, len(r))
 				var output []*RepositoryDirectoryEntryOutput
-				if err := json.Unmarshal(r, &output); err != nil {
+				if !filtered {
+					output = repositoryDirectoryOutput(dirContent)
+				} else if err := json.Unmarshal(r, &output); err != nil {
 					return nil, nil, fmt.Errorf("failed to decode typed directory contents: %w", err)
-				}
-				if len(fields) == 0 {
-					for _, entry := range output {
-						if entry != nil {
-							entry.URL, entry.GitURL = nil, nil
-						}
-					}
 				}
 				return attachIFC(utils.NewToolResultText(string(r))), &RepositoryContentsOutput{Directory: output}, nil
 			}

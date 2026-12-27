@@ -235,6 +235,23 @@ type RepositoryDirectoryEntryOutput struct {
 	SubmoduleGitURL *string `json:"submodule_git_url,omitempty" jsonschema:"Git remote URL for a submodule."`
 }
 
+// repositoryDirectoryOutput builds the default listing without decoding the
+// legacy text response. URL and GitURL require explicit field selection.
+func repositoryDirectoryOutput(entries []*github.RepositoryContent) []*RepositoryDirectoryEntryOutput {
+	output := make([]*RepositoryDirectoryEntryOutput, len(entries))
+	for i, entry := range entries {
+		if entry != nil {
+			output[i] = &RepositoryDirectoryEntryOutput{
+				Type: entry.Type, Name: entry.Name, Path: entry.Path,
+				SHA: entry.SHA, Size: entry.Size, HTMLURL: entry.HTMLURL,
+				DownloadURL: entry.DownloadURL, Target: entry.Target,
+				SubmoduleGitURL: entry.SubmoduleGitURL,
+			}
+		}
+	}
+	return output
+}
+
 func repositoryReferenceOutput(ref *github.Reference) *RepositoryReferenceOutput {
 	if ref == nil {
 		return nil
