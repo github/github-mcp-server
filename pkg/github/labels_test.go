@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -545,6 +546,94 @@ func TestWriteLabel(t *testing.T) {
 			} else {
 				assert.False(t, result.IsError)
 			}
+		})
+	}
+}
+
+func TestLabelWriteDescriptionPresence(t *testing.T) {
+	t.Parallel()
+	tool := LabelWrite(translations.NullTranslationHelper)
+	for _, tc := range []struct {
+		name        string
+		fields      map[string]any
+		description *githubv4.String
+		color       *githubv4.String
+	}{
+		{"clear only", map[string]any{"description": ""}, new(githubv4.String("")), nil},
+		{"clear and recolor", map[string]any{"description": "", "color": "00ff00"}, new(githubv4.String("")), new(githubv4.String("00ff00"))},
+		{"replace", map[string]any{"description": "New description"}, new(githubv4.String("New description")), nil},
+		{"omit and recolor", map[string]any{"color": "00ff00"}, nil, new(githubv4.String("00ff00"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpClient, requestCount := countingGraphQLClient(
+				githubv4mock.NewQueryMatcher(
+					struct {
+						Repository struct {
+							Label struct {
+								ID   githubv4.ID
+								Name githubv4.String
+							} `graphql:"label(name: $name)"`
+						} `graphql:"repository(owner: $owner, name: $repo)"`
+					}{},
+					map[string]any{"owner": githubv4.String("owner"), "repo": githubv4.String("repo"), "name": githubv4.String("bug")},
+					githubv4mock.DataResponse(map[string]any{"repository": map[string]any{"label": map[string]any{"id": githubv4.ID("bug-label-id"), "name": githubv4.String("bug")}}}),
+				),
+				githubv4mock.NewMutationMatcher(
+					struct {
+						UpdateLabel struct {
+							Label struct {
+								Name githubv4.String
+								ID   githubv4.ID
+							}
+						} `graphql:"updateLabel(input: $input)"`
+					}{},
+					githubv4.UpdateLabelInput{ID: githubv4.ID("bug-label-id"), Description: tc.description, Color: tc.color},
+					nil,
+					githubv4mock.DataResponse(map[string]any{"updateLabel": map[string]any{"label": map[string]any{"id": githubv4.ID("bug-label-id"), "name": githubv4.String("bug")}}}),
+				),
+			)
+			args := map[string]any{"method": "update", "owner": "owner", "repo": "repo", "name": "bug"}
+			maps.Copy(args, tc.fields)
+			deps := BaseDeps{GQLClient: githubv4.NewClient(httpClient)}
+			request := createMCPRequest(args)
+			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsError, "Explicit empty description must be sent as an empty string, not omitted")
+			assert.Equal(t, 2, requestCount())
+		})
+	}
+}
+
+func TestLabelWriteRejectsInvalidOptionalTypes(t *testing.T) {
+	t.Parallel()
+	tool := LabelWrite(translations.NullTranslationHelper)
+	for _, tc := range []struct {
+		method string
+		field  string
+		value  any
+	}{
+		{"update", "new_name", false},
+		{"update", "color", 123456},
+		{"update", "description", nil},
+		{"create", "color", 123456},
+		{"create", "description", []string{"wrong"}},
+	} {
+		t.Run(tc.method+"/"+tc.field, func(t *testing.T) {
+			httpClient, requestCount := countingGraphQLClient()
+			deps := BaseDeps{GQLClient: githubv4.NewClient(httpClient)}
+			args := map[string]any{"method": tc.method, "owner": "owner", "repo": "repo", "name": "bug", "color": "ff0000"}
+			if tc.method == "update" {
+				args["new_name"] = "defect"
+			}
+			args[tc.field] = tc.value
+			request := createMCPRequest(args)
+			result, err := tool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.True(t, result.IsError)
+			assert.Contains(t, getErrorResult(t, result).Text, "parameter "+tc.field+" is not of type string")
+			assert.Zero(t, requestCount(), "invalid arguments must not reach GitHub")
 		})
 	}
 }
