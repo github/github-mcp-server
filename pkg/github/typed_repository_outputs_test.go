@@ -23,6 +23,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRepositoryDirectoryOutput(t *testing.T) {
+	entries := []*github.RepositoryContent{
+		{Type: new("file"), Name: new("empty"), Path: new("src/empty"), Size: new(0),
+			SHA: new("sha"), URL: new("api"), GitURL: new("git"), HTMLURL: new("html"),
+			DownloadURL: new("download"), Content: new("ignored"), Encoding: new("base64")},
+		nil,
+		{Type: new("symlink"), Target: new("src/empty")},
+		{Type: new("file"), SubmoduleGitURL: new("remote")},
+	}
+	assert.JSONEq(t, `[
+		{"type":"file","name":"empty","path":"src/empty","size":0,"sha":"sha","html_url":"html","download_url":"download"},
+		null,
+		{"type":"symlink","target":"src/empty"},
+		{"type":"file","submodule_git_url":"remote"}
+	]`, mustMarshalJSON(t, repositoryDirectoryOutput(entries)))
+	assert.JSONEq(t, `[]`, mustMarshalJSON(t, repositoryDirectoryOutput([]*github.RepositoryContent{})))
+}
+
 func repositoryOutputFixtures() (*github.Reference, *github.Commit, *github.RepositoryRelease) {
 	ref := &github.Reference{Ref: new("refs/heads/main"), URL: new("ref-url"),
 		Object: &github.GitObject{Type: new("commit"), SHA: new("base"), URL: new("commit-url")}}
