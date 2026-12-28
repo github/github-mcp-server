@@ -1583,7 +1583,7 @@ func ListPullRequests(t translations.TranslationHelperFunc) inventory.ServerTool
 			},
 			"head": {
 				Type:        "string",
-				Description: "Filter by head user/org and branch",
+				Description: "Filter by head branch. A branch name alone means a branch in this repository. For a branch in a fork, use user:branch or org:branch",
 			},
 			"base": {
 				Type:        "string",
@@ -1635,9 +1635,15 @@ func ListPullRequests(t translations.TranslationHelperFunc) inventory.ServerTool
 				pagination.PerPage = *input.PerPage
 			}
 
+			// Without an owner, GitHub ignores the head filter and returns every pull request.
+			head := input.Head
+			if head != "" && !strings.Contains(head, ":") {
+				head = input.Owner + ":" + head
+			}
+
 			opts := &github.PullRequestListOptions{
 				State:     input.State,
-				Head:      input.Head,
+				Head:      head,
 				Base:      input.Base,
 				Sort:      input.Sort,
 				Direction: input.Direction,

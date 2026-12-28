@@ -689,6 +689,44 @@ func Test_ListPullRequests(t *testing.T) {
 			expectedPRs: mockPRs,
 		},
 		{
+			name: "head branch alone gets the repository owner",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposPullsByOwnerByRepo: expectQueryParams(t, map[string]string{
+					"head":     "owner:feature",
+					"per_page": "30",
+					"page":     "1",
+				}).andThen(
+					mockResponse(t, http.StatusOK, mockPRs),
+				),
+			}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+				"head":  "feature",
+			},
+			expectError: false,
+			expectedPRs: mockPRs,
+		},
+		{
+			name: "head branch with an owner is unchanged",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetReposPullsByOwnerByRepo: expectQueryParams(t, map[string]string{
+					"head":     "octocat:feature",
+					"per_page": "30",
+					"page":     "1",
+				}).andThen(
+					mockResponse(t, http.StatusOK, mockPRs),
+				),
+			}),
+			requestArgs: map[string]any{
+				"owner": "owner",
+				"repo":  "repo",
+				"head":  "octocat:feature",
+			},
+			expectError: false,
+			expectedPRs: mockPRs,
+		},
+		{
 			name: "PRs listing fails",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetReposPullsByOwnerByRepo: func(w http.ResponseWriter, _ *http.Request) {

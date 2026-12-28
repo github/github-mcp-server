@@ -1372,7 +1372,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `base`: Filter by base branch (string, optional)
   - `direction`: Sort direction (string, optional)
   - `fields`: Subset of fields to return for each pull request. If omitted, all fields are returned. Use this to reduce response size when you only need specific fields; omitting 'body' in particular drops the largest per-result data. (string[], optional)
-  - `head`: Filter by head user/org and branch (string, optional)
+  - `head`: Filter by head branch. A branch name alone means a branch in this repository. For a branch in a fork, use user:branch or org:branch (string, optional)
   - `owner`: Repository owner (string, required)
   - `page`: Page number for pagination (min 1) (number, optional)
   - `perPage`: Results per page for pagination (min 1, max 100) (number, optional)
