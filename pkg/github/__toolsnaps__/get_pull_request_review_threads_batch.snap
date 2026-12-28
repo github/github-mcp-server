@@ -1,0 +1,50 @@
+{
+  "annotations": {
+    "idempotentHint": false,
+    "readOnlyHint": true,
+    "title": "Get review threads for multiple pull requests"
+  },
+  "description": "Get review threads for multiple pull requests in a GitHub repository in one call. Takes an explicit list of pull request numbers (maximum 20) and returns the same structured review threads as pull_request_read with method get_review_comments for each, keyed by pull request number. A pull request that does not exist or cannot be read gets an error entry without failing the rest of the batch.",
+  "inputSchema": {
+    "properties": {
+      "after_by_pull_number": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Optional pagination cursors keyed by pull request number (as a string). Pass the endCursor from a pull request's previous pageInfo to fetch its next page; pull requests without an entry start from their first page.",
+        "type": "object"
+      },
+      "owner": {
+        "description": "Repository owner",
+        "type": "string"
+      },
+      "perPage": {
+        "description": "Number of review threads to return per pull request (default 30, maximum 100), consistent with the get_review_comments method of pull_request_read.",
+        "maximum": 100,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "pull_numbers": {
+        "description": "Explicit list of pull request numbers to fetch review threads for. At most 20 pull requests per call; duplicates are fetched once. Results are keyed by pull request number. If a pull request does not exist or cannot be read, its entry contains an error and the remaining pull requests still return their threads (partial success).",
+        "items": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "type": "array"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "pull_numbers"
+    ],
+    "type": "object"
+  },
+  "name": "get_pull_request_review_threads_batch"
+}

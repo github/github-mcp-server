@@ -1367,6 +1367,14 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `reviewers`: GitHub usernames or ORG/team-slug team reviewers to request reviews from (string[], optional)
   - `title`: PR title (string, required)
 
+- **get_pull_request_review_threads_batch** - Get review threads for multiple pull requests
+  - **OAuth Challenge Scopes**: `repo`
+  - `after_by_pull_number`: Optional pagination cursors keyed by pull request number (as a string). Pass the endCursor from a pull request's previous pageInfo to fetch its next page; pull requests without an entry start from their first page. (object, optional)
+  - `owner`: Repository owner (string, required)
+  - `perPage`: Number of review threads to return per pull request (default 30, maximum 100), consistent with the get_review_comments method of pull_request_read. (integer, optional)
+  - `pull_numbers`: Explicit list of pull request numbers to fetch review threads for. At most 20 pull requests per call; duplicates are fetched once. Results are keyed by pull request number. If a pull request does not exist or cannot be read, its entry contains an error and the remaining pull requests still return their threads (partial success). (integer[], required)
+  - `repo`: Repository name (string, required)
+
 - **list_pull_requests** - List pull requests
   - **OAuth Challenge Scopes**: `repo`
   - `base`: Filter by base branch (string, optional)
