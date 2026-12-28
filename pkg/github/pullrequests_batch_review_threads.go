@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
 	"github.com/github/github-mcp-server/v2/pkg/ifc"
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/scopes"
@@ -38,7 +39,7 @@ type GetPullRequestReviewThreadsBatchInput struct {
 // get_review_comments method returns, or an error for that pull request
 // alone (for example when it does not exist).
 type PullRequestReviewThreadsBatchEntry struct {
-	ReviewThreads []MinimalReviewThread `json:"review_threads,omitempty"`
+	ReviewThreads []MinimalReviewThread `json:"review_threads,omitzero"`
 	TotalCount    *int                  `json:"totalCount,omitempty"`
 	PageInfo      *MinimalPageInfo      `json:"pageInfo,omitempty"`
 	Error         string                `json:"error,omitempty"`
@@ -128,8 +129,8 @@ func GetPullRequestReviewThreadsBatch(t translations.TranslationHelperFunc) inve
 			seen := make(map[int]bool, len(input.PullNumbers))
 			pullNumbers := make([]int, 0, len(input.PullNumbers))
 			for _, pullNumber := range input.PullNumbers {
-				if pullNumber < 1 {
-					return utils.NewToolResultError(fmt.Sprintf("pull_numbers must contain positive pull request numbers, got %d", pullNumber)), nil, nil
+				if pullNumber < 1 || pullNumber > 2147483647 {
+					return utils.NewToolResultError(fmt.Sprintf("pull_numbers must contain pull request numbers between 1 and 2147483647, got %d", pullNumber)), nil, nil
 				}
 				if !seen[pullNumber] {
 					seen[pullNumber] = true
@@ -158,6 +159,7 @@ func GetPullRequestReviewThreadsBatch(t translations.TranslationHelperFunc) inve
 					if gqlErr, ok := errors.AsType[*reviewThreadsGraphQLError](err); ok {
 						// Partial success: one missing or unreadable pull
 						// request must not sink the rest of the batch.
+						_, _ = ghErrors.NewGitHubGraphQLErrorToCtx(ctx, "failed to get pull request review threads", gqlErr.err)
 						results[key] = PullRequestReviewThreadsBatchEntry{Error: gqlErr.Error()}
 						continue
 					}

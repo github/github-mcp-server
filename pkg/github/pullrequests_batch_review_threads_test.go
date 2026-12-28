@@ -237,7 +237,7 @@ func Test_GetPullRequestReviewThreadsBatch(t *testing.T) {
 				"pull_numbers": []any{float64(0)},
 			},
 			expectError:    true,
-			expectedErrMsg: "positive pull request numbers",
+			expectedErrMsg: "pull request numbers between 1 and 2147483647",
 		},
 		{
 			name: "perPage above maximum is rejected",
