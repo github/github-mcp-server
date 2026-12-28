@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/github/github-mcp-server/v2/internal/githubv4mock"
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -407,10 +410,10 @@ func Test_ListDiscussions(t *testing.T) {
 	}
 
 	// Define the actual query strings that match the implementation
-	qBasicNoOrder := "query($after:String$first:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
-	qWithCategoryNoOrder := "query($after:String$categoryId:ID!$first:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, categoryId: $categoryId){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
-	qBasicWithOrder := "query($after:String$first:Int!$orderByDirection:OrderDirection!$orderByField:DiscussionOrderField!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, orderBy: { field: $orderByField, direction: $orderByDirection }){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
-	qWithCategoryAndOrder := "query($after:String$categoryId:ID!$first:Int!$orderByDirection:OrderDirection!$orderByField:DiscussionOrderField!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, categoryId: $categoryId, orderBy: { field: $orderByField, direction: $orderByDirection }){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
+	qBasicNoOrder := "query($after:String$first:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url,upvoteCount},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
+	qWithCategoryNoOrder := "query($after:String$categoryId:ID!$first:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, categoryId: $categoryId){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url,upvoteCount},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
+	qBasicWithOrder := "query($after:String$first:Int!$orderByDirection:OrderDirection!$orderByField:DiscussionOrderField!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, orderBy: { field: $orderByField, direction: $orderByDirection }){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url,upvoteCount},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
+	qWithCategoryAndOrder := "query($after:String$categoryId:ID!$first:Int!$orderByDirection:OrderDirection!$orderByField:DiscussionOrderField!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussions(first: $first, after: $after, categoryId: $categoryId, orderBy: { field: $orderByField, direction: $orderByDirection }){nodes{number,title,createdAt,updatedAt,closed,isAnswered,answerChosenAt,author{login},category{name},url,upvoteCount},pageInfo{hasNextPage,hasPreviousPage,startCursor,endCursor},totalCount}}}"
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -509,7 +512,7 @@ func Test_GetDiscussion(t *testing.T) {
 	assert.ElementsMatch(t, schema.Required, []string{"owner", "repo", "discussionNumber"})
 
 	// Use exact string query that matches implementation output
-	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
+	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,upvoteCount,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
 
 	vars := map[string]any{
 		"owner":            "owner",
@@ -618,7 +621,7 @@ func Test_GetDiscussionWithStringNumber(t *testing.T) {
 	// Test that WeakDecode handles string discussionNumber from MCP clients
 	toolDef := GetDiscussion(translations.NullTranslationHelper)
 
-	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
+	qGetDiscussion := "query($discussionNumber:Int!$owner:String!$repo:String!){repository(owner: $owner, name: $repo){discussion(number: $discussionNumber){number,upvoteCount,title,body,createdAt,closed,isAnswered,answerChosenAt,url,category{name}}}}"
 
 	vars := map[string]any{
 		"owner":            "owner",
@@ -1845,4 +1848,80 @@ func Test_GetDiscussionCommentsWithReplies(t *testing.T) {
 	assert.Equal(t, "DC_id2", response.Comments[1].ID)
 	assert.Empty(t, response.Comments[1].Replies)
 	assert.Equal(t, 0, response.Comments[1].ReplyTotalCount)
+}
+
+func Test_DiscussionUpvoteCount(t *testing.T) {
+	for _, protocol := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
+		t.Run(protocol, func(t *testing.T) {
+			deps := BaseDeps{GQLClient: githubv4.NewClient(&http.Client{
+				Transport: recorderTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var request struct {
+						Query string `json:"query"`
+					}
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+					assert.Contains(t, request.Query, "upvoteCount")
+					w.Header().Set("Content-Type", "application/json")
+					if strings.Contains(request.Query, "discussions(") {
+						require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+							"repository": map[string]any{"discussions": map[string]any{
+								"nodes": []map[string]any{
+									{"number": 1, "title": "Popular", "createdAt": "2023-01-01T00:00:00Z", "updatedAt": "2023-01-01T00:00:00Z", "author": map[string]any{"login": "user1"}, "url": "https://github.com/owner/repo/discussions/1", "category": map[string]any{"name": "General"}, "upvoteCount": 400},
+									{"number": 2, "title": "Quiet", "createdAt": "2023-01-02T00:00:00Z", "updatedAt": "2023-01-02T00:00:00Z", "author": map[string]any{"login": "user2"}, "url": "https://github.com/owner/repo/discussions/2", "category": map[string]any{"name": "General"}, "upvoteCount": 0},
+								},
+								"pageInfo":   map[string]any{"hasNextPage": false, "hasPreviousPage": false, "startCursor": "", "endCursor": ""},
+								"totalCount": 2,
+							}},
+						}}))
+						return
+					}
+					require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+						"repository": map[string]any{"discussion": map[string]any{
+							"number": 1, "title": "Popular", "body": "Body", "url": "https://github.com/owner/repo/discussions/1",
+							"createdAt": "2023-01-01T00:00:00Z", "closed": false, "isAnswered": false,
+							"category": map[string]any{"name": "General"}, "upvoteCount": 400,
+						}},
+					}}))
+				})},
+			})}
+			server := mcp.NewServer(&mcp.Implementation{Name: "upvote-count-test", Version: "v1"}, nil)
+			server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+			listTool := ListDiscussions(translations.NullTranslationHelper)
+			getTool := GetDiscussion(translations.NullTranslationHelper)
+			listTool.RegisterFunc(server, deps)
+			getTool.RegisterFunc(server, deps)
+			client := connectCommentVisibilityClient(t, server, protocol)
+
+			result, err := client.CallTool(context.Background(), &mcp.CallToolParams{
+				Name: "list_discussions", Arguments: map[string]any{"owner": "owner", "repo": "repo"},
+			})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
+			var listed struct {
+				Discussions []map[string]any `json:"discussions"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &listed))
+			require.Len(t, listed.Discussions, 2)
+			assert.Equal(t, float64(400), listed.Discussions[0]["upvoteCount"])
+			zero, ok := listed.Discussions[1]["upvoteCount"]
+			require.True(t, ok, "a discussion with no upvotes still reports upvoteCount")
+			assert.Equal(t, float64(0), zero)
+			assert.Equal(t, "Popular", listed.Discussions[0]["title"])
+
+			result, err = client.CallTool(context.Background(), &mcp.CallToolParams{
+				Name: "get_discussion", Arguments: map[string]any{"owner": "owner", "repo": "repo", "discussionNumber": 1},
+			})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "%s", getTextResult(t, result).Text)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &got))
+			assert.Equal(t, float64(400), got["upvoteCount"])
+			assert.Equal(t, "Popular", got["title"])
+
+			if protocol == inventory.ProtocolVersionMultiRoundTrip {
+				var structured map[string]any
+				require.NoError(t, json.Unmarshal([]byte(mustMarshalJSON(t, result.StructuredContent)), &structured))
+				assert.Equal(t, float64(400), structured["upvoteCount"])
+			}
+		})
+	}
 }
