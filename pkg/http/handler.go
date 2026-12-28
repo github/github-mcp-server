@@ -164,16 +164,21 @@ func (h *Handler) maxRequestBodyBytes() int64 {
 // URL-based values take precedence over header-based values
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	// Base routes
-	r.Mount("/", h)
-	r.With(withReadonly).Mount("/readonly", h)
-	r.With(withInsiders).Mount("/insiders", h)
-	r.With(withReadonly, withInsiders).Mount("/readonly/insiders", h)
+	r.Handle("/", h)
+	handleRoute(r.With(withReadonly), "/readonly", h)
+	handleRoute(r.With(withInsiders), "/insiders", h)
+	handleRoute(r.With(withReadonly, withInsiders), "/readonly/insiders", h)
 
 	// Toolset routes
-	r.With(withToolset).Mount("/x/{toolset}", h)
-	r.With(withToolset, withReadonly).Mount("/x/{toolset}/readonly", h)
-	r.With(withToolset, withInsiders).Mount("/x/{toolset}/insiders", h)
-	r.With(withToolset, withReadonly, withInsiders).Mount("/x/{toolset}/readonly/insiders", h)
+	handleRoute(r.With(withToolset), "/x/{toolset}", h)
+	handleRoute(r.With(withToolset, withReadonly), "/x/{toolset}/readonly", h)
+	handleRoute(r.With(withToolset, withInsiders), "/x/{toolset}/insiders", h)
+	handleRoute(r.With(withToolset, withReadonly, withInsiders), "/x/{toolset}/readonly/insiders", h)
+}
+
+func handleRoute(r chi.Router, pattern string, h http.Handler) {
+	r.Handle(pattern, h)
+	r.Handle(pattern+"/", h)
 }
 
 // withReadonly is middleware that sets readonly mode in the request context
