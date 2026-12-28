@@ -482,6 +482,98 @@ func TestPlainText(t *testing.T) {
 	}
 }
 
+func TestPlainTextPreservesTagLikeText(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "comparison without closing angle",
+			input:    "if x<y then fail",
+			expected: "if x&lt;y then fail",
+		},
+		{
+			name:     "generic type argument",
+			input:    "Add Vec<String> support",
+			expected: "Add Vec&lt;String&gt; support",
+		},
+		{
+			name:     "nested generic type arguments",
+			input:    "Map<String, List<int>> is not serialized",
+			expected: "Map&lt;String, List&lt;int&gt;&gt; is not serialized",
+		},
+		{
+			name:     "comparison that looks like a tag with attributes",
+			input:    "Crash when count<limit and offset>0",
+			expected: "Crash when count&lt;limit and offset&gt;0",
+		},
+		{
+			name:     "generic inside inline code",
+			input:    "Fix `Option<T>` handling",
+			expected: "Fix `Option&lt;T&gt;` handling",
+		},
+		{
+			name:     "unterminated unknown tag",
+			input:    "Vec<String",
+			expected: "Vec&lt;String",
+		},
+		{
+			name:     "custom element is kept as escaped text",
+			input:    "Wrap <custom-element> text",
+			expected: "Wrap &lt;custom-element&gt; text",
+		},
+		{
+			name:     "unknown closing tag is kept as escaped text",
+			input:    "end </String> here",
+			expected: "end &lt;/String&gt; here",
+		},
+		{
+			name:     "spaced comparison stays escaped",
+			input:    "a < b and c > d",
+			expected: "a &lt; b and c &gt; d",
+		},
+		{
+			name:     "known element in a title is still removed",
+			input:    "Support <details> blocks in comments",
+			expected: "Support  blocks in comments",
+		},
+		{
+			name:     "script element and its content are still removed",
+			input:    "before<script>alert(1)</script>after",
+			expected: "beforeafter",
+		},
+		{
+			name:     "unterminated known element is still removed",
+			input:    "before<script",
+			expected: "before",
+		},
+		{
+			name:     "formatting elements still keep their text",
+			input:    "<b>bold</b> and <em>italic</em>",
+			expected: "bold and italic",
+		},
+		{
+			name:     "script inside an unknown element is still removed",
+			input:    "<foo><script>alert(1)</script></foo>",
+			expected: "&lt;foo&gt;&lt;/foo&gt;",
+		},
+		{
+			name:     "html comment is still removed",
+			input:    "<!-- comment -->x",
+			expected: "x",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := PlainText(tt.input)
+			require.Equal(t, tt.expected, result)
+			require.Equal(t, result, PlainText(result))
+		})
+	}
+}
+
 // TestSanitizeFiltersInvisibleCharactersAfterEntityDecoding covers the core
 // regression from issue #3101: invisible/bidi characters encoded as HTML
 // character entities are decoded by FilterHTMLTags, so the invisible-character

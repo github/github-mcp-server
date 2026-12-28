@@ -68,7 +68,24 @@ func PlainText(input string) string {
 			text = append(text, neutralizePlainTextAngles(tokenizer.Token().Data))
 			continue
 		}
+		// A "<" followed by a letter is tokenized as a tag even when it is
+		// ordinary text, such as "Vec<String>" or "x<y then fail". Tags that
+		// do not name an HTML element are kept as text and escaped below, so
+		// that text is not dropped. Known HTML elements, comments and other
+		// markup are still passed to the strict policy and removed.
+		if isUnknownTagToken(tokenType, tokenizer) {
+			marker := plainTextMarker(len(text))
+			marked.WriteString(marker)
+			text = append(text, neutralizePlainTextAngles(string(tokenizer.Raw())))
+			continue
+		}
 		marked.Write(tokenizer.Raw())
+	}
+
+	if raw := string(tokenizer.Raw()); isUnterminatedUnknownTag(raw) {
+		marker := plainTextMarker(len(text))
+		marked.WriteString(marker)
+		text = append(text, neutralizePlainTextAngles(raw))
 	}
 
 	sanitized := restorePlainText(getPlainTextPolicy().Sanitize(marked.String()), text)
