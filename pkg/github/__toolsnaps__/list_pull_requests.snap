@@ -54,7 +54,7 @@
         "type": "array"
       },
       "head": {
-        "description": "Filter by head user/org and branch",
+        "description": "Filter by head branch. A branch name alone means a branch in this repository. For a branch in a fork, use user:branch or org:branch",
         "type": "string"
       },
       "owner": {
