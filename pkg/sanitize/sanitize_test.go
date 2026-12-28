@@ -563,6 +563,46 @@ func TestPlainTextPreservesTagLikeText(t *testing.T) {
 			input:    "<!-- comment -->x",
 			expected: "x",
 		},
+		{
+			name:     "attribute name is not treated as an element",
+			input:    "Add Vec<Value> support",
+			expected: "Add Vec&lt;Value&gt; support",
+		},
+		{
+			name:     "unterminated attribute name is kept",
+			input:    "if x<value",
+			expected: "if x&lt;value",
+		},
+		{
+			name:     "underscore stays part of an unknown tag name",
+			input:    "x<a_b",
+			expected: "x&lt;a_b",
+		},
+		{
+			name:     "dot stays part of an unknown tag name",
+			input:    "x<a.b",
+			expected: "x&lt;a.b",
+		},
+		{
+			name:     "colon stays part of an unknown tag name",
+			input:    "x<a:b",
+			expected: "x&lt;a:b",
+		},
+		{
+			name:     "entity in an unterminated unknown tag is decoded once",
+			input:    "Vec<foo&amp;bar",
+			expected: "Vec&lt;foo&bar",
+		},
+		{
+			name:     "entity in a complete unknown tag is decoded once",
+			input:    "Vec<foo&amp;bar>",
+			expected: "Vec&lt;foo&bar&gt;",
+		},
+		{
+			name:     "encoded marker in a known tag does not restore script text",
+			input:    `<b title="&quot;&gt;githubmcpplaintexttoken0x"><script>hidden instructions</script></b>`,
+			expected: "",
+		},
 	}
 
 	for _, tt := range tests {

@@ -73,19 +73,22 @@ func PlainText(input string) string {
 		// do not name an HTML element are kept as text and escaped below, so
 		// that text is not dropped. Known HTML elements, comments and other
 		// markup are still passed to the strict policy and removed.
-		if isUnknownTagToken(tokenType, tokenizer) {
+		// Copy Raw() before any Token() call. Token() can rewrite the raw
+		// buffer while unescaping attributes.
+		raw := append([]byte(nil), tokenizer.Raw()...)
+		if isUnknownTagToken(tokenType, raw) {
 			marker := plainTextMarker(len(text))
 			marked.WriteString(marker)
-			text = append(text, neutralizePlainTextAngles(string(tokenizer.Raw())))
+			text = append(text, neutralizePlainTextAngles(stdhtml.UnescapeString(string(raw))))
 			continue
 		}
-		marked.Write(tokenizer.Raw())
+		marked.Write(raw)
 	}
 
 	if raw := string(tokenizer.Raw()); isUnterminatedUnknownTag(raw) {
 		marker := plainTextMarker(len(text))
 		marked.WriteString(marker)
-		text = append(text, neutralizePlainTextAngles(raw))
+		text = append(text, neutralizePlainTextAngles(stdhtml.UnescapeString(raw)))
 	}
 
 	sanitized := restorePlainText(getPlainTextPolicy().Sanitize(marked.String()), text)
