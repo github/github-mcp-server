@@ -96,11 +96,16 @@
                 "null",
                 "string"
               ]
+            },
+            "upvoteCount": {
+              "description": "Number of upvotes on the discussion.",
+              "type": "integer"
             }
           },
           "required": [
             "author",
-            "category"
+            "category",
+            "upvoteCount"
           ],
           "type": [
             "null",

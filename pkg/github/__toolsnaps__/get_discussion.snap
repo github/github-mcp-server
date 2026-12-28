@@ -71,6 +71,10 @@
       },
       "title": {
         "type": "string"
+      },
+      "upvoteCount": {
+        "description": "Number of upvotes on the discussion.",
+        "type": "integer"
       }
     },
     "required": [
@@ -81,7 +85,8 @@
       "closed",
       "isAnswered",
       "createdAt",
-      "category"
+      "category",
+      "upvoteCount"
     ],
     "type": "object"
   }

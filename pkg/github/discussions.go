@@ -63,6 +63,15 @@ type NodeFragment struct {
 		Name githubv4.String
 	} `graphql:"category"`
 	URL githubv4.String `graphql:"url"`
+	// UpvoteCount is the number of upvotes on the discussion.
+	UpvoteCount githubv4.Int
+}
+
+// discussionListItem is a listed discussion plus its upvote count, which
+// go-github's Discussion type does not carry.
+type discussionListItem struct {
+	*github.Discussion
+	UpvoteCount int `json:"upvoteCount"`
 }
 
 type PageInfoFragment struct {
@@ -250,13 +259,16 @@ func ListDiscussions(t translations.TranslationHelperFunc) inventory.ServerTool 
 			}
 
 			// Extract and convert all discussion nodes using the common interface
-			var discussions []*github.Discussion
+			var discussions []*discussionListItem
 			var pageInfo PageInfoFragment
 			var totalCount githubv4.Int
 			if queryResult, ok := discussionQuery.(DiscussionQueryResult); ok {
 				fragment := queryResult.GetDiscussionFragment()
 				for _, node := range fragment.Nodes {
-					discussions = append(discussions, fragmentToDiscussion(node))
+					discussions = append(discussions, &discussionListItem{
+						Discussion:  fragmentToDiscussion(node),
+						UpvoteCount: int(node.UpvoteCount),
+					})
 				}
 				pageInfo = fragment.PageInfo
 				totalCount = fragment.TotalCount
@@ -288,6 +300,7 @@ func ListDiscussions(t translations.TranslationHelperFunc) inventory.ServerTool 
 					Number: discussion.Number, Title: discussion.Title, HTMLURL: discussion.HTMLURL,
 					CreatedAt: &discussion.CreatedAt.Time, UpdatedAt: &discussion.UpdatedAt.Time,
 					Author: discussion.User.GetLogin(), Category: discussion.DiscussionCategory.GetName(),
+					UpvoteCount: discussion.UpvoteCount,
 				})
 			}
 			return result, &ListDiscussionsOutput{
@@ -344,6 +357,7 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 				Repository struct {
 					Discussion struct {
 						Number         githubv4.Int
+						UpvoteCount    githubv4.Int
 						Title          githubv4.String
 						Body           githubv4.String
 						CreatedAt      githubv4.DateTime
@@ -382,6 +396,7 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 				"category": map[string]any{
 					"name": string(d.Category.Name),
 				},
+				"upvoteCount": int(d.UpvoteCount),
 			}
 
 			// Add optional timestamp fields if present
@@ -402,7 +417,8 @@ func GetDiscussion(t translations.TranslationHelperFunc) inventory.ServerTool {
 				Number: int(d.Number), Title: sanitize.PlainText(string(d.Title)),
 				Body: sanitize.Content(string(d.Body)), HTMLURL: string(d.URL),
 				Closed: bool(d.Closed), IsAnswered: bool(d.IsAnswered), CreatedAt: d.CreatedAt.Time,
-				Category: DiscussionCategoryOutput{Name: string(d.Category.Name)},
+				Category:    DiscussionCategoryOutput{Name: string(d.Category.Name)},
+				UpvoteCount: int(d.UpvoteCount),
 			}
 			if d.AnswerChosenAt != nil {
 				output.AnswerChosenAt = &d.AnswerChosenAt.Time

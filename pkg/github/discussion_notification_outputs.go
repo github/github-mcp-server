@@ -154,6 +154,8 @@ type DiscussionListItemOutput struct {
 	UpdatedAt *time.Time `json:"updated_at,omitempty" jsonschema:"Last update time (RFC3339)."`
 	Author    string     `json:"author"`
 	Category  string     `json:"category"`
+	// UpvoteCount is always emitted, including 0, so callers can compare demand across discussions.
+	UpvoteCount int `json:"upvoteCount" jsonschema:"Number of upvotes on the discussion."`
 }
 
 type ListDiscussionsOutput struct {
@@ -176,6 +178,8 @@ type DiscussionOutput struct {
 	CreatedAt      time.Time                `json:"createdAt" jsonschema:"Creation time (RFC3339)."`
 	Category       DiscussionCategoryOutput `json:"category"`
 	AnswerChosenAt *time.Time               `json:"answerChosenAt,omitempty" jsonschema:"Answer selection time (RFC3339), when selected."`
+	// UpvoteCount is always emitted, including 0, so callers can compare demand across discussions.
+	UpvoteCount int `json:"upvoteCount" jsonschema:"Number of upvotes on the discussion."`
 }
 
 type DiscussionReplyOutput struct {
