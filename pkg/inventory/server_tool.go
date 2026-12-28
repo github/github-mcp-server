@@ -144,6 +144,12 @@ type ServerTool struct {
 	// this tool is available. Its zero value leaves the tool available.
 	FeatureRule FeatureRule
 
+	// UserContextRequired marks tools that look up the authenticated user
+	// (for example via GET /user) and therefore cannot serve server-to-server
+	// tokens such as GitHub App installation tokens, which have no user
+	// context. The zero value keeps the tool available for such tokens.
+	UserContextRequired bool
+
 	// Enabled is an optional function called at build/filter time to determine
 	// if this tool should be available. If nil, the tool is considered enabled
 	// (subject to feature flag checks).
