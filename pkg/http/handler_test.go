@@ -2014,6 +2014,11 @@ func TestRegisterRoutesRejectsUnrecognizedPaths(t *testing.T) {
 		"/readonly/extra",
 		"/insiders/extra",
 		"/nonsense",
+		"/mcp/read-only",
+		"/mcp/ReadOnly",
+		"/mcp/readonly/extra",
+		"/mcp/x/repos/readonly/extra",
+		"/mcp/nonsense",
 	}
 
 	for _, path := range unrecognizedPaths {
@@ -2050,9 +2055,124 @@ func TestRegisterRoutesRejectsUnrecognizedPaths(t *testing.T) {
 		{path: "/x/repos/insiders", readonly: false, insiders: true, toolsets: []string{"repos"}},
 		{path: "/x/repos/readonly/insiders", readonly: true, insiders: true, toolsets: []string{"repos"}},
 		{path: "/x/repos/readonly/insiders/", readonly: true, insiders: true, toolsets: []string{"repos"}},
+		{path: "/mcp", readonly: false, insiders: false},
+		{path: "/mcp/", readonly: false, insiders: false},
+		{path: "/mcp/readonly", readonly: true, insiders: false},
+		{path: "/mcp/readonly/", readonly: true, insiders: false},
+		{path: "/mcp/insiders", readonly: false, insiders: true},
+		{path: "/mcp/insiders/", readonly: false, insiders: true},
+		{path: "/mcp/readonly/insiders", readonly: true, insiders: true},
+		{path: "/mcp/readonly/insiders/", readonly: true, insiders: true},
+		{path: "/mcp/x/repos", readonly: false, insiders: false, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/", readonly: false, insiders: false, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/readonly", readonly: true, insiders: false, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/readonly/", readonly: true, insiders: false, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/insiders", readonly: false, insiders: true, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/readonly/insiders", readonly: true, insiders: true, toolsets: []string{"repos"}},
+		{path: "/mcp/x/repos/readonly/insiders/", readonly: true, insiders: true, toolsets: []string{"repos"}},
 	}
 
 	for _, tt := range recognizedPaths {
+		t.Run("accepts "+tt.path, func(t *testing.T) {
+			called = false
+			capturedReadonly = false
+			capturedInsiders = false
+			capturedToolsets = nil
+
+			req := httptest.NewRequest(http.MethodPost, tt.path, nil)
+			req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+			rr := httptest.NewRecorder()
+
+			r.ServeHTTP(rr, req)
+
+			assert.True(t, called, "MCP handler should be invoked for recognized path %s", tt.path)
+			assert.Equal(t, tt.readonly, capturedReadonly)
+			assert.Equal(t, tt.insiders, capturedInsiders)
+			assert.Equal(t, tt.toolsets, capturedToolsets)
+		})
+	}
+}
+
+func TestRegisterRoutesWithConfiguredBasePath(t *testing.T) {
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	var called bool
+	var capturedReadonly bool
+	var capturedInsiders bool
+	var capturedToolsets []string
+
+	inventoryFactory := func(r *http.Request) (*inventory.Inventory, error) {
+		called = true
+		capturedReadonly = ghcontext.IsReadonly(r.Context())
+		capturedInsiders = ghcontext.IsInsidersMode(r.Context())
+		capturedToolsets = ghcontext.GetToolsets(r.Context())
+		return inventory.NewBuilder().Build()
+	}
+
+	mcpServerFactory := func(_ *http.Request, _ github.ToolDependencies, _ *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+		return mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil), nil
+	}
+
+	handler := NewHTTPMcpHandler(
+		context.Background(),
+		&ServerConfig{Version: "test", ResourcePath: "/api/"},
+		nil,
+		translations.NullTranslationHelper,
+		slog.Default(),
+		apiHost,
+		WithInventoryFactory(inventoryFactory),
+		WithGitHubMCPServerFactory(mcpServerFactory),
+		WithScopeFetcher(allScopesFetcher{}),
+	)
+
+	r := newHTTPRouter(
+		func(r chi.Router) {
+			handler.RegisterMiddleware(r)
+			handler.RegisterRoutes(r)
+		},
+		handler.RegisterIconRoutes,
+	)
+
+	for _, path := range []string{
+		"/mcp",
+		"/mcp/readonly",
+		"/api/read-only",
+		"/api/readonly/extra",
+		"/api/x/repos/readonly/extra",
+		"/api/nonsense",
+	} {
+		t.Run("rejects "+path, func(t *testing.T) {
+			called = false
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+			rr := httptest.NewRecorder()
+
+			r.ServeHTTP(rr, req)
+
+			assert.Equal(t, http.StatusNotFound, rr.Code)
+			assert.False(t, called, "MCP handler must not be invoked for unrecognized path %s", path)
+		})
+	}
+
+	for _, tt := range []struct {
+		path     string
+		readonly bool
+		insiders bool
+		toolsets []string
+	}{
+		{path: "/", readonly: false, insiders: false},
+		{path: "/readonly", readonly: true, insiders: false},
+		{path: "/x/repos", readonly: false, insiders: false, toolsets: []string{"repos"}},
+		{path: "/api", readonly: false, insiders: false},
+		{path: "/api/", readonly: false, insiders: false},
+		{path: "/api/readonly", readonly: true, insiders: false},
+		{path: "/api/readonly/", readonly: true, insiders: false},
+		{path: "/api/insiders", readonly: false, insiders: true},
+		{path: "/api/readonly/insiders", readonly: true, insiders: true},
+		{path: "/api/x/repos", readonly: false, insiders: false, toolsets: []string{"repos"}},
+		{path: "/api/x/repos/readonly/insiders", readonly: true, insiders: true, toolsets: []string{"repos"}},
+	} {
 		t.Run("accepts "+tt.path, func(t *testing.T) {
 			called = false
 			capturedReadonly = false

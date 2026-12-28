@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	ghcontext "github.com/github/github-mcp-server/v2/pkg/context"
 	"github.com/github/github-mcp-server/v2/pkg/github"
@@ -160,20 +161,55 @@ func (h *Handler) maxRequestBodyBytes() int64 {
 	return middleware.DefaultMaxRequestBodyBytes
 }
 
-// RegisterRoutes registers the routes for the MCP server
-// URL-based values take precedence over header-based values
+const defaultRouteBasePath = "/mcp"
+
+// RegisterRoutes registers the routes for the MCP server.
+// URL-based values take precedence over header-based values.
+//
+// Both unprefixed routes (when a proxy strips the base path before forwarding)
+// and prefixed routes (for direct access or proxies that preserve the base
+// path) are registered explicitly so unrecognized paths still return 404.
 func (h *Handler) RegisterRoutes(r chi.Router) {
+	for _, prefix := range h.routeBasePaths() {
+		h.registerRoutesWithPrefix(r, prefix)
+	}
+}
+
+func (h *Handler) routeBasePaths() []string {
+	basePath := ""
+	if h.config != nil {
+		basePath = normalizeRouteBasePath(h.config.ResourcePath)
+	}
+	if basePath == "" {
+		basePath = defaultRouteBasePath
+	}
+	return []string{"", basePath}
+}
+
+func normalizeRouteBasePath(path string) string {
+	trimmed := strings.Trim(strings.TrimSpace(path), "/")
+	if trimmed == "" {
+		return ""
+	}
+	return "/" + trimmed
+}
+
+func (h *Handler) registerRoutesWithPrefix(r chi.Router, prefix string) {
 	// Base routes
-	r.Handle("/", h)
-	handleRoute(r.With(withReadonly), "/readonly", h)
-	handleRoute(r.With(withInsiders), "/insiders", h)
-	handleRoute(r.With(withReadonly, withInsiders), "/readonly/insiders", h)
+	if prefix == "" {
+		r.Handle("/", h)
+	} else {
+		handleRoute(r, prefix, h)
+	}
+	handleRoute(r.With(withReadonly), prefix+"/readonly", h)
+	handleRoute(r.With(withInsiders), prefix+"/insiders", h)
+	handleRoute(r.With(withReadonly, withInsiders), prefix+"/readonly/insiders", h)
 
 	// Toolset routes
-	handleRoute(r.With(withToolset), "/x/{toolset}", h)
-	handleRoute(r.With(withToolset, withReadonly), "/x/{toolset}/readonly", h)
-	handleRoute(r.With(withToolset, withInsiders), "/x/{toolset}/insiders", h)
-	handleRoute(r.With(withToolset, withReadonly, withInsiders), "/x/{toolset}/readonly/insiders", h)
+	handleRoute(r.With(withToolset), prefix+"/x/{toolset}", h)
+	handleRoute(r.With(withToolset, withReadonly), prefix+"/x/{toolset}/readonly", h)
+	handleRoute(r.With(withToolset, withInsiders), prefix+"/x/{toolset}/insiders", h)
+	handleRoute(r.With(withToolset, withReadonly, withInsiders), prefix+"/x/{toolset}/readonly/insiders", h)
 }
 
 func handleRoute(r chi.Router, pattern string, h http.Handler) {
