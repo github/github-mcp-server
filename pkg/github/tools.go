@@ -222,6 +222,11 @@ func newToolConfig(opts []ToolOption) toolConfig {
 // AllTools returns all tools with their embedded toolset metadata.
 // Tool functions return ServerTool directly with toolset info.
 func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []inventory.ServerTool {
+	copilotReview := RequestCopilotReview(t)
+	if newToolConfig(opts).hostType == utils.HostTypeGHES {
+		// Keep the name valid in explicit tool lists, even when the host lacks Copilot review.
+		copilotReview.Enabled = func(context.Context) (bool, error) { return false, nil }
+	}
 	return withCSVOutput([]inventory.ServerTool{
 		// Context tools
 		GetMe(t),
@@ -302,7 +307,7 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 
 		// Copilot tools
 		AssignCopilotToIssue(t),
-		RequestCopilotReview(t),
+		copilotReview,
 		ListAutomations(t),
 		GetAutomation(t),
 		ListAutomationRevisions(t),

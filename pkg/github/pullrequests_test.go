@@ -1050,6 +1050,28 @@ func Test_SearchPullRequests(t *testing.T) {
 			expectedResult: mockSearchResult,
 		},
 		{
+			name: "quoted repo text preserves owner/repo scope at the API boundary",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetSearchIssues: expectQueryParams(
+					t,
+					map[string]string{
+						"q":        `repo:github/github-mcp-server is:pr "repo:foo/bar" bug`,
+						"page":     "1",
+						"per_page": "30",
+					},
+				).andThen(
+					mockResponse(t, http.StatusOK, mockSearchResult),
+				),
+			}),
+			requestArgs: map[string]any{
+				"query": `"repo:foo/bar" bug`,
+				"owner": "github",
+				"repo":  "github-mcp-server",
+			},
+			expectError:    false,
+			expectedResult: mockSearchResult,
+		},
+		{
 			name: "pull request search with only owner parameter (should ignore it)",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetSearchIssues: expectQueryParams(
