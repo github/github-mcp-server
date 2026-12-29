@@ -304,8 +304,8 @@ func TestRepoAccessCacheRejectsEmptyViewerLogin(t *testing.T) {
 }
 
 // repoAccessHarness owns a REST server whose collaborator permission the test
-// can change between calls, and builds caches that share that server and cache
-// table name.
+// can change between calls, and builds caches that share that server, cache
+// table name and GraphQL transport.
 type repoAccessHarness struct {
 	restURL string
 	mu      sync.Mutex
@@ -332,12 +332,12 @@ func newRepoAccessHarness(t *testing.T) *repoAccessHarness {
 	return h
 }
 
-func (h *repoAccessHarness) cache(t *testing.T, ttl time.Duration) *RepoAccessCache {
+func (h *repoAccessHarness) cache(t *testing.T, ttl time.Duration) (*RepoAccessCache, *countingTransport) {
 	t.Helper()
 	restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(h.restURL+"/", h.restURL+"/"))
 	require.NoError(t, err)
-	gqlClient, _ := newMockGQLClient(testUser, false)
-	return NewRepoAccessCache(gqlClient, restClient, WithTTL(ttl), WithCacheName(h.table))
+	gqlClient, gqlTransport := newMockGQLClient(testUser, false)
+	return NewRepoAccessCache(gqlClient, restClient, WithTTL(ttl), WithCacheName(h.table)), gqlTransport
 }
 
 func (h *repoAccessHarness) setPermission(permission string) {
@@ -368,7 +368,7 @@ func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
 			t.Cleanup(table.Flush)
 
 			h := newRepoAccessHarness(t)
-			cache := h.cache(t, tc.ttl)
+			cache, gqlTransport := h.cache(t, tc.ttl)
 
 			// First lookup: the collaborator has push access, so content is safe.
 			safe, err := cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
@@ -376,6 +376,7 @@ func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
 			require.True(t, safe)
 			require.EqualValues(t, 0, table.Count(), "non-positive TTL must not persist entries in the cache")
 			require.EqualValues(t, 1, h.restCalls())
+			require.EqualValues(t, 1, gqlTransport.CallCount())
 
 			// Revoke push access. With caching disabled the next lookup must see it.
 			h.setPermission("read")
@@ -384,6 +385,7 @@ func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, safe, "revoked push access must be reflected immediately when TTL disables caching")
 			require.EqualValues(t, 2, h.restCalls(), "each lookup must query REST permissions when caching is disabled")
+			require.EqualValues(t, 2, gqlTransport.CallCount(), "each lookup must query GraphQL once when caching is disabled")
 			require.EqualValues(t, 0, table.Count(), "a disabled cache must not add entries")
 		})
 	}
@@ -399,7 +401,7 @@ func TestRepoAccessCacheNonPositiveTTLIgnoresPreexistingEntries(t *testing.T) {
 	h := newRepoAccessHarness(t)
 
 	// Populate the shared table through a positive-TTL instance.
-	positive := h.cache(t, time.Minute)
+	positive, _ := h.cache(t, time.Minute)
 	_, err := positive.getRepoAccessInfo(ctx, "former-contributor", testOwner, testRepo)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, table.Count())
@@ -408,7 +410,7 @@ func TestRepoAccessCacheNonPositiveTTLIgnoresPreexistingEntries(t *testing.T) {
 	h.setPermission("read")
 	callsBefore := h.restCalls()
 
-	disabled := h.cache(t, 0)
+	disabled, _ := h.cache(t, 0)
 	safe, err := disabled.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
 	require.NoError(t, err)
 	require.False(t, safe, "a disabled cache must not trust entries left by a positive-TTL instance")
@@ -422,22 +424,32 @@ func TestRepoAccessCacheNonPositiveTTLIgnoresPreexistingEntries(t *testing.T) {
 	require.True(t, entry.knownUsers["former-contributor"], "the pre-existing entry must not be rewritten")
 }
 
-// With caching disabled, the viewer login must not be reused from an earlier
-// lookup.
-func TestRepoAccessCacheNonPositiveTTLQueriesViewerEachTime(t *testing.T) {
+// With caching disabled, the viewer login must not be retained between lookups,
+// and the viewer authored content must be judged from the fresh login in the
+// same GraphQL round-trip.
+func TestRepoAccessCacheNonPositiveTTLDoesNotRetainViewerLogin(t *testing.T) {
 	ctx := t.Context()
+	table := cache2go.Cache(t.Name())
+	t.Cleanup(table.Flush)
 
 	h := newRepoAccessHarness(t)
-	cache := h.cache(t, 0)
-	login, err := cache.viewerLoginFor(ctx)
-	require.NoError(t, err)
-	require.Equal(t, testUser, login)
-	require.Empty(t, cache.viewerLogin, "a disabled cache must not remember the viewer login")
-
-	// IsSafeContent falls back to the viewer query when the author has no push
-	// access; the freshly queried viewer matches, so the content is safe.
 	h.setPermission("read")
+
+	cache, gqlTransport := h.cache(t, 0)
+
+	// The viewer has no push access, so safety falls back to the viewer login
+	// returned by the same repository query.
 	safe, err := cache.IsSafeContent(ctx, testUser, testOwner, testRepo)
 	require.NoError(t, err)
 	require.True(t, safe)
+	require.EqualValues(t, 1, gqlTransport.CallCount(), "the viewer login must come from the same GraphQL round-trip")
+	require.Empty(t, cache.viewerLogin, "a disabled cache must not remember the viewer login")
+
+	// A second lookup performs the same single round-trip again.
+	safe, err = cache.IsSafeContent(ctx, testUser, testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+	require.EqualValues(t, 2, gqlTransport.CallCount(), "each lookup must query GraphQL once")
+	require.Empty(t, cache.viewerLogin)
+	require.EqualValues(t, 0, table.Count(), "a disabled cache must not add entries")
 }
