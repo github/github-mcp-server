@@ -10,11 +10,12 @@
   "inputSchema": {
     "properties": {
       "allowedActions": {
-        "description": "Actions Copilot may perform: fix_ci and/or resolve_merge_conflicts. Replaces the existing action selection. An empty array disables Agent Merge.",
+        "description": "Actions Copilot may perform: fix_ci, resolve_merge_conflicts, respond_to_copilot_code_reviews. Replaces the existing action selection. An empty array disables Agent Merge.",
         "items": {
           "enum": [
             "fix_ci",
-            "resolve_merge_conflicts"
+            "resolve_merge_conflicts",
+            "respond_to_copilot_code_reviews"
           ],
           "type": "string"
         },

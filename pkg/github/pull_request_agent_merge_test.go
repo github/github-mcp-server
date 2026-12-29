@@ -25,7 +25,7 @@ func TestGetPullRequestAgentMergeEnrollment(t *testing.T) {
 			isError        bool
 		}{
 			{"enabled", agentMergeEnrollmentResponse, http.StatusOK, false},
-			{"future action", `{"allowed_actions":["respond_to_copilot_code_reviews"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`, http.StatusOK, false},
+			{"future action", `{"allowed_actions":["future_action"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`, http.StatusOK, false},
 			{"not found", `{"message":"Not Found"}`, http.StatusNotFound, true},
 			{"forbidden", `{"message":"Forbidden"}`, http.StatusForbidden, true},
 			{"unavailable", `{"message":"Unavailable"}`, http.StatusServiceUnavailable, true},
@@ -107,9 +107,9 @@ func TestUpdatePullRequestAgentMergeEnrollment(t *testing.T) {
 			isError                                   bool
 		}{
 			{"enable", `["fix_ci"]`, http.MethodPut, agentMergeEnrollmentResponse, `{"enabled":true,"enrollment":` + agentMergeEnrollmentResponse + `}`, 201, false},
-			{"update", `["fix_ci","resolve_merge_conflicts"]`, http.MethodPut,
-				`{"allowed_actions":["fix_ci","resolve_merge_conflicts"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`,
-				`{"enabled":true,"enrollment":{"allowed_actions":["fix_ci","resolve_merge_conflicts"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}}`, 200, false},
+			{"update", `["fix_ci","resolve_merge_conflicts","respond_to_copilot_code_reviews"]`, http.MethodPut,
+				`{"allowed_actions":["fix_ci","resolve_merge_conflicts","respond_to_copilot_code_reviews"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`,
+				`{"enabled":true,"enrollment":{"allowed_actions":["fix_ci","resolve_merge_conflicts","respond_to_copilot_code_reviews"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}}`, 200, false},
 			{"future action in response", `["fix_ci"]`, http.MethodPut,
 				`{"allowed_actions":["future_action"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}`,
 				`{"enabled":true,"enrollment":{"allowed_actions":["future_action"],"created_at":"2026-11-30T03:00:00Z","updated_at":"2026-11-30T03:01:00Z","user":{"id":42}}}`, 200, false},
