@@ -225,21 +225,25 @@ func prepareSearchArgs(input SearchIssuesInput, targetType string, mode searchMo
 	return query, opts, nil
 }
 
-// qualifierQuotePattern matches a quoted qualifier value, e.g. label:"needs
-// triage". The quotes there are meaningful — they delimit a value containing
-// spaces — so they must survive stripFreeTextQuotes.
-var qualifierQuotePattern = regexp.MustCompile(`([-\w.]+:)"([^"]*)"`)
+const quotedSearchPhrase = `"(?:[^"\\]|\\.)*"`
 
-// stripFreeTextQuotes removes quotes around free text while preserving them
-// around qualifier values — since these delimit a value containing spaces.
+var (
+	semanticQuotedTerm = regexp.MustCompile(`\\.|(?:[-\w.]+:)?` + quotedSearchPhrase + `|"`)
+	qualifierInPhrase  = regexp.MustCompile(`(?:^|[\s(])-?[a-zA-Z][\w.-]*:[^\s)]`)
+)
+
+// Unquote prose for semantic search unless doing so would expose a qualifier.
 func stripFreeTextQuotes(query string) string {
-	const sentinel = "\x00"
-
-	// Hide qualifier quotes behind a sentinel that cannot appear in a query,
-	// strip what remains, then restore them.
-	protected := qualifierQuotePattern.ReplaceAllString(query, "${1}"+sentinel+"${2}"+sentinel)
-	stripped := strings.ReplaceAll(protected, `"`, "")
-	return strings.ReplaceAll(stripped, sentinel, `"`)
+	return semanticQuotedTerm.ReplaceAllStringFunc(query, func(term string) string {
+		if term[0] != '"' { // A qualifier with a quoted value, or an escaped character.
+			return term
+		}
+		phrase := strings.TrimSuffix(term[1:], `"`)
+		if qualifierInPhrase.MatchString(phrase) {
+			return term
+		}
+		return phrase
+	})
 }
 
 // applySemanticSearch switches the request to the semantic index.

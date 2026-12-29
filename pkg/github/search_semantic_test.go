@@ -19,6 +19,16 @@ func Test_stripFreeTextQuotes(t *testing.T) {
 		expected string
 	}{
 		{
+			name:     "quoted repository text stays literal in a scoped query",
+			query:    `repo:octo/service is:issue "repo:backend/service"`,
+			expected: `repo:octo/service is:issue "repo:backend/service"`,
+		},
+		{
+			name:     "preserves a phrase containing a filter while unquoting adjacent free text",
+			query:    `"sticky sidebar" "try -label:bug here"`,
+			expected: `sticky sidebar "try -label:bug here"`,
+		},
+		{
 			name:     "leaves an unquoted query alone",
 			query:    "is:issue sticky sidebar",
 			expected: "is:issue sticky sidebar",
