@@ -310,6 +310,7 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 		return nil, err
 	}
 	hasStaticFilters := hasStaticConfig(cfg)
+	hasStaticSelection := hasStaticToolSelection(cfg)
 
 	// Pre-compute valid tool names for filtering per-request tool headers.
 	// When a request asks for a tool by name that's been excluded from the
@@ -332,11 +333,12 @@ func NewDefaultInventoryFactory(cfg *ServerConfig, t translations.TranslationHel
 			WithDeprecatedAliases(github.DeprecatedToolAliases).
 			WithFeatureChecker(featureChecker)
 
-		// When static flags constrain the universe, default to showing
-		// everything within those bounds (per-request filters narrow further).
-		// When no static flags are set, preserve existing behavior where
-		// the default toolsets apply.
-		if hasStaticFilters {
+		// When static toolset/tool allow-lists constrain the universe, default to
+		// showing everything within those bounds (per-request filters narrow further).
+		// When only modifiers like --read-only or --exclude-tools are set (or no
+		// static flags at all), preserve default toolset selection for requests
+		// that don't specify toolsets or tools.
+		if hasStaticSelection {
 			b = b.WithToolsets([]string{"all"})
 		}
 
@@ -388,6 +390,12 @@ func hasStaticConfig(cfg *ServerConfig) bool {
 		len(cfg.ExcludeTools) > 0
 }
 
+// hasStaticToolSelection returns true if static toolset or tool allow-lists
+// were explicitly configured on the ServerConfig.
+func hasStaticToolSelection(cfg *ServerConfig) bool {
+	return cfg.EnabledToolsets != nil || len(cfg.EnabledTools) > 0
+}
+
 // buildStaticInventory pre-filters the full tool/resource/prompt universe using
 // the static config (toolsets, read-only, --tools, --exclude-tools). It does
 // NOT install a feature checker: HTTP feature flags can come from per-request
@@ -422,13 +430,22 @@ func buildStaticInventory(cfg *ServerConfig, t translations.TranslationHelperFun
 		return filterUnavailable(tools), github.AllResources(t), github.AllPrompts(t), nil
 	}
 
+	// When only --read-only or --exclude-tools is set without --toolsets/--tools,
+	// build the static universe from "all" toolsets so non-default toolsets remain
+	// available for per-request selection (while per-request defaults still apply
+	// when no toolset/tool filter is provided on the request).
+	staticToolsets := []string{"all"}
+	if hasStaticToolSelection(cfg) {
+		staticToolsets = github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools)
+	}
+
 	b := inventory.NewBuilder().
 		SetTools(tools).
 		SetResources(github.AllResources(t)).
 		SetPrompts(github.AllPrompts(t)).
 		WithDeprecatedAliases(github.DeprecatedToolAliases).
 		WithReadOnly(cfg.ReadOnly).
-		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
+		WithToolsets(staticToolsets)
 
 	if len(cfg.EnabledTools) > 0 {
 		b = b.WithTools(github.CleanTools(cfg.EnabledTools))
