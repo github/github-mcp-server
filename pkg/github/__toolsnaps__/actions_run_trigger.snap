@@ -5,9 +5,22 @@
     "readOnlyHint": false,
     "title": "Trigger GitHub Actions workflow actions"
   },
-  "description": "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, and deleting workflow run logs.",
+  "description": "Trigger GitHub Actions workflow operations, including running, re-running, cancelling workflow runs, reviewing pending deployments, and deleting workflow run logs.",
   "inputSchema": {
     "properties": {
+      "comment": {
+        "description": "Comment accompanying the decision. Required for review_pending_deployments.",
+        "type": "string"
+      },
+      "environment_ids": {
+        "description": "Environment IDs from list_pending_deployments to approve or reject. Required for review_pending_deployments.",
+        "items": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
       "inputs": {
         "description": "Inputs the workflow accepts. Only used for 'run_workflow' method.",
         "properties": {},
@@ -20,7 +33,8 @@
           "rerun_workflow_run",
           "rerun_failed_jobs",
           "cancel_workflow_run",
-          "delete_workflow_run_logs"
+          "delete_workflow_run_logs",
+          "review_pending_deployments"
         ],
         "type": "string"
       },
@@ -39,6 +53,14 @@
       "run_id": {
         "description": "The ID of the workflow run. Required for all methods except 'run_workflow'.",
         "type": "number"
+      },
+      "state": {
+        "description": "Decision for the specified environments. Required for review_pending_deployments.",
+        "enum": [
+          "approved",
+          "rejected"
+        ],
+        "type": "string"
       },
       "workflow_id": {
         "description": "The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method.",
@@ -95,6 +117,11 @@
               "description": "Any value."
             }
           },
+          "deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "method": {
             "enum": [
               "run_workflow"
@@ -123,6 +150,11 @@
             }
           },
           "delete_logs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "deployments": {
             "not": {
               "description": "Any value."
             }
@@ -159,6 +191,11 @@
               "description": "Any value."
             }
           },
+          "deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "dispatch": {
             "not": {
               "description": "Any value."
@@ -182,6 +219,11 @@
       {
         "properties": {
           "delete_logs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "deployments": {
             "not": {
               "description": "Any value."
             }
@@ -218,6 +260,11 @@
               "description": "Any value."
             }
           },
+          "deployments": {
+            "not": {
+              "description": "Any value."
+            }
+          },
           "dispatch": {
             "not": {
               "description": "Any value."
@@ -242,6 +289,43 @@
         "required": [
           "delete_logs"
         ]
+      },
+      {
+        "properties": {
+          "cancel": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "delete_logs": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "dispatch": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "method": {
+            "enum": [
+              "review_pending_deployments"
+            ]
+          },
+          "rerun": {
+            "not": {
+              "description": "Any value."
+            }
+          },
+          "rerun_failed": {
+            "not": {
+              "description": "Any value."
+            }
+          }
+        },
+        "required": [
+          "deployments"
+        ]
       }
     ],
     "properties": {
@@ -250,6 +334,26 @@
       },
       "delete_logs": {
         "$ref": "#/$defs/run_operation"
+      },
+      "deployments": {
+        "items": {
+          "properties": {
+            "environment": {
+              "type": "string"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "type": "array"
       },
       "dispatch": {
         "additionalProperties": false,
@@ -306,7 +410,8 @@
           "rerun_workflow_run",
           "rerun_failed_jobs",
           "cancel_workflow_run",
-          "delete_workflow_run_logs"
+          "delete_workflow_run_logs",
+          "review_pending_deployments"
         ],
         "type": "string"
       },

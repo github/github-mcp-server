@@ -660,7 +660,7 @@ toolset may expose only part of the catalog.
 - [`repository-discovery`](pkg/skills/catalog/skills/repository-discovery/SKILL.md) — USE FOR: finding a library, tool or organisation you cannot yet name, judging whether a candidate project is worth depending on, and keeping a starred shortlist useful. NOT FOR: searching inside a repository you have already chosen, or setting one up.
 - [`repository-health-review`](pkg/skills/catalog/skills/repository-health-review/SKILL.md) — USE FOR: judging how well a repository is maintained overall — release cadence, branch and proposal age, issue inflow, build reliability, how many people can maintain it, and outstanding alert counts. NOT FOR: acting on any individual issue, alert or proposed change, or cutting a specific release.
 - [`security-alert-triage`](pkg/skills/catalog/skills/security-alert-triage/SKILL.md) — USE FOR: investigating GitHub security alerts — code scanning, Dependabot, secret scanning and advisories — and deciding what to fix now, schedule, dismiss, or escalate. NOT FOR: summarising overall repository health, or reviewing feedback on a pull request.
-- [`workflow-failure-triage`](pkg/skills/catalog/skills/workflow-failure-triage/SKILL.md) — USE FOR: diagnosing a failing GitHub Actions workflow run — a build gone red, which jobs failed, what their logs say, where the failing step is, and whether a rerun is justified. NOT FOR: judging long-term reliability trends across a repository, or deciding whether a change is ready to ship.
+- [`workflow-failure-triage`](pkg/skills/catalog/skills/workflow-failure-triage/SKILL.md) — USE FOR: diagnosing failed or waiting GitHub Actions runs, inspecting pending deployment reviews and required reviewers, and approving or rejecting deployments after user confirmation. NOT FOR: judging long-term reliability trends across a repository, or deciding whether a change is ready to ship.
 <!-- END AUTOMATED SKILLS -->
 
 ## Tools
@@ -676,6 +676,8 @@ For `get_repository_tree`, `list_gists`, `get_gist`, `create_gist`, and `update_
 The issue metadata (`list_issue_types`, `list_issue_fields`), comment (`add_issue_comment`, `update_issue_comment`), dependency (`issue_dependency_read`, `issue_dependency_write`), and duplicate-detection (`find_duplicate`) tools provide typed `outputSchema` and `structuredContent` for negotiated supported protocol versions `2026-07-28` or newer. Older or unknown protocol versions retain the same text responses without these fields. Tool errors do not return structured content. Dependency and duplicate-detection tools retain their existing feature gates.
 
 For negotiated supported protocol versions `2026-07-28` or newer, the consolidated Actions tools (`actions_list`, `actions_get`, `actions_run_trigger`) return structured objects with a `method` discriminant and a method-specific typed field; JSON text contains the same compact projection. Workflow, job, and artifact projections omit API/hypermedia URLs while retaining browser links and useful identifiers, states, timestamps, and usage durations. Run usage lists billable runner environments in deterministic name order. Older and unknown-protocol text responses remain unchanged; `get_job_logs` retains its typed content, URL, or failed-job collection variants.
+
+Use `actions_list` with `method: list_pending_deployments` and the workflow run ID as `resource_id` to see pending environments and their reviewers, including in read-only mode. With writes enabled, use `actions_run_trigger` with `method: review_pending_deployments`, `run_id`, `environment_ids`, `state` (`approved` or `rejected`) and `comment`. These methods preserve GitHub's response arrays under `pending_deployments` and `deployments` respectively in structured results. Legacy clients receive the arrays directly.
 
 <!-- START AUTOMATED TOOLS -->
 <details>
@@ -704,19 +706,22 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `resource_id`: The unique identifier of the resource. This will vary based on the "method" provided, so ensure you provide the correct ID:
     - Do not provide any resource ID for 'list_workflows' method.
     - Provide a workflow ID or workflow file name (e.g. ci.yaml) for 'list_workflow_runs' method, or omit to list all workflow runs in the repository.
-    - Provide a workflow run ID for 'list_workflow_jobs' and 'list_workflow_run_artifacts' methods.
+    - Provide a workflow run ID for 'list_workflow_jobs', 'list_workflow_run_artifacts', and 'list_pending_deployments' methods.
      (string, optional)
   - `workflow_jobs_filter`: Filters for workflow jobs. **ONLY** used when method is 'list_workflow_jobs' (object, optional)
   - `workflow_runs_filter`: Filters for workflow runs. **ONLY** used when method is 'list_workflow_runs' (object, optional)
 
 - **actions_run_trigger** - Trigger GitHub Actions workflow actions
   - **OAuth Challenge Scopes**: `repo`
+  - `comment`: Comment accompanying the decision. Required for review_pending_deployments. (string, optional)
+  - `environment_ids`: Environment IDs from list_pending_deployments to approve or reject. Required for review_pending_deployments. (integer[], optional)
   - `inputs`: Inputs the workflow accepts. Only used for 'run_workflow' method. (object, optional)
   - `method`: The method to execute (string, required)
   - `owner`: Repository owner (string, required)
   - `ref`: The git reference for the workflow. The reference can be a branch or tag name. Required for 'run_workflow' method. (string, optional)
   - `repo`: Repository name (string, required)
   - `run_id`: The ID of the workflow run. Required for all methods except 'run_workflow'. (number, optional)
+  - `state`: Decision for the specified environments. Required for review_pending_deployments. (string, optional)
   - `workflow_id`: The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml). Required for 'run_workflow' method. (string, optional)
 
 - **get_job_logs** - Get GitHub Actions workflow job logs
