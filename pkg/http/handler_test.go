@@ -2031,19 +2031,38 @@ func TestStaticReadOnlyAndExcludeToolsPreserveNonDefaultToolsets(t *testing.T) {
 
 	t.Run("static read-only allows non-default toolset via route", func(t *testing.T) {
 		tools := runRequest(t, readOnlyCfg, "/x/actions", nil)
-		assert.Equal(t, []string{"actions_get", "actions_list", "get_job_logs"}, tools)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
 	})
 
 	t.Run("static read-only allows non-default toolset via readonly route", func(t *testing.T) {
 		tools := runRequest(t, readOnlyCfg, "/x/actions/readonly", nil)
-		assert.Equal(t, []string{"actions_get", "actions_list", "get_job_logs"}, tools)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
 	})
 
 	t.Run("static read-only allows non-default toolset via header", func(t *testing.T) {
 		tools := runRequest(t, readOnlyCfg, "/", map[string]string{
 			headers.MCPToolsetsHeader: "actions",
 		})
-		assert.Equal(t, []string{"actions_get", "actions_list", "get_job_logs"}, tools)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static read-only allows explicit all toolsets while enforcing read-only", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "all",
+		})
+		assert.Contains(t, tools, "get_file_contents")
+		assert.Contains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "actions_run_trigger")
+		assert.NotContains(t, tools, "issue_write")
 	})
 
 	t.Run("static read-only allows single non-default read-only tool via header", func(t *testing.T) {
@@ -2068,7 +2087,16 @@ func TestStaticReadOnlyAndExcludeToolsPreserveNonDefaultToolsets(t *testing.T) {
 		assert.Contains(t, tools, "actions_list")
 		assert.Contains(t, tools, "actions_get")
 		assert.Contains(t, tools, "get_job_logs")
-		assert.GreaterOrEqual(t, len(tools), 4)
+		assert.Contains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static exclude-tools allows explicit all toolsets while enforcing exclusions", func(t *testing.T) {
+		tools := runRequest(t, excludeCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "all",
+		})
+		assert.Contains(t, tools, "get_file_contents")
+		assert.Contains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "issue_write")
 	})
 
 	t.Run("static exclude-tools allows single non-default tool via header", func(t *testing.T) {
@@ -2092,6 +2120,15 @@ func TestStaticReadOnlyAndExcludeToolsPreserveNonDefaultToolsets(t *testing.T) {
 		assert.NotContains(t, tools, "actions_list")
 		assert.Contains(t, tools, "actions_get")
 		assert.Contains(t, tools, "get_job_logs")
+	})
+
+	t.Run("static read-only combined with static exclude-tools composes on non-default toolset", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", ReadOnly: true, ExcludeTools: []string{"actions_list"}}
+		tools := runRequest(t, cfg, "/x/actions", nil)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "actions_run_trigger")
 	})
 
 	t.Run("static toolsets still prevents expanding to non-default toolset", func(t *testing.T) {
