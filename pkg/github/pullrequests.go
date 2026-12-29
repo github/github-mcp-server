@@ -1456,6 +1456,7 @@ type ListPullRequestOutput struct {
 	State              *string          `json:"state,omitempty" jsonschema:"Pull request state: open or closed."`
 	Draft              *bool            `json:"draft,omitempty"`
 	Merged             *bool            `json:"merged,omitempty"`
+	MergeCommitSHA     *string          `json:"merge_commit_sha,omitempty" jsonschema:"SHA of the merge commit, set only for merged pull requests."`
 	MergeableState     *string          `json:"mergeable_state,omitempty"`
 	HTMLURL            *string          `json:"html_url,omitempty"`
 	User               *MinimalUser     `json:"user,omitempty"`
@@ -1501,6 +1502,9 @@ func structuredListPullRequestsOutput(pullRequests []MinimalPullRequest, fields 
 		}
 		if selected("merged") {
 			item.Merged = new(pr.Merged)
+		}
+		if selected("merge_commit_sha") && pr.MergeCommitSHA != "" {
+			item.MergeCommitSHA = new(pr.MergeCommitSHA)
 		}
 		if selected("mergeable_state") && pr.MergeableState != "" {
 			item.MergeableState = new(pr.MergeableState)
