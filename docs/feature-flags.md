@@ -51,6 +51,25 @@ transport. The download rejects redirects.
 Enable it with `--features=files_extension`, `GITHUB_FEATURES=files_extension`,
 or the remote server's features header or query parameter.
 
+## Issue dependency tools
+
+To check what blocks an issue, use `issue_dependency_read` with
+`method: "get_blocked_by"`. The `issues` toolset alone does not expose this
+tool. Insiders Mode enables `issue_dependencies` automatically. To opt in
+without Insiders Mode, choose one of these options.
+
+| Connection | Configuration |
+|------------|---------------|
+| Remote server with custom headers | `X-MCP-Features: issue_dependencies` |
+| Hosted connector with an editable server URL | `https://api.githubcopilot.com/mcp/?features=issue_dependencies` |
+| Local server | `github-mcp-server stdio --features=issue_dependencies` |
+
+If the connector already sends `X-MCP-Features`, add `issue_dependencies` to
+that header's comma-separated list. The header overrides the URL parameter.
+
+Check `tools/list` for `issue_dependency_read`. In read-only mode,
+`issue_dependency_write` stays hidden. If you restrict toolsets, include `issues`.
+
 ## Issue-to-fix review
 
 The `issue_to_fix_review` flag changes the `issue_to_fix_workflow` prompt to
