@@ -27,7 +27,7 @@
         "type": "number"
       },
       "milestone": {
-        "description": "The milestone number to set on the issue",
+        "description": "The milestone number to set on the issue. Use list_milestones to find it.",
         "minimum": 1,
         "type": "integer"
       },

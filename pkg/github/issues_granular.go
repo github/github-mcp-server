@@ -476,7 +476,7 @@ func GranularUpdateIssueMilestone(t translations.TranslationHelperFunc) inventor
 		map[string]*jsonschema.Schema{
 			"milestone": {
 				Type:        "integer",
-				Description: "The milestone number to set on the issue",
+				Description: "The milestone number to set on the issue. Use list_milestones to find it.",
 				Minimum:     new(1.0),
 			},
 		},

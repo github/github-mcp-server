@@ -148,6 +148,7 @@ type IssueDetailsOutput struct {
 	Labels               []string                    `json:"labels,omitempty"`
 	Assignees            []string                    `json:"assignees"`
 	Milestone            string                      `json:"milestone,omitempty"`
+	MilestoneNumber      int                         `json:"milestone_number,omitempty" jsonschema:"Milestone number, for issue_write and update_issue_milestone."`
 	Comments             int                         `json:"comments,omitempty" jsonschema:"Number of comments."`
 	Reactions            *MinimalReactions           `json:"reactions,omitempty"`
 	CreatedAt            string                      `json:"created_at,omitempty" jsonschema:"Creation time (RFC 3339)."`
@@ -170,7 +171,8 @@ func issueDetailsOutput(issue MinimalIssue) *IssueDetailsOutput {
 		StateReason: issue.StateReason, Draft: issue.Draft, Locked: issue.Locked,
 		HTMLURL: issue.HTMLURL, User: issueUserOutput(issue.User), AuthorAssociation: issue.AuthorAssociation,
 		Labels: issue.Labels, Assignees: issue.Assignees, Milestone: issue.Milestone,
-		Comments: issue.Comments, Reactions: issue.Reactions, CreatedAt: issue.CreatedAt,
+		MilestoneNumber: issue.MilestoneNumber, Comments: issue.Comments, Reactions: issue.Reactions,
+		CreatedAt: issue.CreatedAt,
 		UpdatedAt: issue.UpdatedAt, ClosedAt: issue.ClosedAt, ClosedBy: issue.ClosedBy,
 		IssueType: issue.IssueType, FieldValues: issue.FieldValues, HasParent: issue.HasParent,
 		HasChildren: issue.HasChildren, Parent: issue.Parent, SubIssuesSummary: issue.SubIssuesSummary,

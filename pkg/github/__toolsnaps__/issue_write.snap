@@ -84,7 +84,7 @@
         "type": "string"
       },
       "milestone": {
-        "description": "Milestone number",
+        "description": "Milestone number. Use list_milestones to get valid milestone numbers for this repository.",
         "type": "number"
       },
       "owner": {

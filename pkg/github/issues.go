@@ -2788,7 +2788,7 @@ Options are:
 					},
 					"milestone": {
 						Type:        "number",
-						Description: "Milestone number",
+						Description: "Milestone number. Use list_milestones to get valid milestone numbers for this repository.",
 					},
 					"type": {
 						AnyOf: []*jsonschema.Schema{

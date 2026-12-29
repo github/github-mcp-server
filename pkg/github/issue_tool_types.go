@@ -15,6 +15,24 @@ type IssueMetadataInput struct {
 	Repo  string `json:"repo,omitempty"`
 }
 
+type ListMilestonesInput struct {
+	Owner     string `json:"owner"`
+	Repo      string `json:"repo"`
+	State     string `json:"state,omitempty"`
+	Sort      string `json:"sort,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	Page      *int   `json:"page,omitempty"`
+	PerPage   *int   `json:"perPage,omitempty"`
+}
+
+type ListMilestonesOutput struct {
+	FirstPage int                `json:"firstPage"`
+	Items     []MinimalMilestone `json:"items"`
+	LastPage  int                `json:"lastPage"`
+	NextPage  int                `json:"nextPage"`
+	PrevPage  int                `json:"prevPage"`
+}
+
 type IssueReadInput struct {
 	Method      string `json:"method"`
 	Owner       string `json:"owner"`

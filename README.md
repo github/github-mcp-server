@@ -1101,7 +1101,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
     - 'create' - creates a new issue.
     - 'update' - updates an existing issue.
      (string, required)
-  - `milestone`: Milestone number (number, optional)
+  - `milestone`: Milestone number. Use list_milestones to get valid milestone numbers for this repository. (number, optional)
   - `owner`: Repository owner (string, required)
   - `parent_issue_number`: Issue number of the parent issue. Only used when method is 'create' and cannot be combined with issue_fields. The new issue is created and attached to this parent in the same operation. (number, optional)
   - `parent_owner`: Repository owner of the parent issue. Must be provided with parent_repo. Omit both to use owner and repo. Only used when method is 'create' and parent_issue_number is provided. (string, optional)
@@ -1136,6 +1136,16 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
   - `repo`: Repository name (string, required)
   - `since`: Filter by date (ISO 8601 timestamp) (string, optional)
   - `state`: Filter by state, by default both open and closed issues are returned when not provided (string, optional)
+
+- **list_milestones** - List milestones
+  - **OAuth Challenge Scopes**: `repo`
+  - `direction`: Sort direction. Default: 'asc' (string, optional)
+  - `owner`: Repository owner (string, required)
+  - `page`: Page number for pagination (default 1, min 1) (number, optional)
+  - `perPage`: Results per page for pagination (default 30, min 1, max 100) (number, optional)
+  - `repo`: Repository name (string, required)
+  - `sort`: Sort by due date or completeness. Default: 'due_on' (string, optional)
+  - `state`: Filter by state. Default: 'open' (string, optional)
 
 - **search_issues** - Search issues
   - **OAuth Challenge Scopes**: `repo`
