@@ -302,3 +302,154 @@ func TestRepoAccessCacheRejectsEmptyViewerLogin(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "empty")
 }
+
+// repoAccessHarness owns a REST server whose collaborator permission the test
+// can change between calls, and builds caches that share that server, cache
+// table name and GraphQL transport.
+type repoAccessHarness struct {
+	restURL string
+	mu      sync.Mutex
+	perm    string
+	calls   int
+	table   string
+}
+
+func newRepoAccessHarness(t *testing.T) *repoAccessHarness {
+	t.Helper()
+
+	h := &repoAccessHarness{perm: "write", table: t.Name()}
+	restServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		perm := h.perm
+		h.calls++
+		h.mu.Unlock()
+		resp := gogithub.RepositoryPermissionLevel{Permission: new(perm)}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	t.Cleanup(restServer.Close)
+	h.restURL = restServer.URL
+	return h
+}
+
+func (h *repoAccessHarness) cache(t *testing.T, ttl time.Duration) (*RepoAccessCache, *countingTransport) {
+	t.Helper()
+	restClient, err := gogithub.NewClient(gogithub.WithEnterpriseURLs(h.restURL+"/", h.restURL+"/"))
+	require.NoError(t, err)
+	gqlClient, gqlTransport := newMockGQLClient(testUser, false)
+	return NewRepoAccessCache(gqlClient, restClient, WithTTL(ttl), WithCacheName(h.table)), gqlTransport
+}
+
+func (h *repoAccessHarness) setPermission(permission string) {
+	h.mu.Lock()
+	h.perm = permission
+	h.mu.Unlock()
+}
+
+func (h *repoAccessHarness) restCalls() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls
+}
+
+// Regression test for #4273: a non-positive TTL must disable caching instead of
+// being passed to cache2go, where a lifespan of 0 means "never expire".
+func TestRepoAccessCacheNonPositiveTTLDisablesCaching(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+	}{
+		{name: "zero_ttl", ttl: 0},
+		{name: "negative_ttl", ttl: -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			table := cache2go.Cache(t.Name())
+			t.Cleanup(table.Flush)
+
+			h := newRepoAccessHarness(t)
+			cache, gqlTransport := h.cache(t, tc.ttl)
+
+			// First lookup: the collaborator has push access, so content is safe.
+			safe, err := cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.True(t, safe)
+			require.EqualValues(t, 0, table.Count(), "non-positive TTL must not persist entries in the cache")
+			require.EqualValues(t, 1, h.restCalls())
+			require.EqualValues(t, 1, gqlTransport.CallCount())
+
+			// Revoke push access. With caching disabled the next lookup must see it.
+			h.setPermission("read")
+
+			safe, err = cache.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+			require.NoError(t, err)
+			require.False(t, safe, "revoked push access must be reflected immediately when TTL disables caching")
+			require.EqualValues(t, 2, h.restCalls(), "each lookup must query REST permissions when caching is disabled")
+			require.EqualValues(t, 2, gqlTransport.CallCount(), "each lookup must query GraphQL once when caching is disabled")
+			require.EqualValues(t, 0, table.Count(), "a disabled cache must not add entries")
+		})
+	}
+}
+
+// A cache with caching disabled must ignore entries that another instance
+// already stored in the shared table, and must not modify or remove them.
+func TestRepoAccessCacheNonPositiveTTLIgnoresPreexistingEntries(t *testing.T) {
+	ctx := t.Context()
+	table := cache2go.Cache(t.Name())
+	t.Cleanup(table.Flush)
+
+	h := newRepoAccessHarness(t)
+
+	// Populate the shared table through a positive-TTL instance.
+	positive, _ := h.cache(t, time.Minute)
+	_, err := positive.getRepoAccessInfo(ctx, "former-contributor", testOwner, testRepo)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, table.Count())
+
+	// Revoke push access, then check with a cache whose TTL disables caching.
+	h.setPermission("read")
+	callsBefore := h.restCalls()
+
+	disabled, _ := h.cache(t, 0)
+	safe, err := disabled.IsSafeContent(ctx, "former-contributor", testOwner, testRepo)
+	require.NoError(t, err)
+	require.False(t, safe, "a disabled cache must not trust entries left by a positive-TTL instance")
+	require.Greater(t, h.restCalls(), callsBefore, "the disabled cache must query GitHub instead of reading the stale entry")
+
+	require.EqualValues(t, 1, table.Count(), "a disabled cache must leave existing entries alone")
+	cacheItem, err := table.Value(disabled.cacheKey(testOwner, testRepo))
+	require.NoError(t, err)
+	entry, ok := cacheItem.Data().(*repoAccessCacheEntry)
+	require.True(t, ok)
+	require.True(t, entry.knownUsers["former-contributor"], "the pre-existing entry must not be rewritten")
+}
+
+// With caching disabled, the viewer login must not be retained between lookups,
+// and the viewer authored content must be judged from the fresh login in the
+// same GraphQL round-trip.
+func TestRepoAccessCacheNonPositiveTTLDoesNotRetainViewerLogin(t *testing.T) {
+	ctx := t.Context()
+	table := cache2go.Cache(t.Name())
+	t.Cleanup(table.Flush)
+
+	h := newRepoAccessHarness(t)
+	h.setPermission("read")
+
+	cache, gqlTransport := h.cache(t, 0)
+
+	// The viewer has no push access, so safety falls back to the viewer login
+	// returned by the same repository query.
+	safe, err := cache.IsSafeContent(ctx, testUser, testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+	require.EqualValues(t, 1, gqlTransport.CallCount(), "the viewer login must come from the same GraphQL round-trip")
+	require.Empty(t, cache.viewerLogin, "a disabled cache must not remember the viewer login")
+
+	// A second lookup performs the same single round-trip again.
+	safe, err = cache.IsSafeContent(ctx, testUser, testOwner, testRepo)
+	require.NoError(t, err)
+	require.True(t, safe)
+	require.EqualValues(t, 2, gqlTransport.CallCount(), "each lookup must query GraphQL once")
+	require.Empty(t, cache.viewerLogin)
+	require.EqualValues(t, 0, table.Count(), "a disabled cache must not add entries")
+}

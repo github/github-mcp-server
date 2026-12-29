@@ -53,7 +53,8 @@ const (
 type RepoAccessOption func(*RepoAccessCache)
 
 // WithTTL overrides the default TTL applied to cache entries. A non-positive
-// duration disables expiration.
+// duration disables caching, so every lookup queries GitHub directly and no
+// viewer login or repository access decision is retained.
 func WithTTL(ttl time.Duration) RepoAccessOption {
 	return func(c *RepoAccessCache) {
 		c.ttl = ttl
@@ -141,6 +142,24 @@ func (c *RepoAccessCache) IsSafeContent(ctx context.Context, username, owner, re
 		return true, nil
 	}
 
+	if c.ttl <= 0 {
+		repoInfo, viewerLogin, err := c.fetchRepoAccessInfo(ctx, username, owner, repo)
+		if err != nil {
+			return false, err
+		}
+
+		c.logDebug(ctx, fmt.Sprintf("evaluated repo access for user %s to %s/%s for content filtering, result: hasPushAccess=%t, isPrivate=%t",
+			username, owner, repo, repoInfo.HasPushAccess, repoInfo.IsPrivate))
+
+		if repoInfo.IsPrivate || repoInfo.HasPushAccess {
+			return true, nil
+		}
+		if viewerLogin == "" {
+			return false, fmt.Errorf("viewer login returned empty")
+		}
+		return viewerLogin == strings.ToLower(username), nil
+	}
+
 	repoInfo, err := c.getRepoAccessInfo(ctx, username, owner, repo)
 	if err != nil {
 		return false, err
@@ -163,12 +182,7 @@ func (c *RepoAccessCache) IsSafeContent(ctx context.Context, username, owner, re
 	return viewerLogin == strings.ToLower(username), nil
 }
 
-func (c *RepoAccessCache) viewerLoginFor(ctx context.Context) (string, error) {
-	c.viewerMu.Lock()
-	defer c.viewerMu.Unlock()
-	if c.viewerLogin != "" {
-		return c.viewerLogin, nil
-	}
+func (c *RepoAccessCache) queryViewerLogin(ctx context.Context) (string, error) {
 	if c.client == nil {
 		return "", fmt.Errorf("nil GraphQL client")
 	}
@@ -183,6 +197,19 @@ func (c *RepoAccessCache) viewerLoginFor(ctx context.Context) (string, error) {
 	login := strings.ToLower(string(query.Viewer.Login))
 	if login == "" {
 		return "", fmt.Errorf("viewer login returned empty")
+	}
+	return login, nil
+}
+
+func (c *RepoAccessCache) viewerLoginFor(ctx context.Context) (string, error) {
+	c.viewerMu.Lock()
+	defer c.viewerMu.Unlock()
+	if c.viewerLogin != "" {
+		return c.viewerLogin, nil
+	}
+	login, err := c.queryViewerLogin(ctx)
+	if err != nil {
+		return "", err
 	}
 	c.viewerLogin = login
 	return c.viewerLogin, nil
@@ -207,6 +234,11 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 
 	key := c.cacheKey(owner, repo)
 	userKey := strings.ToLower(username)
+
+	if c.ttl <= 0 {
+		info, _, err := c.fetchRepoAccessInfo(ctx, username, owner, repo)
+		return info, err
+	}
 
 	// Entries are immutable once added: the cache table is shared across instances,
 	// so we publish a fresh entry with a cloned knownUsers map on every miss.
@@ -263,6 +295,32 @@ func (c *RepoAccessCache) getRepoAccessInfo(ctx context.Context, username, owner
 		IsPrivate:     isPrivate,
 		HasPushAccess: hasPush,
 	}, nil
+}
+
+// fetchRepoAccessInfo fetches repository visibility, collaborator push access and
+// the viewer login (normalized to lower case) without reading or writing the
+// cache. It is the lookup used when caching is disabled.
+func (c *RepoAccessCache) fetchRepoAccessInfo(ctx context.Context, username, owner, repo string) (RepoAccessInfo, string, error) {
+	if c == nil {
+		return RepoAccessInfo{}, "", fmt.Errorf("nil repo access cache")
+	}
+
+	c.logDebug(ctx, fmt.Sprintf("repo access cache disabled (ttl=%s), fetching repo access for user %s to %s/%s", c.ttl, username, owner, repo))
+
+	isPrivate, viewerLogin, queryErr := c.queryRepoAccessInfo(ctx, owner, repo)
+	if queryErr != nil {
+		return RepoAccessInfo{}, "", queryErr
+	}
+
+	hasPush, pushErr := c.checkPushAccess(ctx, username, owner, repo)
+	if pushErr != nil {
+		return RepoAccessInfo{}, "", pushErr
+	}
+
+	return RepoAccessInfo{
+		IsPrivate:     isPrivate,
+		HasPushAccess: hasPush,
+	}, strings.ToLower(viewerLogin), nil
 }
 
 // queryRepoAccessInfo fetches repository visibility and the viewer login in a single GraphQL round-trip.
