@@ -2135,8 +2135,8 @@ func convertToMinimalBranch(branch *github.Branch) MinimalBranch {
 func convertToMinimalMilestone(milestone *github.Milestone) MinimalMilestone {
 	m := MinimalMilestone{
 		Number:       milestone.GetNumber(),
-		Title:        milestone.GetTitle(),
-		Description:  milestone.GetDescription(),
+		Title:        sanitize.PlainText(milestone.GetTitle()),
+		Description:  sanitize.Content(milestone.GetDescription()),
 		State:        milestone.GetState(),
 		OpenIssues:   milestone.GetOpenIssues(),
 		ClosedIssues: milestone.GetClosedIssues(),

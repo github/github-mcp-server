@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/github/github-mcp-server/v2/internal/toolsnaps"
+	"github.com/github/github-mcp-server/v2/pkg/sanitize"
 	"github.com/github/github-mcp-server/v2/pkg/translations"
 	"github.com/google/go-github/v92/github"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -195,4 +196,38 @@ func Test_ListMilestones(t *testing.T) {
 			assert.Empty(t, response.Items[1].DueOn)
 		})
 	}
+}
+
+func Test_ListMilestones_SanitizesTitleAndDescription(t *testing.T) {
+	serverTool := ListMilestones(translations.NullTranslationHelper)
+
+	title := "v1.0\u200b <b>release</b>"
+	description := "Ship it\u200b soon"
+	mockMilestones := []*github.Milestone{
+		{
+			Number:      new(1),
+			Title:       new(title),
+			Description: new(description),
+			State:       new("open"),
+		},
+	}
+
+	client := mustNewGHClient(t, NewMockedHTTPClient(
+		WithRequestMatch(GetReposMilestonesByOwnerByRepo, mockMilestones),
+	))
+	deps := BaseDeps{Client: client}
+	handler := serverTool.Handler(deps)
+
+	request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo"})
+	result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+
+	var response ListMilestonesOutput
+	require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &response))
+	require.Len(t, response.Items, 1)
+	assert.Equal(t, sanitize.PlainText(title), response.Items[0].Title)
+	assert.Equal(t, sanitize.Content(description), response.Items[0].Description)
+	assert.NotContains(t, response.Items[0].Title, "\u200b")
+	assert.NotContains(t, response.Items[0].Description, "\u200b")
 }
