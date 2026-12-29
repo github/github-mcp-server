@@ -98,7 +98,9 @@ type ToolDependencies interface {
 
 	// Logger returns the structured logger, optionally enriched with
 	// request-scoped data from ctx. Integrators provide their own slog.Handler
-	// to control where logs are sent.
+	// to control where logs are sent. Implementations can use
+	// observability.LoggerFromContext(ctx) to retrieve the request-scoped
+	// logger when present, falling back to their configured logger otherwise.
 	Logger(ctx context.Context) *slog.Logger
 
 	// Metrics returns the metrics client
@@ -188,7 +190,10 @@ func (d BaseDeps) GetFlags(_ context.Context) FeatureFlags { return d.Flags }
 func (d BaseDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d BaseDeps) Logger(_ context.Context) *slog.Logger {
+func (d BaseDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.Obsv.Logger()
 }
 
@@ -224,6 +229,7 @@ func (d BaseDeps) IsFeatureEnabled(ctx context.Context, flag string) bool {
 //
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
+// Owner and repo arguments are validated before preflight or input decoding.
 //
 // scopeAccess controls fixed-token visibility and per-call OAuth challenges.
 func NewTool[In, Out any](
@@ -246,6 +252,7 @@ func NewTool[In, Out any](
 // NewToolWithSchemaOptions is like NewTool, with options for schema inference,
 // runtime-only input validation schemas, and pre-decode compatibility checks.
 // The original tool schema remains the schema advertised to clients.
+// Owner and repo arguments are validated before preflight or input decoding.
 func NewToolWithSchemaOptions[In, Out any](
 	toolset inventory.ToolsetMetadata,
 	tool mcp.Tool,
@@ -258,12 +265,14 @@ func NewToolWithSchemaOptions[In, Out any](
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req, args)
 	}, schemaOptions, inputNormalizers...)
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }
 
 // NewToolFromHandler creates a ServerTool that retrieves ToolDependencies from context at call time.
 // Use this when you have a handler that conforms to mcp.ToolHandler directly.
+// Owner and repo arguments are validated before invoking the handler.
 //
 // The handler function receives deps extracted from context via MustDepsFromContext.
 // Ensure ContextWithDeps is called to inject deps before any tool handlers are invoked.
@@ -279,6 +288,7 @@ func NewToolFromHandler(
 		deps := MustDepsFromContext(ctx)
 		return handler(ctx, deps, req)
 	})
+	st.AddHandlerMiddleware(repositoryIdentifierMiddleware)
 	st.ScopeAccess = scopeAccess
 	return st
 }
@@ -501,7 +511,10 @@ func (d *RequestDeps) GetFlags(ctx context.Context) FeatureFlags {
 func (d *RequestDeps) GetContentWindowSize() int { return d.ContentWindowSize }
 
 // Logger implements ToolDependencies.
-func (d *RequestDeps) Logger(_ context.Context) *slog.Logger {
+func (d *RequestDeps) Logger(ctx context.Context) *slog.Logger {
+	if logger := observability.LoggerFromContext(ctx); logger != nil {
+		return logger
+	}
 	return d.obsv.Logger()
 }
 

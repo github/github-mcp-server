@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +73,62 @@ func TestAuthenticateRefreshesExpiringGitHubAppToken(t *testing.T) {
 
 	assert.Equal(t, "ghu_refreshed", m.AccessToken(), "expired token must be refreshed")
 	assert.Equal(t, []string{"authorization_code", "refresh_token"}, f.recordedGrants())
+}
+
+func TestAuthenticateRotatesAndPreservesRefreshTokens(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.authToken = "ghu_initial"
+	f.authRefresh = "ghr_initial"
+	f.authExpires = 1
+	f.refreshResponses = []fakeTokenResponse{
+		{accessToken: "ghu_first", refreshToken: "ghr_rotated", expiresIn: 3600, refreshTokenExpiresIn: 3600},
+		{accessToken: "ghu_second", expiresIn: 3600, refreshTokenExpiresIn: 3600},
+		{accessToken: "ghu_third", refreshToken: "ghr_next", expiresIn: 3600},
+		{accessToken: "ghu_fourth", expiresIn: 3600},
+	}
+
+	m := newManager(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := m.Authenticate(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ghu_first", m.AccessToken())
+
+	currentToken := func() *oauth2.Token {
+		m.mu.Lock()
+		source := m.source
+		m.mu.Unlock()
+		token, err := source.Token()
+		require.NoError(t, err)
+		return token
+	}
+	expireCurrentToken := func() {
+		currentToken().Expiry = time.Now().Add(-time.Hour)
+	}
+
+	assert.Equal(t, "ghr_rotated", currentToken().RefreshToken)
+	expireCurrentToken()
+	assert.Equal(t, "ghu_second", m.AccessToken())
+	assert.Equal(t, "ghr_rotated", currentToken().RefreshToken, "an omitted refresh token must preserve the prior token")
+	expireCurrentToken()
+	assert.Equal(t, "ghu_third", m.AccessToken())
+	assert.Equal(t, "ghr_next", currentToken().RefreshToken)
+	expireCurrentToken()
+	assert.Equal(t, "ghu_fourth", m.AccessToken())
+	assert.Equal(t, []string{
+		"ghr_initial",
+		"ghr_rotated",
+		"ghr_rotated",
+		"ghr_next",
+	}, f.recordedRefreshRequests())
+	assert.Equal(t, []string{
+		"authorization_code",
+		"refresh_token",
+		"refresh_token",
+		"refresh_token",
+		"refresh_token",
+	}, f.recordedGrants())
 }
 
 func TestAuthenticateURLElicitation(t *testing.T) {
@@ -247,6 +306,281 @@ func TestCancelAndAwaitTokenAreFlowScoped(t *testing.T) {
 	assert.Nil(t, awaited)
 	require.NoError(t, <-authDone)
 	assert.Equal(t, "gho_access", m.AccessToken())
+}
+
+func TestCancelAfterFlowCompletionIsNoOp(t *testing.T) {
+	t.Run("after token acquired", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		require.NotEmpty(t, out.FlowID)
+
+		require.NoError(t, browserGet(out.UserAction.URL))
+		assert.Equal(t, "gho_access", waitForToken(t, m))
+
+		assert.False(t, m.Cancel(out.FlowID), "cancelling an already-completed flow must return false")
+		assert.True(t, m.HasToken())
+		assert.Equal(t, "gho_access", m.AccessToken())
+
+		awaited, err := m.AwaitToken(ctx, out.FlowID)
+		require.NoError(t, err)
+		assert.Nil(t, awaited)
+	})
+
+	t.Run("after flow failed preserves error", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		require.NotEmpty(t, out.FlowID)
+
+		authURL, err := url.Parse(out.UserAction.URL)
+		require.NoError(t, err)
+		redirectURI := authURL.Query().Get("redirect_uri")
+		require.NotEmpty(t, redirectURI)
+		require.NoError(t, browserGet(redirectURI+"?error=access_denied"))
+
+		_, err = m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "access_denied")
+
+		assert.False(t, m.Cancel(out.FlowID), "cancelling an already-failed flow must return false")
+
+		_, errAfter := m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, errAfter)
+		assert.NotErrorIs(t, errAfter, ErrStaleAuthorizationFlow)
+		assert.NotErrorIs(t, errAfter, context.Canceled)
+		assert.ErrorContains(t, errAfter, "access_denied")
+	})
+
+	t.Run("terminal refresh error is not retried after failed reauthorization", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		m.openURL = func(string) error { return errors.New("no browser") }
+
+		failing := &scriptedTokenSource{
+			onCall: func(int32) (*oauth2.Token, error) {
+				return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+			},
+		}
+		m.mu.Lock()
+		m.source = failing
+		m.tokenGeneration = 1
+		m.mu.Unlock()
+
+		assert.False(t, m.HasToken())
+		assert.Equal(t, int32(1), failing.calls.Load())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		out, err := m.Authenticate(ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+		require.NotNil(t, out.UserAction)
+		assert.Equal(t, int32(1), failing.calls.Load(), "Authenticate must not retry an already-retired token source")
+
+		authURL, err := url.Parse(out.UserAction.URL)
+		require.NoError(t, err)
+		redirectURI := authURL.Query().Get("redirect_uri")
+		require.NotEmpty(t, redirectURI)
+		require.NoError(t, browserGet(redirectURI+"?error=access_denied"))
+
+		_, err = m.AwaitToken(ctx, out.FlowID)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "access_denied")
+
+		assert.False(t, m.Cancel(out.FlowID))
+		assert.False(t, m.HasToken())
+		assert.Equal(t, int32(1), failing.calls.Load(), "HasToken must not retry a retired source after reauthorization fails")
+	})
+
+	t.Run("retryable refresh error preserves source and recovers", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+
+		src := &scriptedTokenSource{
+			onCall: func(call int32) (*oauth2.Token, error) {
+				if call == 1 {
+					return nil, &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}
+				}
+				return &oauth2.Token{
+					AccessToken: "recovered-token",
+					TokenType:   "bearer",
+					Expiry:      time.Now().Add(time.Hour),
+				}, nil
+			},
+		}
+		m.mu.Lock()
+		m.source = src
+		m.tokenGeneration = 1
+		m.mu.Unlock()
+
+		assert.False(t, m.HasToken())
+		assert.Equal(t, int32(1), src.calls.Load())
+
+		assert.True(t, m.HasToken(), "preserved source should succeed once the endpoint recovers")
+		assert.Equal(t, "recovered-token", m.AccessToken())
+	})
+}
+
+func TestIsTerminalRefreshError(t *testing.T) {
+	retrieveError := func(status int, code string, headers ...string) error {
+		re := &oauth2.RetrieveError{ErrorCode: code}
+		if status != 0 {
+			re.Response = &http.Response{StatusCode: status, Header: make(http.Header)}
+			for i := 0; i+1 < len(headers); i += 2 {
+				re.Response.Header.Set(headers[i], headers[i+1])
+			}
+		}
+		return re
+	}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"network error", errors.New("network failure"), false},
+		{"invalid grant", retrieveError(0, "invalid_grant"), true},
+		{"request timeout", retrieveError(http.StatusRequestTimeout, ""), false},
+		{"rate limited", retrieveError(http.StatusTooManyRequests, ""), false},
+		{"forbidden with retry-after", retrieveError(http.StatusForbidden, "", "Retry-After", "60"), false},
+		{"forbidden without retry-after", retrieveError(http.StatusForbidden, ""), true},
+		{"server failure", retrieveError(http.StatusInternalServerError, ""), false},
+		{"retryable status overrides code", retrieveError(http.StatusServiceUnavailable, "invalid_grant"), false},
+		{"server_error code", retrieveError(http.StatusBadRequest, "server_error"), false},
+		{"temporarily_unavailable code", retrieveError(http.StatusBadRequest, "temporarily_unavailable"), false},
+		{"empty code with client error", retrieveError(http.StatusBadRequest, ""), true},
+		{"empty code without response", retrieveError(0, ""), false},
+		{"empty code with success status", retrieveError(http.StatusOK, ""), false},
+		{"OAuth error with success status", retrieveError(http.StatusOK, "bad_refresh_token"), true},
+		{"wrapped invalid grant", &url.Error{Err: retrieveError(0, "invalid_grant")}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isTerminalRefreshError(tt.err))
+		})
+	}
+}
+
+func TestRefreshCoordinationAndRecovery(t *testing.T) {
+	t.Run("concurrent refresh coordinates terminal retirement without holding manager lock", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		joined := make(chan struct{})
+		var enterOnce, joinOnce sync.Once
+		m.onRefreshJoin = func() { joinOnce.Do(func() { close(joined) }) }
+		src := &scriptedTokenSource{
+			onCall: func(call int32) (*oauth2.Token, error) {
+				if call == 1 {
+					enterOnce.Do(func() { close(entered) })
+					<-release
+					return nil, &oauth2.RetrieveError{ErrorCode: "invalid_grant"}
+				}
+				return &oauth2.Token{
+					AccessToken: "should-not-bypass-retirement",
+					TokenType:   "bearer",
+					Expiry:      time.Now().Add(time.Hour),
+				}, nil
+			},
+		}
+		m.mu.Lock()
+		m.source = src
+		m.tokenGeneration = 1
+		m.mu.Unlock()
+
+		first := make(chan bool, 1)
+		go func() {
+			first <- m.HasToken()
+		}()
+
+		<-entered
+		// Manager mutex must not be held while src.Token() is running.
+		assert.False(t, m.Cancel(""))
+
+		second := make(chan bool, 1)
+		go func() {
+			second <- m.HasToken()
+		}()
+		<-joined
+
+		close(release)
+		assert.False(t, <-first)
+		assert.False(t, <-second)
+		assert.Equal(t, int32(1), src.calls.Load(), "concurrent callers must share the single in-flight refresh")
+		assert.Empty(t, m.AccessToken())
+	})
+
+	t.Run("HasToken rechecks token generation after blocked refresh fails", func(t *testing.T) {
+		f := newFakeGitHub(t)
+		m := newManager(t, f)
+		staleSource := &blockingTokenSource{
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		joined := make(chan struct{})
+		var joinOnce sync.Once
+		m.onRefreshJoin = func() { joinOnce.Do(func() { close(joined) }) }
+
+		m.mu.Lock()
+		m.source = staleSource
+		m.status = statusInProgress
+		m.flowID = "existing-flow"
+		m.done = make(chan struct{})
+		m.mu.Unlock()
+
+		first := make(chan bool, 1)
+		go func() {
+			first <- m.HasToken()
+		}()
+
+		<-staleSource.entered
+
+		second := make(chan bool, 1)
+		go func() {
+			second <- m.HasToken()
+		}()
+		<-joined
+
+		m.complete("existing-flow", &oauth2.Token{
+			AccessToken: "installed-token",
+			TokenType:   "bearer",
+			Expiry:      time.Now().Add(time.Hour),
+		}, nil)
+		close(staleSource.release)
+
+		assert.True(t, <-first)
+		assert.True(t, <-second)
+		assert.Equal(t, "installed-token", m.AccessToken())
+	})
+}
+
+type scriptedTokenSource struct {
+	calls  atomic.Int32
+	onCall func(call int32) (*oauth2.Token, error)
+}
+
+func (s *scriptedTokenSource) Token() (*oauth2.Token, error) {
+	call := s.calls.Add(1)
+	return s.onCall(call)
 }
 
 type blockingTokenSource struct {

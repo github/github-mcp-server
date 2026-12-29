@@ -16,18 +16,103 @@ import (
 )
 
 func hasFilter(query, filterType string) bool {
-	// Match filter at start of string, after whitespace, or after non-word characters like '('
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:\S+`, regexp.QuoteMeta(filterType))
-	matched, _ := regexp.MatchString(pattern, query)
-	return matched
+	return hasSearchFilter(query, filterType, "")
 }
 
 func hasSpecificFilter(query, filterType, filterValue string) bool {
-	// Match specific filter:value at start, after whitespace, or after non-word characters
-	// End with word boundary, whitespace, or non-word characters like ')'
-	pattern := fmt.Sprintf(`(^|\s|\W)%s:%s($|\s|\W)`, regexp.QuoteMeta(filterType), regexp.QuoteMeta(filterValue))
-	matched, _ := regexp.MatchString(pattern, query)
-	return matched
+	return hasSearchFilter(query, filterType, filterValue)
+}
+
+func hasSearchFilter(query, filterType, filterValue string) bool {
+	for i := 0; i < len(query); i++ {
+		if query[i] == '"' {
+			if isSearchQuoteEscaped(query, i) {
+				continue
+			}
+			// A qualifier-looking string inside a quoted phrase is free text.
+			end := findSearchQuoteEnd(query, i)
+			if end < 0 {
+				return false
+			}
+			i = end
+			continue
+		}
+
+		if i > 0 && query[i-1] != '(' && !isSearchSpace(query[i-1]) {
+			continue
+		}
+		if len(query)-i <= len(filterType) || !strings.EqualFold(query[i:i+len(filterType)], filterType) || query[i+len(filterType)] != ':' {
+			continue
+		}
+
+		valueStart := i + len(filterType) + 1
+		if valueStart == len(query) {
+			continue
+		}
+		if query[valueStart] == '"' {
+			end := findSearchQuoteEnd(query, valueStart)
+			if end < 0 {
+				return false
+			}
+			if filterValue == "" && end > valueStart+1 {
+				return true
+			}
+			if filterValue != "" && strings.EqualFold(query[valueStart+1:end], filterValue) && isSearchFilterValueBoundary(query, end+1) {
+				return true
+			}
+			i = end
+			continue
+		}
+
+		if filterValue == "" {
+			if !isSearchSpace(query[valueStart]) {
+				return true
+			}
+			continue
+		}
+		valueEnd := valueStart + len(filterValue)
+		if valueEnd <= len(query) && strings.EqualFold(query[valueStart:valueEnd], filterValue) && isSearchFilterValueBoundary(query, valueEnd) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func findSearchQuoteEnd(query string, start int) int {
+	for i := start + 1; i < len(query); i++ {
+		if query[i] == '"' && !isSearchQuoteEscaped(query, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSearchQuoteEscaped(query string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && query[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
+}
+
+func isSearchFilterValueBoundary(query string, index int) bool {
+	if index == len(query) {
+		return true
+	}
+	char := query[index]
+	return !isSearchWordByte(char)
+}
+
+func isSearchSpace(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\v' || char == '\f'
+}
+
+func isSearchWordByte(char byte) bool {
+	return char == '_' ||
+		char >= 'a' && char <= 'z' ||
+		char >= 'A' && char <= 'Z' ||
+		char >= '0' && char <= '9'
 }
 
 func hasRepoFilter(query string) bool {

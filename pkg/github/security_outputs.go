@@ -10,6 +10,7 @@ import (
 
 	"github.com/github/github-mcp-server/v2/pkg/inventory"
 	"github.com/google/go-github/v92/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type GetCodeQualityFindingInput struct {
@@ -41,34 +42,37 @@ type GetSecretScanningAlertInput struct {
 }
 
 type ListCodeScanningAlertsInput struct {
-	Owner    string `json:"owner"`
-	Repo     string `json:"repo"`
-	State    string `json:"state,omitempty"`
-	Ref      string `json:"ref,omitempty"`
-	Severity string `json:"severity,omitempty"`
-	ToolName string `json:"tool_name,omitempty"`
-	Page     *int   `json:"page,omitempty"`
-	PerPage  *int   `json:"perPage,omitempty"`
+	Owner    string   `json:"owner"`
+	Repo     string   `json:"repo"`
+	State    string   `json:"state,omitempty"`
+	Ref      string   `json:"ref,omitempty"`
+	Severity string   `json:"severity,omitempty"`
+	ToolName string   `json:"tool_name,omitempty"`
+	Fields   []string `json:"fields,omitempty"`
+	Page     *int     `json:"page,omitempty"`
+	PerPage  *int     `json:"perPage,omitempty"`
 }
 
 type ListSecretScanningAlertsInput struct {
-	Owner      string `json:"owner"`
-	Repo       string `json:"repo"`
-	State      string `json:"state,omitempty"`
-	SecretType string `json:"secret_type,omitempty"`
-	Resolution string `json:"resolution,omitempty"`
-	HideSecret *bool  `json:"hide_secret,omitempty"`
-	Page       *int   `json:"page,omitempty"`
-	PerPage    *int   `json:"perPage,omitempty"`
+	Owner      string   `json:"owner"`
+	Repo       string   `json:"repo"`
+	State      string   `json:"state,omitempty"`
+	SecretType string   `json:"secret_type,omitempty"`
+	Resolution string   `json:"resolution,omitempty"`
+	HideSecret *bool    `json:"hide_secret,omitempty"`
+	Fields     []string `json:"fields,omitempty"`
+	Page       *int     `json:"page,omitempty"`
+	PerPage    *int     `json:"perPage,omitempty"`
 }
 
 type ListDependabotAlertsInput struct {
-	Owner    string `json:"owner"`
-	Repo     string `json:"repo"`
-	State    string `json:"state,omitempty"`
-	Severity string `json:"severity,omitempty"`
-	PerPage  *int   `json:"perPage,omitempty"`
-	After    string `json:"after,omitempty"`
+	Owner    string   `json:"owner"`
+	Repo     string   `json:"repo"`
+	State    string   `json:"state,omitempty"`
+	Severity string   `json:"severity,omitempty"`
+	Fields   []string `json:"fields,omitempty"`
+	PerPage  *int     `json:"perPage,omitempty"`
+	After    string   `json:"after,omitempty"`
 }
 
 type ListGlobalSecurityAdvisoriesInput struct {
@@ -230,6 +234,8 @@ type DependabotAlertOutput struct {
 	SecurityAdvisory      *DependabotAdvisoryOutput    `json:"security_advisory,omitempty"`
 	SecurityVulnerability *SecurityVulnerabilityOutput `json:"security_vulnerability,omitempty"`
 	HTMLURL               *string                      `json:"html_url,omitempty"`
+	CreatedAt             *time.Time                   `json:"created_at,omitempty" jsonschema:"Alert creation time (RFC 3339)."`
+	UpdatedAt             *time.Time                   `json:"updated_at,omitempty" jsonschema:"Alert last update time (RFC 3339)."`
 	DismissedReason       *string                      `json:"dismissed_reason,omitempty"`
 	DismissedComment      *string                      `json:"dismissed_comment,omitempty"`
 }
@@ -361,6 +367,41 @@ func mapSecurityOutputs[In, Out any](items []*In, project func(*In) *Out) []*Out
 	return outputs
 }
 
+// securityAlertsUseTypedText reports whether the request negotiates the modern
+// protocol era, where text content is replaced by the typed structured output.
+// Legacy clients receive raw API alert JSON in text content.
+func securityAlertsUseTypedText(req *mcp.CallToolRequest) bool {
+	return req != nil && inventory.ProtocolEraForVersion(req.ProtocolVersion()) == inventory.ProtocolEraModern
+}
+
+// filterSecurityAlertOutputs projects each typed alert onto the requested
+// fields. Unknown or absent fields are skipped, matching filterFields.
+func filterSecurityAlertOutputs[Out any](items []*Out, fields []string) ([]*Out, error) {
+	if len(fields) == 0 || items == nil {
+		return items, nil
+	}
+	filtered := make([]*Out, len(items))
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		picked, err := filterFields(item, fields)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(picked)
+		if err != nil {
+			return nil, err
+		}
+		projected := new(Out)
+		if err := json.Unmarshal(data, projected); err != nil {
+			return nil, err
+		}
+		filtered[i] = projected
+	}
+	return filtered, nil
+}
+
 func codeScanningAlertOutput(alert *github.Alert) *CodeScanningAlertOutput {
 	if alert == nil {
 		return nil
@@ -444,6 +485,8 @@ func dependabotAlertOutput(alert *github.DependabotAlert) *DependabotAlertOutput
 	}
 	output := &DependabotAlertOutput{
 		Number: alert.Number, State: alert.State, HTMLURL: alert.HTMLURL,
+		CreatedAt:       githubTimestampTime(alert.CreatedAt),
+		UpdatedAt:       githubTimestampTime(alert.UpdatedAt),
 		DismissedReason: alert.DismissedReason, DismissedComment: alert.DismissedComment,
 	}
 	if dependency := alert.Dependency; dependency != nil {

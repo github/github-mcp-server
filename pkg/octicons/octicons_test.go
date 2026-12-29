@@ -1,7 +1,6 @@
 package octicons
 
 import (
-	"embed"
 	"encoding/base64"
 	"io/fs"
 	"strings"
@@ -11,9 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-//go:embed icons/*.png
-var iconPNGs embed.FS
 
 func TestDataURI(t *testing.T) {
 	tests := []struct {
@@ -146,6 +142,51 @@ func TestIcons(t *testing.T) {
 func TestThemeConstants(t *testing.T) {
 	assert.Equal(t, Theme("light"), ThemeLight)
 	assert.Equal(t, Theme("dark"), ThemeDark)
+}
+
+func TestResolve(t *testing.T) {
+	original := append(Icons("repo"), mcp.Icon{Source: "https://example.com/custom.png"})
+	assert.Equal(t, original, Resolve(t.Context(), original))
+	resolved := Resolve(WithBaseURL(t.Context(), "https://example.com/icons/"), original)
+	for i, theme := range []Theme{ThemeLight, ThemeDark} {
+		filename := "repo-" + string(theme) + ".png"
+		versioned, ok := VersionedFilename(filename)
+		require.True(t, ok)
+		assert.Equal(t, "https://example.com/icons/"+versioned, resolved[i].Source)
+	}
+	assert.Equal(t, original[2], resolved[2])
+	assert.Equal(t, DataURI("repo", ThemeLight), original[0].Source)
+}
+
+func TestVersionedFilenames(t *testing.T) {
+	png, ok := LookupPNG("repo-light.png")
+	require.True(t, ok)
+	require.Len(t, png.Version, versionLength)
+
+	versioned, ok := VersionedFilename("repo-light.png")
+	require.True(t, ok)
+	assert.Equal(t, "repo-light."+png.Version+".png", versioned)
+
+	filename, version := SplitVersionedFilename(versioned)
+	assert.Equal(t, "repo-light.png", filename)
+	assert.Equal(t, png.Version, version)
+
+	for _, name := range []string{"repo-light.png", "repo-light.nothexnothexnoth.png", "repo-light.abc.png", "repo-light.txt"} {
+		filename, version := SplitVersionedFilename(name)
+		assert.Equal(t, name, filename)
+		assert.Empty(t, version)
+	}
+	_, ok = VersionedFilename("missing.png")
+	assert.False(t, ok)
+}
+
+func TestVersionsFollowContent(t *testing.T) {
+	light, ok := LookupPNG("repo-light.png")
+	require.True(t, ok)
+	dark, ok := LookupPNG("repo-dark.png")
+	require.True(t, ok)
+	assert.NotEqual(t, light.Version, dark.Version)
+	assert.NotEmpty(t, light.Data)
 }
 
 func TestEmbeddedIconsExist(t *testing.T) {
