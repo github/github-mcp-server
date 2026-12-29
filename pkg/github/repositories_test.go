@@ -701,6 +701,37 @@ func Test_GetFileContents_DisableEmbeddedResources(t *testing.T) {
 	}
 }
 
+func Test_GetFileContents_NonUTF8TextNote(t *testing.T) {
+	const note = "this file is not valid UTF-8"
+	for _, tc := range []struct {
+		name     string
+		content  []byte
+		wantNote bool
+	}{
+		{name: "UTF-8", content: []byte("café\n")},
+		{name: "UTF-8 with BOM", content: []byte("\xef\xbb\xbfcafé\n")},
+		{name: "Latin-1", content: []byte("caf\xe9\n"), wantNote: true},
+		{name: "UTF-16", content: []byte("\xff\xfeH\x00i\x00"), wantNote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _ := runRepositoryReadFixture(t, repositoryReadFixture{
+				contents: &github.RepositoryContent{
+					Type: new("file"), Path: new("data.csv"), SHA: new(gitBlobSHA(tc.content)),
+					Content:  new(base64.StdEncoding.EncodeToString(tc.content)),
+					Encoding: new("base64"), Size: new(len(tc.content)),
+				},
+			}, map[string]any{"owner": "owner", "repo": "repo", "path": "data.csv", "sha": strings.Repeat("a", 40)})
+			require.False(t, result.IsError)
+			require.Len(t, result.Content, 2)
+			message, ok := result.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+			assert.Contains(t, message.Text, "successfully downloaded text file")
+			assert.Equal(t, tc.wantNote, strings.Contains(message.Text, note))
+			assert.Equal(t, string(tc.content), getResourceResult(t, result).Text)
+		})
+	}
+}
+
 func Test_GetFileContents_LargeFileUsesUTF8ResourceURI(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	result, _ := runRepositoryReadFixture(t, repositoryReadFixture{

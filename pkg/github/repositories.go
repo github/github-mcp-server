@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
 	"github.com/github/github-mcp-server/v2/pkg/ifc"
@@ -1190,6 +1191,11 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					strings.HasSuffix(contentType, "+xml")
 
 				if isTextContent {
+					// DetectContentType also reports text in legacy encodings and
+					// UTF-16 as text, but JSON strings can't carry those bytes.
+					if !utf8.Valid(contentBytes) {
+						successNote += " Note: this file is not valid UTF-8, so some characters are shown as U+FFFD. Writing this text back would corrupt the file."
+					}
 					result := &mcp.ResourceContents{
 						URI:      resourceURI,
 						Text:     string(contentBytes),
