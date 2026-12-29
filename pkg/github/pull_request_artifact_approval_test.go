@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -58,12 +57,7 @@ func invokePullRequestArtifactWithApproval(ctx context.Context, t *testing.T, de
 }
 
 func artifactApprovalTarget(args map[string]any) string {
-	name, _ := args["name"].(string)
-	if key, ok := args["name_key"].(string); ok {
-		decoded, _ := base64.RawURLEncoding.DecodeString(key)
-		name = string(decoded)
-	}
-	return fmt.Sprintf("%s/%s#%d artifact %q", args["owner"], args["repo"], args["pull_number"], name)
+	return fmt.Sprintf("%s/%s#%d artifact #%d", args["owner"], args["repo"], args["pull_number"], args["artifact_number"])
 }
 
 func TestPullRequestArtifactDeleteApproval(t *testing.T) {
@@ -79,7 +73,7 @@ func TestPullRequestArtifactDeleteApproval(t *testing.T) {
 				case http.MethodDelete:
 					deletes++
 					assert.Equal(t, 1, prompts, "approval must precede DELETE")
-					assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/report", r.URL.Path)
+					assert.Equal(t, "/api/v3/repositories/42/pulls/12/artifacts/3", r.URL.Path)
 					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected method %s", r.Method)
@@ -93,18 +87,18 @@ func TestPullRequestArtifactDeleteApproval(t *testing.T) {
 						prompts++
 						assert.Zero(t, deletes)
 						assert.Equal(t, "form", req.Params.Mode)
-						assert.Contains(t, req.Params.Message, `o/r#12 artifact \"report\"`)
+						assert.Contains(t, req.Params.Message, `o/r#12 artifact #3`)
 						return &mcp.ElicitResult{
 							Action: action,
 							Content: map[string]any{
-								deletePullRequestArtifactConfirmationField: `o/r#12 artifact "report"`,
+								deletePullRequestArtifactConfirmationField: `o/r#12 artifact #3`,
 							},
 						}, nil
 					},
 				})
 			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 				Name:      "pull_request_artifact_write",
-				Arguments: map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "delete", "name": "report"},
+				Arguments: map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "delete", "artifact_number": 3},
 			})
 			require.NoError(t, err)
 			assert.Equal(t, 1, prompts)
@@ -112,7 +106,7 @@ func TestPullRequestArtifactDeleteApproval(t *testing.T) {
 				require.False(t, result.IsError, mustMarshalJSON(t, result))
 				assert.Equal(t, 2, lookups, "repository identity must be rechecked")
 				assert.Equal(t, 1, deletes)
-				assert.JSONEq(t, `{"deleted":{"pull_number":12,"name":"report","name_key":"cmVwb3J0","message":"artifact deleted"}}`, getTextResult(t, result).Text)
+				assert.JSONEq(t, `{"deleted":{"pull_number":12,"artifact_number":3,"message":"artifact deleted"}}`, getTextResult(t, result).Text)
 				assert.JSONEq(t, getTextResult(t, result).Text, mustMarshalJSON(t, result.StructuredContent))
 			} else {
 				require.True(t, result.IsError)
@@ -126,7 +120,7 @@ func TestPullRequestArtifactDeleteApproval(t *testing.T) {
 func TestPullRequestArtifactDeleteInvalidApproval(t *testing.T) {
 	for _, name := range []string{
 		"missing state", "tampered state", "invalid state JSON", "expired state",
-		"changed owner", "changed repo", "changed PR", "changed name", "changed operation",
+		"changed owner", "changed repo", "changed PR", "changed artifact number", "changed operation",
 		"invalid repository ID", "recreated repository", "wrong confirmation", "missing confirmation",
 		"invalid response", "lockdown after confirmation",
 	} {
@@ -146,7 +140,7 @@ func TestPullRequestArtifactDeleteInvalidApproval(t *testing.T) {
 			deps := BaseDeps{Client: client, StateSealer: sealer}
 			tool := PullRequestArtifactWrite(translations.NullTranslationHelper)
 			handler := tool.Handler(deps)
-			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "delete", "name": "report"}
+			args := map[string]any{"owner": "o", "repo": "r", "pull_number": 12, "method": "delete", "artifact_number": 3}
 			request := pullRequestArtifactApprovalRequest(args)
 			ctx := ContextWithDeps(context.Background(), deps)
 			first, err := handler(ctx, &request)
@@ -162,7 +156,7 @@ func TestPullRequestArtifactDeleteInvalidApproval(t *testing.T) {
 			require.NoError(t, json.Unmarshal(stateJSON, &state))
 			assert.Equal(t, int64(42), state.RepositoryID)
 			assert.Equal(t, 12, state.PullNumber)
-			assert.Equal(t, "report", state.Name)
+			assert.Equal(t, 3, state.ArtifactNumber)
 			assert.InDelta(t, time.Now().Add(10*time.Minute).Unix(), state.ExpiresAt, 2)
 			confirmation := &mcp.ElicitResult{
 				Action:  "accept",
@@ -175,8 +169,8 @@ func TestPullRequestArtifactDeleteInvalidApproval(t *testing.T) {
 				args["repo"] = "other"
 			case "changed PR":
 				args["pull_number"] = 13
-			case "changed name":
-				args["name"] = "other"
+			case "changed artifact number":
+				args["artifact_number"] = 4
 			case "changed operation":
 				state.Operation = "another_tool:delete"
 			case "invalid repository ID":
@@ -236,7 +230,7 @@ func TestPullRequestArtifactDeleteUnsupportedClient(t *testing.T) {
 			coordinates := PullRequestArtifactCoordinates{Owner: "o", Repo: "r", PullNumber: 12}
 			input := PullRequestArtifactWriteInput{
 				PullRequestArtifactCoordinates: coordinates,
-				Method:                         "delete", Name: "report",
+				Method:                         "delete", ArtifactNumber: 3,
 			}
 			request := pullRequestArtifactApprovalRequest(nil)
 			switch name {

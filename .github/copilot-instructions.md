@@ -243,7 +243,7 @@ after updating them, refresh its digest with
 
 - **GITHUB_PERSONAL_ACCESS_TOKEN** - Required for server operation and e2e tests
 - **GITHUB_HOST** - For GitHub Enterprise Server (prefix with `https://`)
-- **GITHUB_TOOLSETS** - Comma-separated toolset list (overrides --toolsets flag)
+- **GITHUB_TOOLSETS** - Comma-separated toolset list (overridden by the --toolsets flag)
 - **GITHUB_READ_ONLY** - Set to "1" for read-only mode
 - **UPDATE_TOOLSNAPS** - Set to "true" when running tests to update snapshots
 - **GITHUB_MCP_SERVER_E2E_TOKEN** - Token for e2e tests

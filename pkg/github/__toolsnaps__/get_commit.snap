@@ -4,7 +4,7 @@
     "readOnlyHint": true,
     "title": "Get commit details"
   },
-  "description": "Get details for a commit from a GitHub repository",
+  "description": "Get details for a commit from a GitHub repository. Changed files are paginated: when has_more_files is true, call again with page set to next_files_page to get the rest.",
   "icons": [
     {
       "mimeType": "image/png",
@@ -338,8 +338,14 @@
           "array"
         ]
       },
+      "has_more_files": {
+        "type": "boolean"
+      },
       "html_url": {
         "type": "string"
+      },
+      "next_files_page": {
+        "type": "integer"
       },
       "sha": {
         "type": "string"

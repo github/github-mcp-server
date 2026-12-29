@@ -75,6 +75,9 @@ a suggestion records the choice, and the launch context is supplied later.
 
 ## Automated review of a proposal
 
+Check that the server offers `request_copilot_review` before suggesting an automated
+review. GitHub Enterprise Server omits this tool. If it is absent, ask for a human review.
+
 `request_copilot_review` adds an automated pass to an open proposal. It is a first pass
 before a human one, not a substitute: it is good at the mechanical and the local, and
 blind to whether the change was the right idea. Never present its verdict as a review
