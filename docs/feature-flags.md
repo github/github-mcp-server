@@ -599,7 +599,7 @@ as output formatting) won't appear here.
 
 - **update_pull_request_agent_merge_enrollment** - Update Pull Request Agent Merge Enrollment
   - **OAuth Challenge Scopes**: `repo`
-  - `allowedActions`: Actions Copilot may perform: fix_ci, resolve_merge_conflicts, respond_to_copilot_code_reviews. Replaces the existing action selection. An empty array disables Agent Merge. (string[], required)
+  - `allowedActions`: Actions Copilot may perform: fix_ci, resolve_merge_conflicts, respond_to_reviewers, respond_to_copilot_code_reviews, address_ghas_comments. Replaces the existing action selection. An empty array disables Agent Merge. Some actions are in preview and may be rejected if not available to the user. (string[], required)
   - `owner`: Repository owner (username or organization) (string, required)
   - `pullNumber`: The pull request number (integer, required)
   - `repo`: Repository name (string, required)

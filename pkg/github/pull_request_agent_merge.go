@@ -22,7 +22,13 @@ import (
 
 type PullRequestAgentMergeAction string
 
-var pullRequestAgentMergeActions = []string{"fix_ci", "resolve_merge_conflicts", "respond_to_copilot_code_reviews"}
+var pullRequestAgentMergeActions = []string{
+	"fix_ci",
+	"resolve_merge_conflicts",
+	"respond_to_reviewers",
+	"respond_to_copilot_code_reviews",
+	"address_ghas_comments",
+}
 
 func (PullRequestAgentMergeAction) JSONSchema() *jsonschema.Schema {
 	return granularPullRequestEnumSchema(pullRequestAgentMergeActions)
@@ -146,7 +152,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 					"allowedActions": {
 						Type: "array", UniqueItems: true,
 						Items:       PullRequestAgentMergeAction("").JSONSchema(),
-						Description: "Actions Copilot may perform: " + strings.Join(pullRequestAgentMergeActions, ", ") + ". Replaces the existing action selection. An empty array disables Agent Merge.",
+						Description: "Actions Copilot may perform: " + strings.Join(pullRequestAgentMergeActions, ", ") + ". Replaces the existing action selection. An empty array disables Agent Merge. Some actions are in preview and may be rejected if not available to the user.",
 					},
 				},
 				Required: []string{"owner", "repo", "pullNumber", "allowedActions"},
