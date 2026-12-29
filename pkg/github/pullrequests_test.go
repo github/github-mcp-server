@@ -183,6 +183,90 @@ func Test_GetPullRequest(t *testing.T) {
 	}
 }
 
+// Test_convertToMinimalPullRequestMergeCommitSHA pins that merge_commit_sha is
+// emitted only once a PR is merged, not for an open PR's ephemeral test-merge
+// ref (#3235).
+func Test_convertToMinimalPullRequestMergeCommitSHA(t *testing.T) {
+	const sha = "f1e2d3c4b5a6978012345678901234567890abcd"
+	tests := []struct {
+		name string
+		pr   *github.PullRequest
+		want string
+	}{
+		{
+			name: "merged PR exposes the merge commit",
+			pr: &github.PullRequest{
+				State:          new("closed"),
+				Merged:         new(true),
+				MergedAt:       &github.Timestamp{Time: time.Now()},
+				MergeCommitSHA: new(sha),
+			},
+			want: sha,
+		},
+		{
+			name: "open PR withholds the ephemeral test-merge SHA",
+			pr: &github.PullRequest{
+				State:          new("open"),
+				MergeCommitSHA: new(sha),
+			},
+			want: "",
+		},
+		{
+			name: "closed-unmerged PR withholds any test-merge SHA",
+			pr: &github.PullRequest{
+				State:          new("closed"),
+				MergeCommitSHA: new(sha),
+			},
+			want: "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, convertToMinimalPullRequest(tc.pr).MergeCommitSHA)
+		})
+	}
+}
+
+func Test_GetPullRequest_MergeCommitSHA(t *testing.T) {
+	const sha = "f1e2d3c4b5a6978012345678901234567890abcd"
+	mergedAt := &github.Timestamp{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	tests := []struct {
+		name string
+		pr   *github.PullRequest
+		want string
+	}{
+		{"merged", &github.PullRequest{Number: new(42), State: new("closed"), Merged: new(true), MergedAt: mergedAt, MergeCommitSHA: new(sha)}, sha},
+		{"open", &github.PullRequest{Number: new(42), State: new("open"), MergeCommitSHA: new(sha)}, ""},
+		{"closed unmerged", &github.PullRequest{Number: new(42), State: new("closed"), MergeCommitSHA: new(sha)}, ""},
+	}
+
+	serverTool := PullRequestRead(translations.NullTranslationHelper)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := BaseDeps{
+				Client: mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+					GetReposPullsByOwnerByRepoByPullNumber: mockResponse(t, http.StatusOK, tc.pr),
+				})),
+				GQLClient:       githubv4.NewClient(githubv4mock.NewMockedHTTPClient()),
+				RepoAccessCache: stubRepoAccessCache(nil, 5*time.Minute),
+				Flags:           stubFeatureFlags(map[string]bool{}),
+			}
+			request := createMCPRequest(map[string]any{"method": "get", "owner": "owner", "repo": "repo", "pullNumber": float64(42)})
+			result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &raw))
+			if tc.want == "" {
+				assert.NotContains(t, raw, "merge_commit_sha")
+				return
+			}
+			assert.Equal(t, tc.want, raw["merge_commit_sha"])
+		})
+	}
+}
+
 func Test_UpdatePullRequest(t *testing.T) {
 	// Verify tool definition once
 	serverTool := UpdatePullRequest(translations.NullTranslationHelper)

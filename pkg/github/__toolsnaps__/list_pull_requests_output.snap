@@ -164,6 +164,13 @@
             "array"
           ]
         },
+        "merge_commit_sha": {
+          "description": "SHA of the merge commit, set only for merged pull requests.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
         "mergeable_state": {
           "type": [
             "null",

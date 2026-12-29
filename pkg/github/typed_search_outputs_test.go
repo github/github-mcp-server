@@ -368,6 +368,9 @@ func TestTypedProjectedReadOutputsRespectFieldSelection(t *testing.T) {
 		Number: 42, Title: "A title", Body: "A body", State: "open", HTMLURL: "https://example.test/pr/42",
 	}}, []string{"title"})
 	assert.JSONEq(t, `[{"title":"A title"}]`, mustMarshalJSON(t, pullRequests))
+
+	merged := structuredListPullRequestsOutput([]MinimalPullRequest{{Number: 42, MergeCommitSHA: "abc123"}}, []string{"merge_commit_sha"})
+	assert.JSONEq(t, `[{"merge_commit_sha":"abc123"}]`, mustMarshalJSON(t, merged))
 }
 
 func TestNormalizeTypedReadArgumentsPreservesLegacyValues(t *testing.T) {
