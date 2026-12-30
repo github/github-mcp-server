@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	ghErrors "github.com/github/github-mcp-server/v2/pkg/errors"
@@ -22,16 +21,8 @@ import (
 
 type PullRequestAgentMergeAction string
 
-var pullRequestAgentMergeActions = []string{
-	"fix_ci",
-	"resolve_merge_conflicts",
-	"respond_to_reviewers",
-	"respond_to_copilot_code_reviews",
-	"address_ghas_comments",
-}
-
 func (PullRequestAgentMergeAction) JSONSchema() *jsonschema.Schema {
-	return granularPullRequestEnumSchema(pullRequestAgentMergeActions)
+	return granularPullRequestEnumSchema([]string{"fix_ci", "resolve_merge_conflicts"})
 }
 
 type UpdatePullRequestAgentMergeEnrollmentInput struct {
@@ -152,7 +143,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 					"allowedActions": {
 						Type: "array", UniqueItems: true,
 						Items:       PullRequestAgentMergeAction("").JSONSchema(),
-						Description: "Actions Copilot may perform: " + strings.Join(pullRequestAgentMergeActions, ", ") + ". Replaces the existing action selection. An empty array disables Agent Merge. Some actions are in preview and may be rejected if not available to the user.",
+						Description: "Actions Copilot may perform: fix_ci and/or resolve_merge_conflicts. Replaces the existing action selection. An empty array disables Agent Merge.",
 					},
 				},
 				Required: []string{"owner", "repo", "pullNumber", "allowedActions"},
@@ -168,7 +159,7 @@ func GranularUpdatePullRequestAgentMergeEnrollment(t translations.TranslationHel
 			}
 			seen := make(map[PullRequestAgentMergeAction]bool, len(input.AllowedActions))
 			for _, action := range input.AllowedActions {
-				if !slices.Contains(pullRequestAgentMergeActions, string(action)) {
+				if action != "fix_ci" && action != "resolve_merge_conflicts" {
 					return utils.NewToolResultError(fmt.Sprintf("unsupported Agent Merge action: %q", action)), nil, nil
 				}
 				if seen[action] {
