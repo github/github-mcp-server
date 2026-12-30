@@ -619,6 +619,16 @@ as output formatting) won't appear here.
   - `repo`: Repository name (string, required)
   - `title`: The new title for the pull request (string, required)
 
+### `actions_granular`
+
+- **run_actions_workflow** - Run Actions Workflow
+  - **OAuth Challenge Scopes**: `repo`
+  - `inputs`: Inputs defined by the workflow's workflow_dispatch trigger. Omitted inputs use the workflow's defaults. (object, optional)
+  - `owner`: Repository owner (username or organization) (string, required)
+  - `ref`: The branch or tag name to run the workflow on (string, required)
+  - `repo`: Repository name (string, required)
+  - `workflow_id`: The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml) (string, required)
+
 ### `issue_dependencies`
 
 - **issue_dependency_read** - Read issue dependencies

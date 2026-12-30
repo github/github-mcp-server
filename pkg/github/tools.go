@@ -169,6 +169,9 @@ var (
 	// When active, consolidated tools are replaced by single-purpose granular tools.
 	FeatureFlagIssuesGranular       = "issues_granular"
 	FeatureFlagPullRequestsGranular = "pull_requests_granular"
+	// FeatureFlagActionsGranular adds single-purpose Actions tools alongside
+	// actions_run_trigger rather than replacing it.
+	FeatureFlagActionsGranular = "actions_granular"
 )
 
 // HeaderAllowedFeatureFlags returns the feature flags that clients may enable
@@ -434,6 +437,9 @@ func AllTools(t translations.TranslationHelperFunc, opts ...ToolOption) []invent
 		GranularUnhidePullRequestReviewComment(t),
 		GranularHidePullRequestReview(t),
 		GranularUnhidePullRequestReview(t),
+
+		// Granular Actions tools (feature-flagged, added alongside actions_run_trigger)
+		GranularRunActionsWorkflow(t),
 	})
 }
 
