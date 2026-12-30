@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1109,7 +1110,6 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				if fallbackUsed {
 					successNote = fmt.Sprintf(" Note: the provided ref '%s' does not exist, default branch '%s' was used instead.", originalRef, rawOpts.Ref)
 				}
-				const maxContentSize = 1024 * 1024 // 1MB
 
 				read, respInspect, err := inspectRepositoryFile(ctx, client, owner, repo, ref, path, fileContent)
 				if err != nil {
@@ -1152,8 +1152,25 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 				}
 
-				// For files >= 1MB, return a ResourceLink instead of content
-				if fileSize >= maxContentSize {
+				// Detect content type from the actual content bytes,
+				// mirroring the original approach of using the Content-Type header
+				// from the raw API response.
+				contentBytes := read.Content
+				contentType := http.DetectContentType(contentBytes)
+
+				// Determine if content is text or binary based on detected content type
+				isTextContent := strings.HasPrefix(contentType, "text/") ||
+					contentType == "application/json" ||
+					contentType == "application/xml" ||
+					strings.HasSuffix(contentType, "+json") ||
+					strings.HasSuffix(contentType, "+xml")
+
+				linkOnly := fileSize >= maxInlineFileSize
+				if !linkOnly && inventory.UsesStructuredOutput(ctx) {
+					plainText := isTextContent && deps.IsFeatureEnabled(ctx, FeatureFlagDisableEmbeddedResources)
+					linkOnly = exceedsStructuredFileBudget(contentBytes, isTextContent, plainText)
+				}
+				if linkOnly {
 					size := int64(fileSize)
 					resourceLink := &mcp.ResourceLink{
 						URI:   resourceURI,
@@ -1175,19 +1192,6 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				if !read.ContentAvailable {
 					return utils.NewToolResultError("failed to inspect repository file: content unavailable"), nil, nil
 				}
-
-				// Detect content type from the actual content bytes,
-				// mirroring the original approach of using the Content-Type header
-				// from the raw API response.
-				contentBytes := read.Content
-				contentType := http.DetectContentType(contentBytes)
-
-				// Determine if content is text or binary based on detected content type
-				isTextContent := strings.HasPrefix(contentType, "text/") ||
-					contentType == "application/json" ||
-					contentType == "application/xml" ||
-					strings.HasSuffix(contentType, "+json") ||
-					strings.HasSuffix(contentType, "+xml")
 
 				if isTextContent {
 					result := &mcp.ResourceContents{
@@ -1243,6 +1247,33 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 		},
 		normalizeRepositoryFieldsArguments,
 	)
+}
+
+const maxInlineFileSize = 1 << 20
+
+// Modern results carry the file in both content and structuredContent. Leave
+// room for the resource URI, metadata and JSON-RPC envelope in a 1 MiB event.
+func exceedsStructuredFileBudget(data []byte, isText, plainText bool) bool {
+	const budget = maxInlineFileSize - 8*1024
+	if !isText {
+		return 2*base64.StdEncoding.EncodedLen(len(data)) > budget
+	}
+	if len(data) > budget/2 {
+		return true
+	}
+	// A byte can expand to six bytes in JSON and seven when nested in
+	// another JSON string. Skip marshaling small files in either mode.
+	if len(data) <= budget/(6+7) {
+		return false
+	}
+	encoded, _ := json.Marshal(string(data))
+	size := 2 * len(encoded)
+	if plainText {
+		// With only text blocks, the server sends the structured JSON as
+		// text too, escaping its quotes and backslashes a second time.
+		size += bytes.Count(encoded, []byte{'"'}) + bytes.Count(encoded, []byte{'\\'})
+	}
+	return size > budget
 }
 
 // fileContentResult returns file contents as an embedded resource, or as plain

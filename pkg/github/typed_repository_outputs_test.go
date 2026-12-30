@@ -594,3 +594,75 @@ func TestRepositoryPaginationCompatibility(t *testing.T) {
 		assert.True(t, input.StartLine != nil || input.EndLine != nil || input.PerPage != nil, "blame preserves explicit zero for validation")
 	}
 }
+
+func TestGetFileContentsInlineBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      string
+		plainText bool
+		wantLink  bool
+	}{
+		{"fits", strings.Repeat("a", 500<<10), false, false},
+		{"envelope", strings.Repeat("a", (512<<10)-1), false, true},
+		{"large text", strings.Repeat("a", 600<<10), false, true},
+		{"escaped text", strings.Repeat("abcd\n", 100000), false, true},
+		{"binary", strings.Repeat("\x00", 400<<10), false, true},
+		{"plain text", strings.Repeat("x\n", 160000), true, true},
+		{"plain text fits", strings.Repeat("x\n", 140000), true, false},
+	} {
+		for _, version := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
+			t.Run(tc.name+"/"+version, func(t *testing.T) {
+				file := &github.RepositoryContent{
+					Type:        new("file"),
+					Name:        new("file"),
+					SHA:         new(gitBlobSHA([]byte(tc.data))),
+					Size:        new(len(tc.data)),
+					Encoding:    new("base64"),
+					Content:     new(base64.StdEncoding.EncodeToString([]byte(tc.data))),
+					DownloadURL: new("https://example.com/file"),
+				}
+				client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+					GetReposContentsByOwnerByRepoByPath: mockResponse(t, http.StatusOK, file),
+				}))
+				deps := BaseDeps{Client: client}
+				if tc.plainText {
+					deps.featureChecker = featureCheckerFor(FeatureFlagDisableEmbeddedResources)
+				}
+				server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+				server.AddReceivingMiddleware(InjectDepsMiddleware(deps))
+				tool := GetFileContents(translations.NullTranslationHelper)
+				tool.RegisterFunc(server, deps)
+				session := connectCommentVisibilityClient(t, server, version)
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: tool.Tool.Name,
+					Arguments: map[string]any{
+						"owner": "owner", "repo": "repo", "path": "file", "sha": strings.Repeat("a", 40),
+					},
+				})
+				require.NoError(t, err)
+				require.False(t, result.IsError)
+				modern := version == inventory.ProtocolVersionMultiRoundTrip
+				assert.Equal(t, modern, result.StructuredContent != nil)
+				assert.Less(t, len(mustMarshalJSON(t, result)), 1<<20)
+				switch {
+				case modern && tc.wantLink:
+					require.Len(t, result.Content, 2)
+					link, ok := result.Content[1].(*mcp.ResourceLink)
+					require.True(t, ok)
+					require.NotNil(t, link.Size)
+					assert.Equal(t, int64(len(tc.data)), *link.Size)
+					assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, file.GetDownloadURL())
+				case modern && tc.plainText:
+					require.Len(t, result.Content, 1)
+					assert.IsType(t, &mcp.TextContent{}, result.Content[0])
+				case tc.plainText:
+					require.Len(t, result.Content, 2)
+					assert.IsType(t, &mcp.TextContent{}, result.Content[1])
+				default:
+					require.Len(t, result.Content, 2)
+					assert.IsType(t, &mcp.EmbeddedResource{}, result.Content[1])
+				}
+			})
+		}
+	}
+}

@@ -24,6 +24,7 @@ type typedToolRegistrationSet struct {
 }
 
 type typedCallState struct {
+	structured             bool
 	toolName               string
 	handlerCalled          bool
 	hasOutput              bool
@@ -222,6 +223,7 @@ func typedOutputMiddleware(registrationSet *typedToolRegistrationSet) mcp.Middle
 						ctx = context.WithValue(ctx, inputNormalizationContextKey{}, req.Params.Name)
 					}
 
+					state.structured = registration.hasTypedOutput && era == ProtocolEraModern
 					state.sdkCalled = true
 					result, err := next(ctx, method, request)
 					if err != nil {
@@ -426,6 +428,13 @@ func markPreflightRun(ctx context.Context, toolName string) context.Context {
 func inputAlreadyNormalized(ctx context.Context, toolName string) bool {
 	name, ok := ctx.Value(inputNormalizationContextKey{}).(string)
 	return ok && name == toolName
+}
+
+// UsesStructuredOutput reports whether this call will return a structured
+// output alongside the handler's content.
+func UsesStructuredOutput(ctx context.Context) bool {
+	state, ok := ctx.Value(typedCallStateKey{}).(*typedCallState)
+	return ok && state.structured
 }
 
 // PreserveToolHandlerContent marks a typed call's handler content as

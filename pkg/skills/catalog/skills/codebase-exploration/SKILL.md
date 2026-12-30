@@ -97,5 +97,6 @@ quietly becomes an audit, or that reads far more than was asked for.
   usually is the answer.
 - **The repository is empty or has no default branch** — report that rather than an
   empty layout, which reads as "nothing relevant here".
-- **A file is too large to return** — say so and work from the tree, the search matches
-  and the commit history instead of pretending it was read.
+- **A file is too large to return** — `get_file_contents` can return a resource link
+  even for a file under 1 MiB when the encoded response would be too large. Say the
+  file wasn't read and work from the tree, search matches and commit history.
