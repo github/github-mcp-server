@@ -78,6 +78,7 @@ var AllowedFeatureFlags = []string{
 	FeatureFlagIFCLabels,
 	FeatureFlagIssuesGranular,
 	FeatureFlagPullRequestsGranular,
+	FeatureFlagActionsGranular,
 	FeatureFlagIssueDependencies,
 	FeatureFlagIssueArtifacts,
 	FeatureFlagPullRequestArtifacts,
@@ -132,6 +133,7 @@ var (
 	issuesConsolidatedFeatureRule   = featureDisabledRule(FeatureFlagIssuesGranular)
 	pullRequestsGranularFeatureRule = featureEnabledRule(FeatureFlagPullRequestsGranular)
 	pullRequestsConsolidatedRule    = featureDisabledRule(FeatureFlagPullRequestsGranular)
+	actionsGranularFeatureRule      = featureEnabledRule(FeatureFlagActionsGranular)
 )
 
 // ResolveFeatureFlags computes the effective set of enabled feature flags by:

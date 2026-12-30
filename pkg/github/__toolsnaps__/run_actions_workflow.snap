@@ -1,0 +1,78 @@
+{
+  "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": false,
+    "title": "Run Actions Workflow"
+  },
+  "description": "Run a GitHub Actions workflow by creating a workflow_dispatch event. The workflow must be configured with the workflow_dispatch trigger.",
+  "inputSchema": {
+    "properties": {
+      "inputs": {
+        "description": "Inputs defined by the workflow's workflow_dispatch trigger. Omitted inputs use the workflow's defaults.",
+        "properties": {},
+        "type": "object"
+      },
+      "owner": {
+        "description": "Repository owner (username or organization)",
+        "type": "string"
+      },
+      "ref": {
+        "description": "The branch or tag name to run the workflow on",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name",
+        "type": "string"
+      },
+      "workflow_id": {
+        "description": "The workflow ID (numeric) or workflow file name (e.g., main.yml, ci.yaml)",
+        "type": "string"
+      }
+    },
+    "required": [
+      "owner",
+      "repo",
+      "workflow_id",
+      "ref"
+    ],
+    "type": "object"
+  },
+  "name": "run_actions_workflow",
+  "outputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "html_url": {
+        "description": "Browser URL.",
+        "type": [
+          "null",
+          "string"
+        ]
+      },
+      "ref": {
+        "type": "string"
+      },
+      "run_url": {
+        "type": [
+          "null",
+          "string"
+        ]
+      },
+      "workflow_id": {
+        "type": "string"
+      },
+      "workflow_run_id": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "required": [
+      "workflow_id",
+      "ref"
+    ],
+    "type": "object"
+  }
+}

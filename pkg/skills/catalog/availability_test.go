@@ -38,6 +38,7 @@ var toolCoverageExemptions = map[string]string{
 	"remove_issue_reaction":                       "Reactions are optional social signals, not a workflow in the current skills.",
 	"remove_pull_request_review_comment_reaction": "Reactions are optional social signals, not a workflow in the current skills.",
 	"repository_ruleset_read":                     "Repository governance configuration is a distinct workflow not covered by the current catalog.",
+	"run_actions_workflow":                        "Starting workflows on demand is not a current skill; workflow-failure-triage reruns runs with actions_run_trigger.",
 	"ui_get":                                      "This is an app-only UI support tool, not an agent workflow.",
 	"unhide_issue_comment":                        "Comment moderation is outside the current issue authoring and backlog workflows.",
 	"unhide_pull_request_review":                  "Review moderation is outside the current pull-request authoring and review workflows.",

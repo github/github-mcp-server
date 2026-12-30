@@ -66,6 +66,7 @@ func TestGranularToolSnaps(t *testing.T) {
 		GranularUnhidePullRequestReviewComment,
 		GranularHidePullRequestReview,
 		GranularUnhidePullRequestReview,
+		GranularRunActionsWorkflow,
 	}
 
 	for _, constructor := range toolConstructors {
@@ -161,6 +162,136 @@ func TestPullRequestsGranularToolset(t *testing.T) {
 			assert.Contains(t, tool.FeatureRule.Features(), inventory.FeatureFlag(FeatureFlagPullRequestsGranular), "tool %s", tool.Tool.Name)
 		}
 	})
+}
+
+// --- Actions granular tool tests ---
+
+func TestActionsGranularToolset(t *testing.T) {
+	tools := granularToolsForToolset(ToolsetMetadataActions.ID, FeatureFlagActionsGranular)
+
+	toolNames := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		toolNames = append(toolNames, tool.Tool.Name)
+	}
+	assert.ElementsMatch(t, []string{"run_actions_workflow"}, toolNames)
+
+	// The flag is additive: the consolidated tool must stay available with it on.
+	for _, tool := range AllTools(translations.NullTranslationHelper) {
+		if tool.Tool.Name == "actions_run_trigger" {
+			assert.True(t, tool.FeatureRule.Enabled(func(feature inventory.FeatureFlag) bool {
+				return feature == inventory.FeatureFlag(FeatureFlagActionsGranular)
+			}))
+		}
+	}
+}
+
+func TestGranularRunActionsWorkflow(t *testing.T) {
+	runDetails := &gogithub.WorkflowDispatchRunDetails{
+		WorkflowRunID: new(int64(987)),
+		RunURL:        new("https://api.github.com/repos/owner/repo/actions/runs/987"),
+		HTMLURL:       new("https://github.com/owner/repo/actions/runs/987"),
+	}
+
+	tests := []struct {
+		name           string
+		handler        http.HandlerFunc
+		requestArgs    map[string]any
+		expectedResult map[string]any
+		expectedErrMsg string
+	}{
+		{
+			name: "dispatches by file name with inputs and returns run details",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/actions/workflows/deploy.yml/dispatches", r.URL.Path)
+				expectRequestBody(t, map[string]any{
+					"ref":                "main",
+					"inputs":             map[string]any{"environment": "staging"},
+					"return_run_details": true,
+				}).andThen(mockResponse(t, http.StatusOK, runDetails))(w, r)
+			},
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"workflow_id": "deploy.yml",
+				"ref":         "main",
+				"inputs":      map[string]any{"environment": "staging"},
+			},
+			expectedResult: map[string]any{
+				"workflow_id":     "deploy.yml",
+				"ref":             "main",
+				"workflow_run_id": float64(987),
+				"run_url":         "https://api.github.com/repos/owner/repo/actions/runs/987",
+				"html_url":        "https://github.com/owner/repo/actions/runs/987",
+			},
+		},
+		{
+			name: "dispatches by numeric ID on a server without run details",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/actions/workflows/12345/dispatches", r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
+			},
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"workflow_id": "12345",
+				"ref":         "v1.2.3",
+			},
+			expectedResult: map[string]any{
+				"workflow_id": "12345",
+				"ref":         "v1.2.3",
+			},
+		},
+		{
+			name: "surfaces API errors",
+			handler: mockResponse(t, http.StatusUnprocessableEntity, map[string]string{
+				"message": "Workflow does not have 'workflow_dispatch' trigger",
+			}),
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"workflow_id": "ci.yml",
+				"ref":         "main",
+			},
+			expectedErrMsg: "Workflow does not have 'workflow_dispatch' trigger",
+		},
+		{
+			name: "requires ref",
+			requestArgs: map[string]any{
+				"owner":       "owner",
+				"repo":        "repo",
+				"workflow_id": "ci.yml",
+			},
+			expectedErrMsg: "missing required parameter: ref",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers := map[string]http.HandlerFunc{}
+			if tc.handler != nil {
+				handlers[PostReposActionsWorkflowsDispatchesByOwnerByRepoByWorkflowID] = tc.handler
+			}
+			deps := BaseDeps{Client: mustNewGHClient(t, MockHTTPClientWithHandlers(handlers))}
+			serverTool := GranularRunActionsWorkflow(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+
+			request := createMCPRequest(tc.requestArgs)
+			result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+			require.NoError(t, err)
+
+			textContent := getTextResult(t, result)
+			if tc.expectedErrMsg != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, textContent.Text, tc.expectedErrMsg)
+				return
+			}
+			require.False(t, result.IsError)
+
+			var response map[string]any
+			require.NoError(t, json.Unmarshal([]byte(textContent.Text), &response))
+			assert.Equal(t, tc.expectedResult, response)
+		})
+	}
 }
 
 // --- Issue granular tool handler tests ---
