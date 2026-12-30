@@ -379,7 +379,7 @@ func resolveRepositorySymlinkTarget(linkPath, target string) string {
 // It's used when GetContents fails or returns unexpected results.
 func matchFiles(ctx context.Context, client *github.Client, owner, repo, ref, path string, rawOpts *raw.ContentOpts, rawAPIResponseCode int) (*mcp.CallToolResult, any, error) {
 	// Step 1: Get Git Tree recursively
-	tree, response, err := client.Git.GetTree(ctx, owner, repo, ref, true)
+	tree, response, err := client.Git.GetTree(ctx, owner, repo, escapeGitTreeish(ref), true)
 	if err != nil {
 		return ghErrors.NewGitHubAPIErrorResponse(ctx,
 			"failed to get git tree",
