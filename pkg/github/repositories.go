@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1109,7 +1110,6 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 				if fallbackUsed {
 					successNote = fmt.Sprintf(" Note: the provided ref '%s' does not exist, default branch '%s' was used instead.", originalRef, rawOpts.Ref)
 				}
-				const maxContentSize = 1024 * 1024 // 1MB
 
 				read, respInspect, err := inspectRepositoryFile(ctx, client, owner, repo, ref, path, fileContent)
 				if err != nil {
@@ -1152,8 +1152,7 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 				}
 
-				// For files >= 1MB, return a ResourceLink instead of content
-				if fileSize >= maxContentSize {
+				linkResult := func() (*mcp.CallToolResult, *RepositoryContentsOutput, error) {
 					size := int64(fileSize)
 					resourceLink := &mcp.ResourceLink{
 						URI:   resourceURI,
@@ -1172,6 +1171,9 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 						resourceLink)))
 				}
 
+				if fileSize >= maxInlineFileSize {
+					return linkResult()
+				}
 				if !read.ContentAvailable {
 					return utils.NewToolResultError("failed to inspect repository file: content unavailable"), nil, nil
 				}
@@ -1189,24 +1191,22 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 					strings.HasSuffix(contentType, "+json") ||
 					strings.HasSuffix(contentType, "+xml")
 
+				result := &mcp.ResourceContents{URI: resourceURI, MIMEType: contentType}
+				kind := "binary"
 				if isTextContent {
-					result := &mcp.ResourceContents{
-						URI:      resourceURI,
-						Text:     string(contentBytes),
-						MIMEType: contentType,
-					}
-					message := fmt.Sprintf("successfully downloaded text file (SHA: %s)%s", fileSHA, successNote)
-					message = repositoryReadMessage(read, message, successNote)
-					return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
+					result.Text = string(contentBytes)
+					kind = "text"
+				} else {
+					result.Blob = contentBytes
 				}
-
-				result := &mcp.ResourceContents{
-					URI:      resourceURI,
-					Blob:     contentBytes,
-					MIMEType: contentType,
-				}
-				message := fmt.Sprintf("successfully downloaded binary file (SHA: %s)%s", fileSHA, successNote)
+				message := fmt.Sprintf("successfully downloaded %s file (SHA: %s)%s", kind, fileSHA, successNote)
 				message = repositoryReadMessage(read, message, successNote)
+				if inventory.UsesStructuredOutput(ctx) {
+					plainText := isTextContent && deps.IsFeatureEnabled(ctx, FeatureFlagDisableEmbeddedResources)
+					if exceedsStructuredFileBudget(result, message, plainText) {
+						return linkResult()
+					}
+				}
 				return repositoryContentResult(attachIFC(fileContentResult(ctx, deps, message, result)))
 			} else if dirContent != nil {
 				// file content or file SHA is nil which means it's a directory
@@ -1243,6 +1243,45 @@ func getFileContents(t translations.TranslationHelperFunc, downloadTransport htt
 		},
 		normalizeRepositoryFieldsArguments,
 	)
+}
+
+const maxInlineFileSize = 1 << 20
+
+// Modern results carry the file in both content and structuredContent. Count
+// the encoded variable fields and leave room for the JSON keys and RPC framing.
+func exceedsStructuredFileBudget(file *mcp.ResourceContents, message string, plainText bool) bool {
+	const budget = maxInlineFileSize - 4*1024
+	bodySize := len(file.Text) + len(file.Blob)
+	if bodySize > budget/2 {
+		return true
+	}
+	// A byte can expand to six bytes in JSON and seven when nested in
+	// another JSON string. Skip marshaling when even that worst case fits.
+	if bodySize+len(file.URI)+len(file.MIMEType)+len(message) <= budget/(6+7) {
+		return false
+	}
+
+	size := structuredStringSize(message, plainText)
+	if plainText {
+		// The typed text blocks contain the message and body only.
+		return size+structuredStringSize(file.Text, true) > budget
+	}
+	size += structuredStringSize(file.URI, false) + structuredStringSize(file.MIMEType, false)
+	if file.Blob != nil {
+		return size+2*base64.StdEncoding.EncodedLen(len(file.Blob)) > budget
+	}
+	return size+structuredStringSize(file.Text, false) > budget
+}
+
+func structuredStringSize(value string, nested bool) int {
+	encoded, _ := json.Marshal(value)
+	size := 2 * len(encoded)
+	if nested {
+		// When all blocks are text, content is a JSON string containing
+		// structuredContent, so quotes and backslashes are escaped again.
+		size += bytes.Count(encoded, []byte{'"'}) + bytes.Count(encoded, []byte{'\\'})
+	}
+	return size
 }
 
 // fileContentResult returns file contents as an embedded resource, or as plain
