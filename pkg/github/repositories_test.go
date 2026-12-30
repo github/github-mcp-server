@@ -607,6 +607,32 @@ func Test_GetFileContents_UsesUTF8ResourceURI(t *testing.T) {
 	require.Equal(t, "repo://owner/repo/sha/"+sha+"/contents/test/%C3%9Efoo.go", resource.URI)
 }
 
+func Test_GetFileContents_PathSearchEscapesSHA(t *testing.T) {
+	// The repository has a branch "release", but no "release#2".
+	client := mustNewGHClient(t, MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/owner/repo/git/trees/release" {
+			mockResponse(t, http.StatusOK, &github.Tree{Entries: []*github.TreeEntry{{
+				Path: new("docs/guide.md"),
+				Type: new("blob"),
+			}}})(w, r)
+			return
+		}
+		mockResponse(t, http.StatusNotFound, `{"message": "Not Found"}`)(w, r)
+	}))
+	deps := BaseDeps{Client: client}
+	request := createMCPRequest(map[string]any{
+		"owner": "owner",
+		"repo":  "repo",
+		"path":  "guide.md",
+		"sha":   "release#2",
+	})
+
+	toolDef := GetFileContents(translations.NullTranslationHelper)
+	result, err := toolDef.Handler(deps)(ContextWithDeps(t.Context(), deps), &request)
+	require.NoError(t, err)
+	assert.Contains(t, getErrorResult(t, result).Text, "/git/trees/release%232?recursive=1")
+}
+
 func Test_GetFileContents_DisableEmbeddedResources(t *testing.T) {
 	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 	binBytes := []byte{0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00}

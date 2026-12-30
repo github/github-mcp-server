@@ -175,3 +175,28 @@ func Test_GetRepositoryTree(t *testing.T) {
 		})
 	}
 }
+
+func Test_GetRepositoryTree_RefEscaping(t *testing.T) {
+	toolDef := GetRepositoryTree(translations.NullTranslationHelper)
+
+	for _, ref := range []string{"fix/issue#123", "release/100%", "docs/%2F"} {
+		t.Run(ref, func(t *testing.T) {
+			client := mustNewGHClient(t, MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/git/trees/"+ref, r.URL.Path)
+				assert.Equal(t, "1", r.URL.Query().Get("recursive"))
+				mockResponse(t, http.StatusOK, &github.Tree{SHA: new("abc123"), Truncated: new(false)})(w, r)
+			}))
+			deps := BaseDeps{Client: client}
+			request := createMCPRequest(map[string]any{
+				"owner":     "owner",
+				"repo":      "repo",
+				"tree_sha":  ref,
+				"recursive": true,
+			})
+
+			result, err := toolDef.Handler(deps)(ContextWithDeps(t.Context(), deps), &request)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+		})
+	}
+}
