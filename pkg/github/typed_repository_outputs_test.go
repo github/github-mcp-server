@@ -596,19 +596,23 @@ func TestRepositoryPaginationCompatibility(t *testing.T) {
 }
 
 func TestGetFileContentsInlineBudget(t *testing.T) {
+	longPath := strings.Repeat(strings.Repeat("é", 100)+"/", 10) + "file"
 	for _, tc := range []struct {
 		name      string
+		path      string
 		data      string
 		plainText bool
 		wantLink  bool
 	}{
-		{"fits", strings.Repeat("a", 500<<10), false, false},
-		{"envelope", strings.Repeat("a", (512<<10)-1), false, true},
-		{"large text", strings.Repeat("a", 600<<10), false, true},
-		{"escaped text", strings.Repeat("abcd\n", 100000), false, true},
-		{"binary", strings.Repeat("\x00", 400<<10), false, true},
-		{"plain text", strings.Repeat("x\n", 160000), true, true},
-		{"plain text fits", strings.Repeat("x\n", 140000), true, false},
+		{"fits", "file", strings.Repeat("a", 500<<10), false, false},
+		{"near limit", "file", strings.Repeat("a", 520190), false, false},
+		{"long UTF-8 path", longPath, strings.Repeat("a", 520190), false, true},
+		{"envelope", "file", strings.Repeat("a", (512<<10)-1), false, true},
+		{"large text", "file", strings.Repeat("a", 600<<10), false, true},
+		{"escaped text", "file", strings.Repeat("abcd\n", 100000), false, true},
+		{"binary", "file", strings.Repeat("\x00", 400<<10), false, true},
+		{"plain text", "file", strings.Repeat("x\n", 160000), true, true},
+		{"plain text fits", "file", strings.Repeat("x\n", 140000), true, false},
 	} {
 		for _, version := range []string{"2025-11-25", inventory.ProtocolVersionMultiRoundTrip} {
 			t.Run(tc.name+"/"+version, func(t *testing.T) {
@@ -622,7 +626,7 @@ func TestGetFileContentsInlineBudget(t *testing.T) {
 					DownloadURL: new("https://example.com/file"),
 				}
 				client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
-					GetReposContentsByOwnerByRepoByPath: mockResponse(t, http.StatusOK, file),
+					"GET /repos/{owner}/{repo}/contents/{path:.*}": mockResponse(t, http.StatusOK, file),
 				}))
 				deps := BaseDeps{Client: client}
 				if tc.plainText {
@@ -636,11 +640,11 @@ func TestGetFileContentsInlineBudget(t *testing.T) {
 				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
 					Name: tool.Tool.Name,
 					Arguments: map[string]any{
-						"owner": "owner", "repo": "repo", "path": "file", "sha": strings.Repeat("a", 40),
+						"owner": "owner", "repo": "repo", "path": tc.path, "sha": strings.Repeat("a", 40),
 					},
 				})
 				require.NoError(t, err)
-				require.False(t, result.IsError)
+				require.False(t, result.IsError, "%v", result.Content)
 				modern := version == inventory.ProtocolVersionMultiRoundTrip
 				assert.Equal(t, modern, result.StructuredContent != nil)
 				assert.Less(t, len(mustMarshalJSON(t, result)), 1<<20)
