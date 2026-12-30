@@ -2354,7 +2354,7 @@ func GetReleaseByTag(t translations.TranslationHelperFunc) inventory.ServerTool 
 				return nil, nil, fmt.Errorf("failed to get GitHub client: %w", err)
 			}
 
-			release, resp, err := client.Repositories.GetReleaseByTag(ctx, owner, repo, tag)
+			release, resp, err := client.Repositories.GetReleaseByTag(ctx, owner, repo, escapeGitTreeish(tag))
 			if err != nil {
 				return ghErrors.NewGitHubAPIErrorResponse(ctx,
 					fmt.Sprintf("failed to get release by tag: %s", tag),

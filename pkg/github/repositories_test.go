@@ -5394,6 +5394,27 @@ func Test_GetReleaseByTag(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("release tag with a literal percent sign", func(t *testing.T) {
+		const tag = "v1.0.0%rc1"
+		release := &github.RepositoryRelease{ID: 2, TagName: tag}
+		client := mustNewGHClient(t, NewMockedHTTPClient(
+			WithRequestMatchHandler(GetReposReleasesTagsByOwnerByRepoByTag, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/owner/repo/releases/tags/v1.0.0%25rc1", r.URL.EscapedPath())
+				mockResponse(t, http.StatusOK, release)(w, r)
+			})),
+		))
+		deps := BaseDeps{Client: client}
+		request := createMCPRequest(map[string]any{"owner": "owner", "repo": "repo", "tag": tag})
+		result, err := serverTool.Handler(deps)(ContextWithDeps(context.Background(), deps), &request)
+		require.NoError(t, err)
+		text := getTextResult(t, result).Text
+		require.False(t, result.IsError, "%s", text)
+		var returnedRelease github.RepositoryRelease
+		require.NoError(t, json.Unmarshal([]byte(text), &returnedRelease))
+		assert.Equal(t, release.ID, returnedRelease.ID)
+		assert.Equal(t, tag, returnedRelease.TagName)
+	})
 }
 
 // Test_GetReleaseByTag_IFC_FeatureFlag verifies the IFC label on
