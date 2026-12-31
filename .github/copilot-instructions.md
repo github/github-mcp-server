@@ -240,7 +240,7 @@ after updating them, refresh its digest with
 
 ## Environment Variables
 
-- **GITHUB_PERSONAL_ACCESS_TOKEN** - Required for server operation and e2e tests
+- **GITHUB_PERSONAL_ACCESS_TOKEN** - Personal-token authentication for stdio; GitHub App authentication or OAuth via `--oauth-client-id` are alternatives. E2E tests read `GITHUB_MCP_SERVER_E2E_TOKEN`.
 - **GITHUB_HOST** - For GitHub Enterprise Server (prefix with `https://`)
 - **GITHUB_TOOLSETS** - Comma-separated toolset list (overridden by the --toolsets flag)
 - **GITHUB_READ_ONLY** - Set to "1" for read-only mode
