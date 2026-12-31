@@ -644,6 +644,7 @@ func TestStaticConfigEnforcement(t *testing.T) {
 			staticTools, staticResources, staticPrompts, err := buildStaticInventoryFromTools(tt.config, tools)
 			require.NoError(t, err)
 			hasStatic := hasStaticConfig(tt.config)
+			hasStaticSelection := hasStaticToolSelection(tt.config)
 
 			validToolNames := make(map[string]bool, len(staticTools))
 			for _, tool := range staticTools {
@@ -659,7 +660,7 @@ func TestStaticConfigEnforcement(t *testing.T) {
 					WithDeprecatedAliases(github.DeprecatedToolAliases).
 					WithFeatureChecker(featureChecker)
 
-				if hasStatic {
+				if hasStaticSelection {
 					builder = builder.WithToolsets([]string{"all"})
 				}
 				if tt.config.ReadOnly {
@@ -1128,10 +1129,15 @@ func buildStaticInventoryFromTools(cfg *ServerConfig, tools []inventory.ServerTo
 		return tools, nil, nil, nil
 	}
 
+	staticToolsets := []string{"all"}
+	if hasStaticToolSelection(cfg) {
+		staticToolsets = github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools)
+	}
+
 	b := inventory.NewBuilder().
 		SetTools(tools).
 		WithReadOnly(cfg.ReadOnly).
-		WithToolsets(github.ResolvedEnabledToolsets(cfg.EnabledToolsets, cfg.EnabledTools))
+		WithToolsets(staticToolsets)
 
 	if len(cfg.EnabledTools) > 0 {
 		b = b.WithTools(github.CleanTools(cfg.EnabledTools))
@@ -1960,5 +1966,247 @@ func TestMaxRequestBodySizeEnforcement(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rr.Code, "response body: %s", rr.Body.String())
 		assert.True(t, mcpServerFactoryCalled, "the MCP server should be constructed for an allowed request")
+	})
+}
+
+func TestStaticReadOnlyAndExcludeToolsPreserveNonDefaultToolsets(t *testing.T) {
+	t.Parallel()
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	runRequest := func(t *testing.T, cfg *ServerConfig, path string, reqHeaders map[string]string) []string {
+		t.Helper()
+
+		baseFactory, err := NewDefaultInventoryFactory(cfg, translations.NullTranslationHelper, nil, allScopesFetcher{})
+		require.NoError(t, err)
+
+		var capturedInventory *inventory.Inventory
+		var capturedCtx context.Context
+		inventoryFactory := func(r *http.Request) (*inventory.Inventory, error) {
+			capturedCtx = r.Context()
+			inv, err := baseFactory(r)
+			if err != nil {
+				return nil, err
+			}
+			capturedInventory = inv
+			return inv, nil
+		}
+
+		mcpServerFactory := func(_ *http.Request, _ github.ToolDependencies, _ *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+			return mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil), nil
+		}
+
+		handler := NewHTTPMcpHandler(
+			context.Background(),
+			cfg,
+			nil,
+			translations.NullTranslationHelper,
+			slog.Default(),
+			apiHost,
+			WithInventoryFactory(inventoryFactory),
+			WithGitHubMCPServerFactory(mcpServerFactory),
+			WithScopeFetcher(allScopesFetcher{}),
+		)
+
+		r := chi.NewRouter()
+		handler.RegisterMiddleware(r)
+		handler.RegisterRoutes(r)
+
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+		for k, v := range reqHeaders {
+			req.Header.Set(k, v)
+		}
+
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+
+		require.NotNil(t, capturedInventory, "inventory should have been created")
+		return extractToolNames(capturedCtx, capturedInventory)
+	}
+
+	readOnlyCfg := &ServerConfig{Version: "test", ReadOnly: true}
+	excludeCfg := &ServerConfig{Version: "test", ExcludeTools: []string{"issue_write"}}
+
+	t.Run("static read-only allows non-default toolset via route", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/x/actions", nil)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static read-only allows non-default toolset via readonly route", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/x/actions/readonly", nil)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static read-only allows non-default toolset via header", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "actions",
+		})
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static read-only allows explicit all toolsets while enforcing read-only", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "all",
+		})
+		assert.Contains(t, tools, "get_file_contents")
+		assert.Contains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "actions_run_trigger")
+		assert.NotContains(t, tools, "issue_write")
+	})
+
+	t.Run("static read-only allows single non-default read-only tool via header", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/", map[string]string{
+			headers.MCPToolsHeader: "actions_list",
+		})
+		assert.Equal(t, []string{"actions_list"}, tools)
+	})
+
+	t.Run("static read-only keeps default toolsets on root without selection headers", func(t *testing.T) {
+		tools := runRequest(t, readOnlyCfg, "/", nil)
+		assert.NotEmpty(t, tools)
+		assert.NotContains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "issue_write")
+		assert.Contains(t, tools, "get_file_contents")
+	})
+
+	t.Run("static exclude-tools allows non-default toolset via header", func(t *testing.T) {
+		tools := runRequest(t, excludeCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "actions",
+		})
+		assert.Contains(t, tools, "actions_list")
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.Contains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static exclude-tools allows explicit all toolsets while enforcing exclusions", func(t *testing.T) {
+		tools := runRequest(t, excludeCfg, "/", map[string]string{
+			headers.MCPToolsetsHeader: "all",
+		})
+		assert.Contains(t, tools, "get_file_contents")
+		assert.Contains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "issue_write")
+	})
+
+	t.Run("static exclude-tools allows single non-default tool via header", func(t *testing.T) {
+		tools := runRequest(t, excludeCfg, "/", map[string]string{
+			headers.MCPToolsHeader: "actions_list",
+		})
+		assert.Equal(t, []string{"actions_list"}, tools)
+	})
+
+	t.Run("static exclude-tools keeps default toolsets on root without selection headers", func(t *testing.T) {
+		tools := runRequest(t, excludeCfg, "/", nil)
+		assert.NotEmpty(t, tools)
+		assert.NotContains(t, tools, "issue_write")
+		assert.NotContains(t, tools, "actions_list")
+		assert.Contains(t, tools, "get_file_contents")
+	})
+
+	t.Run("static exclude-tools still excludes tool from non-default toolset", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", ExcludeTools: []string{"actions_list"}}
+		tools := runRequest(t, cfg, "/x/actions", nil)
+		assert.NotContains(t, tools, "actions_list")
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "get_job_logs")
+	})
+
+	t.Run("static read-only combined with static exclude-tools composes on non-default toolset", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", ReadOnly: true, ExcludeTools: []string{"actions_list"}}
+		tools := runRequest(t, cfg, "/x/actions", nil)
+		assert.Contains(t, tools, "actions_get")
+		assert.Contains(t, tools, "get_job_logs")
+		assert.NotContains(t, tools, "actions_list")
+		assert.NotContains(t, tools, "actions_run_trigger")
+	})
+
+	t.Run("static toolsets still prevents expanding to non-default toolset", func(t *testing.T) {
+		cfg := &ServerConfig{Version: "test", EnabledToolsets: []string{"repos"}}
+		tools := runRequest(t, cfg, "/x/actions", nil)
+		assert.Empty(t, tools)
+	})
+}
+
+func TestStaticReadOnlyRejectsWriteToolCalledByName(t *testing.T) {
+	t.Parallel()
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	call := func(t *testing.T, cfg *ServerConfig, path string, reqHeaders map[string]string) string {
+		t.Helper()
+
+		inventoryFactory, err := NewDefaultInventoryFactory(cfg, translations.NullTranslationHelper, nil, allScopesFetcher{})
+		require.NoError(t, err)
+		handler := NewHTTPMcpHandler(
+			context.Background(),
+			cfg,
+			nil,
+			translations.NullTranslationHelper,
+			slog.Default(),
+			apiHost,
+			WithInventoryFactory(inventoryFactory),
+			WithGitHubMCPServerFactory(func(r *http.Request, _ github.ToolDependencies, inv *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+				server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+				for _, tool := range inv.AvailableTools(r.Context()) {
+					// Never reach GitHub: only whether the name resolves matters here.
+					server.AddTool(&tool.Tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+						return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "tool ran"}}}, nil
+					})
+				}
+				return server, nil
+			}),
+			WithScopeFetcher(allScopesFetcher{}),
+		)
+		r := chi.NewRouter()
+		handler.RegisterMiddleware(r)
+		handler.RegisterRoutes(r)
+
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions_run_trigger","arguments":{}}}`
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+		req.Header.Set(headers.AcceptHeader, strings.Join([]string{headers.ContentTypeJSON, headers.ContentTypeEventStream}, ", "))
+		req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+		for k, v := range reqHeaders {
+			req.Header.Set(k, v)
+		}
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		return rr.Body.String()
+	}
+
+	readOnlyCfg := &ServerConfig{Version: "test", ReadOnly: true}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{name: "toolset route", path: "/x/actions"},
+		{name: "all route", path: "/x/all"},
+		{name: "toolsets header", path: "/", headers: map[string]string{headers.MCPToolsetsHeader: "actions"}},
+		{name: "tools header", path: "/", headers: map[string]string{headers.MCPToolsHeader: "actions_run_trigger"}},
+		{name: "readonly header set to false", path: "/x/actions", headers: map[string]string{headers.MCPReadOnlyHeader: "false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := call(t, readOnlyCfg, tc.path, tc.headers)
+			assert.Contains(t, response, "unknown tool")
+			assert.NotContains(t, response, "tool ran")
+		})
+	}
+
+	t.Run("the same call runs without read-only", func(t *testing.T) {
+		response := call(t, &ServerConfig{Version: "test"}, "/x/actions", nil)
+		assert.Contains(t, response, "tool ran")
 	})
 }
