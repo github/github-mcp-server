@@ -2137,3 +2137,76 @@ func TestStaticReadOnlyAndExcludeToolsPreserveNonDefaultToolsets(t *testing.T) {
 		assert.Empty(t, tools)
 	})
 }
+
+func TestStaticReadOnlyRejectsWriteToolCalledByName(t *testing.T) {
+	t.Parallel()
+
+	apiHost, err := utils.NewAPIHost("https://api.github.com")
+	require.NoError(t, err)
+
+	call := func(t *testing.T, cfg *ServerConfig, path string, reqHeaders map[string]string) string {
+		t.Helper()
+
+		inventoryFactory, err := NewDefaultInventoryFactory(cfg, translations.NullTranslationHelper, nil, allScopesFetcher{})
+		require.NoError(t, err)
+		handler := NewHTTPMcpHandler(
+			context.Background(),
+			cfg,
+			nil,
+			translations.NullTranslationHelper,
+			slog.Default(),
+			apiHost,
+			WithInventoryFactory(inventoryFactory),
+			WithGitHubMCPServerFactory(func(r *http.Request, _ github.ToolDependencies, inv *inventory.Inventory, _ *github.MCPServerConfig) (*mcp.Server, error) {
+				server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+				for _, tool := range inv.AvailableTools(r.Context()) {
+					// Never reach GitHub: only whether the name resolves matters here.
+					server.AddTool(&tool.Tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+						return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "tool ran"}}}, nil
+					})
+				}
+				return server, nil
+			}),
+			WithScopeFetcher(allScopesFetcher{}),
+		)
+		r := chi.NewRouter()
+		handler.RegisterMiddleware(r)
+		handler.RegisterRoutes(r)
+
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"actions_run_trigger","arguments":{}}}`
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set(headers.ContentTypeHeader, headers.ContentTypeJSON)
+		req.Header.Set(headers.AcceptHeader, strings.Join([]string{headers.ContentTypeJSON, headers.ContentTypeEventStream}, ", "))
+		req.Header.Set(headers.AuthorizationHeader, "Bearer ghp_testtoken")
+		for k, v := range reqHeaders {
+			req.Header.Set(k, v)
+		}
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		return rr.Body.String()
+	}
+
+	readOnlyCfg := &ServerConfig{Version: "test", ReadOnly: true}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{name: "toolset route", path: "/x/actions"},
+		{name: "all route", path: "/x/all"},
+		{name: "toolsets header", path: "/", headers: map[string]string{headers.MCPToolsetsHeader: "actions"}},
+		{name: "tools header", path: "/", headers: map[string]string{headers.MCPToolsHeader: "actions_run_trigger"}},
+		{name: "readonly header set to false", path: "/x/actions", headers: map[string]string{headers.MCPReadOnlyHeader: "false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := call(t, readOnlyCfg, tc.path, tc.headers)
+			assert.Contains(t, response, "unknown tool")
+			assert.NotContains(t, response, "tool ran")
+		})
+	}
+
+	t.Run("the same call runs without read-only", func(t *testing.T) {
+		response := call(t, &ServerConfig{Version: "test"}, "/x/actions", nil)
+		assert.Contains(t, response, "tool ran")
+	})
+}
