@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -600,8 +601,21 @@ func GetEnterpriseRepositoryRuleset(ctx context.Context, client *github.Client, 
 }
 
 type enterpriseRepositoryRulesetsResponse struct {
-	TotalCount int                         `json:"total_count"`
+	TotalCount *int                        `json:"total_count,omitempty"`
 	Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
+}
+
+// UnmarshalJSON accepts both a top-level array of repository rulesets and an
+// object containing rulesets and a total count. The array form does not
+// provide a total count, so leave it unset.
+func (r *enterpriseRepositoryRulesetsResponse) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		r.TotalCount = nil
+		return json.Unmarshal(trimmed, &r.Rulesets)
+	}
+
+	type enterpriseRepositoryRulesetsResponseObject enterpriseRepositoryRulesetsResponse
+	return json.Unmarshal(data, (*enterpriseRepositoryRulesetsResponseObject)(r))
 }
 
 // ListEnterpriseRepositoryRulesets lists all repository rulesets for an
