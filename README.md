@@ -101,6 +101,7 @@ Alternatively, to manually configure VS Code, choose the appropriate JSON block 
 - **[Windsurf](/docs/installation-guides/install-windsurf.md)** - Installation guide for Windsurf IDE
 - **[Zed](/docs/installation-guides/install-zed.md)** - Installation guide for Zed editor
 - **[Rovo CLI](/docs/installation-guides/install-rovo-dev-cli.md)** - Installation guide for Atlassian Rovo CLI
+- **[Agent Foundation (a13n)](https://a13n.dev/integrations/github/)** - Remote MCP preset connecting to `https://api.githubcopilot.com/mcp/` with a GitHub Personal Access Token (`Authorization` Bearer header via `GITHUB_AUTHORIZATION`)
 
 > **Note:** Each MCP host application needs to configure a GitHub App or OAuth App to support remote access via OAuth. Any host application that supports remote MCP servers should support the remote GitHub server with PAT authentication. Configuration details and support levels vary by host. Make sure to refer to the host application's documentation for more info.
 
