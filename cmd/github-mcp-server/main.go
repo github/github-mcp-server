@@ -203,6 +203,11 @@ var (
 				}
 			}
 
+			staticAuthToken, err := resolveStaticAuthToken(viper.GetBool("static-auth"))
+			if err != nil {
+				return err
+			}
+
 			ttl := viper.GetDuration("repo-access-cache-ttl")
 			httpConfig := ghhttp.ServerConfig{
 				Version:              version,
@@ -229,6 +234,7 @@ var (
 				InsidersMode:         viper.GetBool("insiders"),
 				TrustProxyHeaders:    viper.GetBool("trust-proxy-headers"),
 				MRTRStateKey:         os.Getenv(ghhttp.MRTRStateKeyEnv),
+				StaticAuthToken:      staticAuthToken,
 			}
 
 			return ghhttp.RunHTTPServer(httpConfig)
@@ -280,6 +286,7 @@ func init() {
 	httpCmd.Flags().Bool("scope-challenge", false, "Enable OAuth scope challenge responses")
 	httpCmd.Flags().Bool("trust-proxy-headers", false, "Honor X-Forwarded-Host and X-Forwarded-Proto when constructing OAuth resource metadata URLs. Only enable when the server is deployed behind a trusted proxy that sets these headers. Ignored when --base-url is set.")
 	httpCmd.Flags().String("log-level", "", "Minimum log level: debug, info, warn, or error (default: info to stderr, debug with --log-file)")
+	httpCmd.Flags().Bool("static-auth", false, "Use GITHUB_PERSONAL_ACCESS_TOKEN as a fallback when a request has no Authorization header (default: disabled)")
 
 	// Bind flag to viper
 	_ = viper.BindPFlag("toolsets", rootCmd.PersistentFlags().Lookup("toolsets"))
@@ -311,6 +318,7 @@ func init() {
 	_ = viper.BindPFlag("scope-challenge", httpCmd.Flags().Lookup("scope-challenge"))
 	_ = viper.BindPFlag("trust-proxy-headers", httpCmd.Flags().Lookup("trust-proxy-headers"))
 	_ = viper.BindPFlag("log-level", httpCmd.Flags().Lookup("log-level"))
+	_ = viper.BindPFlag("static-auth", httpCmd.Flags().Lookup("static-auth"))
 	// Add subcommands
 	rootCmd.AddCommand(stdioCmd)
 	rootCmd.AddCommand(httpCmd)
@@ -328,6 +336,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+}
+
+// resolveStaticAuthToken returns the token used by HTTP --static-auth fallback.
+// The fallback is opt-in and requires GITHUB_PERSONAL_ACCESS_TOKEN to be set.
+func resolveStaticAuthToken(staticAuth bool) (string, error) {
+	if !staticAuth {
+		return "", nil
+	}
+	token := viper.GetString("personal_access_token")
+	if token == "" {
+		return "", errors.New("--static-auth requires GITHUB_PERSONAL_ACCESS_TOKEN to be set")
+	}
+	return token, nil
 }
 
 func newGitHubAppTokenProvider(appID, installationID, keyPath, keyInline, host string) (func() string, error) {

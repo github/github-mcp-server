@@ -137,10 +137,15 @@ func NewHTTPMcpHandler(
 }
 
 func (h *Handler) RegisterMiddleware(r chi.Router) {
+	tokenMiddleware := middleware.ExtractUserToken(h.oauthCfg)
+	if h.config != nil && h.config.StaticAuthToken != "" {
+		tokenMiddleware = middleware.ExtractUserTokenWithStaticToken(h.oauthCfg, h.config.StaticAuthToken)
+	}
+
 	r.Use(
 		// Must run first: bounds the body before anything downstream reads it.
 		middleware.WithMaxBodySize(h.maxRequestBodyBytes()),
-		middleware.ExtractUserToken(h.oauthCfg),
+		tokenMiddleware,
 		middleware.WithRequestConfig,
 		middleware.WithMCPParse(),
 		middleware.WithPATScopes(h.logger, h.scopeFetcher),

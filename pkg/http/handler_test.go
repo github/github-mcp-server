@@ -1962,3 +1962,31 @@ func TestMaxRequestBodySizeEnforcement(t *testing.T) {
 		assert.True(t, mcpServerFactoryCalled, "the MCP server should be constructed for an allowed request")
 	})
 }
+
+func TestRegisterMiddlewareStaticAuthFallback(t *testing.T) {
+	const staticToken = "github_pat_xxxxxxxxxxxxxxxxxxxxxxx" //nolint:gosec // G101: synthetic token fixture cannot authenticate.
+	h := &Handler{
+		config:       &ServerConfig{StaticAuthToken: staticToken},
+		logger:       slog.Default(),
+		scopeFetcher: allScopesFetcher{},
+	}
+
+	r := chi.NewRouter()
+	h.RegisterMiddleware(r)
+
+	var captured *ghcontext.TokenInfo
+	var capturedOK bool
+	r.Get("/probe", func(w http.ResponseWriter, req *http.Request) {
+		captured, capturedOK = ghcontext.GetTokenInfo(req.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/probe", nil))
+
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.True(t, capturedOK)
+	require.NotNil(t, captured)
+	assert.Equal(t, staticToken, captured.Token)
+	assert.Equal(t, utils.TokenTypeFineGrainedPersonalAccessToken, captured.TokenType)
+}

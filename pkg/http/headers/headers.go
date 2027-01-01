@@ -17,6 +17,10 @@ const (
 	CacheControlHeader = "Cache-Control"
 	// VaryHeader is a standard HTTP Header describing which request headers a response varies on.
 	VaryHeader = "Vary"
+	// OriginHeader is a standard HTTP Header carrying the origin of a browser request.
+	OriginHeader = "Origin"
+	// SecFetchSiteHeader is a Fetch Metadata header describing the relationship between the request initiator and the target.
+	SecFetchSiteHeader = "Sec-Fetch-Site"
 
 	// ContentTypeJSON is the standard MIME type for JSON.
 	ContentTypeJSON = "application/json"
