@@ -150,6 +150,20 @@ func TestWithPATScopes(t *testing.T) {
 	}
 }
 
+func TestWithPATScopesRecordsLookupFailure(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req = req.WithContext(ghcontext.WithTokenInfo(req.Context(), &ghcontext.TokenInfo{Token: "ghp_test", TokenType: utils.TokenTypePersonalAccessToken}))
+	called := false
+	handler := WithPATScopes(slog.Default(), &mockScopeFetcher{err: errors.New("unavailable")})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		called = true
+		assert.True(t, ghcontext.TokenScopesFetchFailed(r.Context()))
+		_, verified := ghcontext.GetTokenScopes(r.Context())
+		assert.False(t, verified)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	assert.True(t, called)
+}
+
 func TestWithPATScopes_PreservesExistingTokenInfo(t *testing.T) {
 	logger := slog.Default()
 
