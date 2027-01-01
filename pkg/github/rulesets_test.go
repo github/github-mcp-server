@@ -415,6 +415,33 @@ func Test_RepositoryRulesetRead(t *testing.T) {
 			assert.Equal(t, "enterprise rs", returned.Rulesets[0].Name)
 		})
 
+		t.Run("object response without total count omits it", func(t *testing.T) {
+			for _, body := range []string{
+				`{"rulesets":[{"id":3,"name":"object rs"}]}`,
+				`{"total_count":null,"rulesets":[{"id":3,"name":"object rs"}]}`,
+			} {
+				client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+					"GET /enterprises/{enterprise}/rulesets": mockResponse(t, http.StatusOK, body),
+				}))
+				deps := BaseDeps{Client: client}
+				handler := toolDef.Handler(deps)
+				request := createMCPRequest(map[string]any{"level": "enterprise", "method": "list", "enterprise": "acme"})
+
+				result, err := handler(ContextWithDeps(context.Background(), deps), &request)
+				require.NoError(t, err)
+				require.False(t, result.IsError, getTextResult(t, result).Text)
+
+				var returned struct {
+					TotalCount json.RawMessage             `json:"total_count"`
+					Rulesets   []*github.RepositoryRuleset `json:"rulesets"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(getTextResult(t, result).Text), &returned))
+				assert.Nil(t, returned.TotalCount, "total_count must be omitted for %s", body)
+				require.Len(t, returned.Rulesets, 1)
+				assert.Equal(t, "object rs", returned.Rulesets[0].GetName())
+			}
+		})
+
 		t.Run("accepts array response with pagination", func(t *testing.T) {
 			var capturedQuery url.Values
 			client := mustNewGHClient(t, MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
