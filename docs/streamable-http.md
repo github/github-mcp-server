@@ -95,6 +95,25 @@ github-mcp-server http --scope-challenge
 
 When `--scope-challenge` is enabled, requests with insufficient scopes receive a `403 Forbidden` response with a `WWW-Authenticate` header indicating the required scopes.
 
+### Static Token Auth for Single-Tenant Deployments
+
+HTTP mode normally requires an `Authorization` header on every request. For
+single-tenant self-hosted deployments behind a gateway that cannot add headers,
+you can opt in to a static token fallback:
+
+```bash
+export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_yourtokenhere
+github-mcp-server http --static-auth
+```
+
+Equivalent environment variable: `GITHUB_STATIC_AUTH=1`. When `--static-auth` is
+enabled, requests without an `Authorization` header use
+`GITHUB_PERSONAL_ACCESS_TOKEN`; requests that do send an `Authorization` header
+still take precedence, and malformed headers are still rejected. The flag is
+disabled by default, and the server refuses to start if `--static-auth` is set
+without `GITHUB_PERSONAL_ACCESS_TOKEN`. The fallback applies only to the `http`
+subcommand; `stdio` always reads `GITHUB_PERSONAL_ACCESS_TOKEN` directly.
+
 ### Multi-round-trip mutations and request-state encryption
 
 The `delete_repository` and repository automation mutation tools use

@@ -10,7 +10,20 @@ import (
 	"github.com/github/github-mcp-server/v2/pkg/utils"
 )
 
+// ExtractUserToken extracts the caller's token from the request Authorization header.
 func ExtractUserToken(oauthCfg *oauth.Config) func(next http.Handler) http.Handler {
+	return extractUserToken(oauthCfg, "")
+}
+
+// ExtractUserTokenWithStaticToken behaves like ExtractUserToken, but falls back
+// to staticToken when the request carries no Authorization header. An explicit
+// Authorization header always takes precedence, and malformed headers are still
+// rejected with 400.
+func ExtractUserTokenWithStaticToken(oauthCfg *oauth.Config, staticToken string) func(next http.Handler) http.Handler {
+	return extractUserToken(oauthCfg, staticToken)
+}
+
+func extractUserToken(oauthCfg *oauth.Config, staticToken string) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -25,14 +38,18 @@ func ExtractUserToken(oauthCfg *oauth.Config) func(next http.Handler) http.Handl
 
 			tokenType, token, err := utils.ParseAuthorizationHeader(r)
 			if err != nil {
-				// For missing Authorization header, return 401 with WWW-Authenticate header per MCP spec
-				if errors.Is(err, utils.ErrMissingAuthorizationHeader) {
+				// For other auth errors (bad format, unsupported), return 400
+				if !errors.Is(err, utils.ErrMissingAuthorizationHeader) {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				if staticToken == "" {
+					// For missing Authorization header, return 401 with WWW-Authenticate header per MCP spec
 					sendAuthChallenge(w, r, oauthCfg)
 					return
 				}
-				// For other auth errors (bad format, unsupported), return 400
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+				tokenType = utils.DetectTokenType(staticToken)
+				token = staticToken
 			}
 
 			ctx = ghcontext.WithTokenInfo(ctx, &ghcontext.TokenInfo{

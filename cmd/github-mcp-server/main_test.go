@@ -177,3 +177,35 @@ func TestSchemaTypeString(t *testing.T) {
 		})
 	}
 }
+
+func TestStaticAuthConfigurationIsHTTPOnly(t *testing.T) {
+	flag := httpCmd.Flags().Lookup("static-auth")
+	require.NotNil(t, flag)
+	assert.Equal(t, "false", flag.DefValue)
+	assert.Nil(t, stdioCmd.Flags().Lookup("static-auth"))
+
+	t.Setenv("GITHUB_STATIC_AUTH", "true")
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp_static")
+	initConfig()
+	assert.True(t, viper.GetBool("static-auth"))
+	assert.Equal(t, "ghp_static", viper.GetString("personal_access_token"))
+}
+
+func TestResolveStaticAuthToken(t *testing.T) {
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "ghp_static")
+	initConfig()
+
+	token, err := resolveStaticAuthToken(false)
+	require.NoError(t, err)
+	assert.Empty(t, token)
+
+	token, err = resolveStaticAuthToken(true)
+	require.NoError(t, err)
+	assert.Equal(t, "ghp_static", token)
+
+	t.Setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "")
+	token, err = resolveStaticAuthToken(true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "GITHUB_PERSONAL_ACCESS_TOKEN")
+	assert.Empty(t, token)
+}

@@ -319,3 +319,85 @@ func TestSendAuthChallenge(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractUserTokenWithStaticToken(t *testing.T) {
+	oauthCfg := &oauth.Config{
+		BaseURL:             "https://example.com",
+		AuthorizationServer: "https://github.com/login/oauth",
+	}
+	const staticToken = "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" //nolint:gosec // G101: synthetic token fixture cannot authenticate.
+
+	tests := []struct {
+		name               string
+		staticToken        string
+		authHeader         string
+		expectedStatusCode int
+		expectedToken      string
+		expectedTokenType  utils.TokenType
+		expectWWWAuth      bool
+	}{
+		{
+			name:               "missing header uses static token",
+			staticToken:        staticToken,
+			expectedStatusCode: http.StatusOK,
+			expectedToken:      staticToken,
+			expectedTokenType:  utils.TokenTypePersonalAccessToken,
+		},
+		{
+			name:               "explicit header takes precedence over static token",
+			staticToken:        staticToken,
+			authHeader:         "Bearer github_pat_xxxxxxxxxxxxxxxxxxxxxxx", //nolint:gosec // G101: synthetic token fixture cannot authenticate.
+			expectedStatusCode: http.StatusOK,
+			expectedToken:      "github_pat_xxxxxxxxxxxxxxxxxxxxxxx",
+			expectedTokenType:  utils.TokenTypeFineGrainedPersonalAccessToken,
+		},
+		{
+			name:               "malformed header is still rejected",
+			staticToken:        staticToken,
+			authHeader:         "Bearer invalid_token_format",
+			expectedStatusCode: http.StatusBadRequest,
+		},
+		{
+			name:               "empty static token keeps the 401 challenge",
+			staticToken:        "",
+			expectedStatusCode: http.StatusUnauthorized,
+			expectWWWAuth:      true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var capturedTokenInfo *ghcontext.TokenInfo
+			var tokenInfoCaptured bool
+
+			nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				capturedTokenInfo, tokenInfoCaptured = ghcontext.GetTokenInfo(r.Context())
+				w.WriteHeader(http.StatusOK)
+			})
+
+			handler := ExtractUserTokenWithStaticToken(oauthCfg, tt.staticToken)(nextHandler)
+
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			if tt.authHeader != "" {
+				req.Header.Set(headers.AuthorizationHeader, tt.authHeader)
+			}
+			rr := httptest.NewRecorder()
+
+			handler.ServeHTTP(rr, req)
+
+			assert.Equal(t, tt.expectedStatusCode, rr.Code)
+			if tt.expectWWWAuth {
+				assert.Contains(t, rr.Header().Get("WWW-Authenticate"), "Bearer resource_metadata=")
+			}
+
+			if tt.expectedToken != "" {
+				require.True(t, tokenInfoCaptured, "expected TokenInfo to be present in context")
+				require.NotNil(t, capturedTokenInfo)
+				assert.Equal(t, tt.expectedToken, capturedTokenInfo.Token)
+				assert.Equal(t, tt.expectedTokenType, capturedTokenInfo.TokenType)
+			} else {
+				assert.False(t, tokenInfoCaptured, "expected no TokenInfo in context")
+			}
+		})
+	}
+}

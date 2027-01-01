@@ -122,6 +122,12 @@ type ServerConfig struct {
 	// MRTRStateKey is a Base64-encoded 32-byte key used to protect multi-round-trip request state.
 	MRTRStateKey string
 
+	// StaticAuthToken, when non-empty, is used as the caller token for requests
+	// that carry no Authorization header. An explicit Authorization header always
+	// takes precedence. When empty, missing-header requests receive the normal
+	// 401 authentication challenge.
+	StaticAuthToken string
+
 	// MaxRequestBodyBytes bounds the size of HTTP request bodies accepted by
 	// the MCP endpoints. When zero, middleware.DefaultMaxRequestBodyBytes is used.
 	MaxRequestBodyBytes int64

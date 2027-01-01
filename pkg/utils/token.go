@@ -40,6 +40,21 @@ var (
 // were 40 characters long and only contained the characters a-f and 0-9.
 var oldPatternRegexp = regexp.MustCompile(`\A[a-f0-9]{40}\z`)
 
+// DetectTokenType classifies a raw GitHub token by its known prefix or legacy
+// 40-character format. It returns TokenTypeUnknown when the token does not
+// match a recognized pattern.
+func DetectTokenType(token string) TokenType {
+	for prefix, tokenType := range supportedGitHubPrefixes {
+		if strings.HasPrefix(token, prefix) {
+			return tokenType
+		}
+	}
+	if oldPatternRegexp.MatchString(token) {
+		return TokenTypePersonalAccessToken
+	}
+	return TokenTypeUnknown
+}
+
 // ParseAuthorizationHeader parses the Authorization header from the HTTP request
 func ParseAuthorizationHeader(req *http.Request) (tokenType TokenType, token string, _ error) {
 	authHeader := req.Header.Get(httpheaders.AuthorizationHeader)
@@ -60,15 +75,8 @@ func ParseAuthorizationHeader(req *http.Request) (tokenType TokenType, token str
 		}
 	}
 
-	for prefix, tokenType := range supportedGitHubPrefixes {
-		if strings.HasPrefix(token, prefix) {
-			return tokenType, token, nil
-		}
-	}
-
-	matchesOldTokenPattern := oldPatternRegexp.MatchString(token)
-	if matchesOldTokenPattern {
-		return TokenTypePersonalAccessToken, token, nil
+	if tokenType := DetectTokenType(token); tokenType != TokenTypeUnknown {
+		return tokenType, token, nil
 	}
 
 	return 0, "", ErrBadAuthorizationHeader
