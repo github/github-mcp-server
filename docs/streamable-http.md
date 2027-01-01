@@ -103,7 +103,7 @@ you can opt in to a static token fallback:
 
 ```bash
 export GITHUB_PERSONAL_ACCESS_TOKEN=ghp_yourtokenhere
-github-mcp-server http --static-auth
+github-mcp-server http --static-auth --listen-host 127.0.0.1
 ```
 
 Equivalent environment variable: `GITHUB_STATIC_AUTH=1`. When `--static-auth` is
@@ -113,6 +113,16 @@ still take precedence, and malformed headers are still rejected. The flag is
 disabled by default, and the server refuses to start if `--static-auth` is set
 without `GITHUB_PERSONAL_ACCESS_TOKEN`. The fallback applies only to the `http`
 subcommand; `stdio` always reads `GITHUB_PERSONAL_ACCESS_TOKEN` directly.
+
+**Trust boundary:** `--static-auth` supplies a GitHub credential but does not
+authenticate callers. Anyone who can reach the MCP endpoint without an
+`Authorization` header can use the configured token's permissions, including by
+bypassing a gateway that fronts the server and connecting to the backend port
+directly. Run the server on loopback (`--listen-host 127.0.0.1`) or restrict
+network access to the gateway, block direct access to the backend port, and use
+a least-privilege token. Browser requests from a different origin are rejected
+before the fallback is applied; requests that present their own `Authorization`
+header are unaffected.
 
 ### Multi-round-trip mutations and request-state encryption
 
