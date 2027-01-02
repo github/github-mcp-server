@@ -39,12 +39,13 @@ Possible options:
  3. get_status - Get combined commit status of a head commit in a pull request.
  4. get_files - Get the list of files changed in a pull request. Use with pagination parameters to control the number of results returned.
  5. get_commits - Get the list of commits on a pull request. Use with pagination parameters to control the number of results returned.
- 6. get_review_comments - Get review threads on a pull request. Each thread contains logically grouped review comments made on the same code location during pull request reviews. Returns thread metadata and comments with nullable current and original line-range coordinates (line, start_line, original_line, original_start_line). Current coordinates are omitted when unavailable, such as for outdated comments. Use cursor-based pagination (perPage, after) to control results.
+ 6. get_review_comments - Get review threads on a pull request. Each thread contains logically grouped review comments made on the same code location during pull request reviews. Returns thread metadata and comments with nullable current and original line-range coordinates (line, start_line, original_line, original_start_line). Current coordinates are omitted when unavailable, such as for outdated comments. Use cursor-based pagination (perPage, after) to paginate review threads. If a thread has more comments, use get_review_thread_comments with its id and nested pageInfo.endCursor.
  7. get_reviews - Get the reviews on a pull request. When asked for review comments, use get_review_comments method. Use with pagination parameters to control the number of results returned.
  8. get_comments - Get comments on a pull request. Use this if user doesn't specifically want review comments. Use with pagination parameters to control the number of results returned.
  9. get_check_runs - Get check runs for the head commit of a pull request. Check runs are the individual CI/CD jobs and checks that run on the PR.
+ 10. get_review_thread_comments - Get a page of comments within an individual pull request review thread. Requires threadId. Use perPage and after for cursor-based pagination. Under lockdown mode, total_count is omitted when the full visible comment count is unknown.
 `,
-				Enum: []any{"get", "get_diff", "get_status", "get_files", "get_commits", "get_review_comments", "get_reviews", "get_comments", "get_check_runs"},
+				Enum: []any{"get", "get_diff", "get_status", "get_files", "get_commits", "get_review_comments", "get_review_thread_comments", "get_reviews", "get_comments", "get_check_runs"},
 			},
 			"owner": {
 				Type:        "string",
@@ -62,12 +63,16 @@ Possible options:
 		Required: []string{"method", "owner", "repo", "pullNumber"},
 	}
 	WithPagination(schema)
-	// get_review_comments uses GraphQL cursor-based pagination and accepts the
+	schema.Properties["threadId"] = &jsonschema.Schema{
+		Type:        "string",
+		Description: "Review thread node ID, required for get_review_thread_comments. Obtain it from get_review_comments.",
+	}
+	// Both review comment methods use GraphQL cursor-based pagination and accept the
 	// `after` cursor. Other methods rely on the `page`/`perPage` parameters
 	// added by WithPagination and ignore `after`.
 	schema.Properties["after"] = &jsonschema.Schema{
 		Type:        "string",
-		Description: "Cursor for pagination, used only by the get_review_comments method. Pass the endCursor from the previous page's PageInfo to fetch the next page.",
+		Description: "Cursor for pagination, used by get_review_comments and get_review_thread_comments. Pass the endCursor from the corresponding previous page's PageInfo to fetch the next page.",
 	}
 
 	return NewTool[PullRequestReadInput, *PullRequestReadOutput](
@@ -151,6 +156,21 @@ Possible options:
 					return utils.NewToolResultError(err.Error()), nil, nil
 				}
 				result, output, err := getPullRequestReviewComments(ctx, gqlClient, deps, owner, repo, pullNumber, cursorPagination)
+				return attachIFC(result), output, err
+			case "get_review_thread_comments":
+				threadID, err := RequiredParam[string](args, "threadId")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				gqlClient, err := deps.GetGQLClient(ctx)
+				if err != nil {
+					return utils.NewToolResultErrorFromErr("failed to get GitHub GQL client", err), nil, nil
+				}
+				cursorPagination, err := OptionalCursorPaginationParams(args)
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
+				result, output, err := getPullRequestReviewThreadComments(ctx, gqlClient, deps, owner, repo, pullNumber, threadID, cursorPagination)
 				return attachIFC(result), output, err
 			case "get_reviews":
 				result, output, err := getPullRequestReviews(ctx, client, deps, owner, repo, pullNumber, pagination)
@@ -531,7 +551,161 @@ type reviewThreadNode struct {
 	Comments    struct {
 		Nodes      []reviewCommentNode
 		TotalCount githubv4.Int
+		PageInfo   pageInfoFragment
 	} `graphql:"comments(first: $commentsPerThread)"`
+}
+
+type reviewThreadCommentsQuery struct {
+	Node struct {
+		Thread struct {
+			ID          githubv4.ID
+			IsResolved  githubv4.Boolean
+			IsOutdated  githubv4.Boolean
+			IsCollapsed githubv4.Boolean
+			PullRequest struct {
+				Number     githubv4.Int
+				Repository struct {
+					NameWithOwner githubv4.String
+				}
+			}
+			Comments struct {
+				Nodes      []reviewCommentNode
+				TotalCount githubv4.Int
+				PageInfo   pageInfoFragment
+			} `graphql:"comments(first: $first, after: $after)"`
+		} `graphql:"... on PullRequestReviewThread"`
+	} `graphql:"node(id: $threadID)"`
+}
+
+func getPullRequestReviewThreadComments(
+	ctx context.Context,
+	gqlClient *githubv4.Client,
+	deps ToolDependencies,
+	owner, repo string,
+	pullNumber int,
+	threadID string,
+	pagination CursorPaginationParams,
+) (*mcp.CallToolResult, *PullRequestReadOutput, error) {
+	if strings.TrimSpace(threadID) == "" {
+		return utils.NewToolResultError("threadId must not be empty"), nil, nil
+	}
+
+	cache, err := deps.GetRepoAccessCache(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get repo access cache: %w", err)
+	}
+
+	ff := deps.GetFlags(ctx)
+
+	if pagination.PerPage == 0 {
+		return utils.NewToolResultError(
+			"perPage must be greater than 0",
+		), nil, nil
+	}
+
+	gqlParams, err := pagination.ToGraphQLParams()
+	if err != nil {
+		return utils.NewToolResultError(
+			fmt.Sprintf("invalid pagination parameters: %v", err),
+		), nil, nil
+	}
+
+	vars := map[string]any{
+		"threadID": githubv4.ID(threadID),
+		"first":    githubv4.Int(*gqlParams.First),
+		"after":    (*githubv4.String)(nil),
+	}
+
+	if gqlParams.After != nil {
+		vars["after"] = githubv4.String(*gqlParams.After)
+	}
+
+	var query reviewThreadCommentsQuery
+	if err := gqlClient.Query(ctx, &query, vars); err != nil {
+		return ghErrors.NewGitHubGraphQLErrorResponse(
+			ctx, "failed to get pull request review thread comments", err,
+		), nil, nil
+	}
+
+	thread := query.Node.Thread
+
+	if thread.ID == nil ||
+		int(thread.PullRequest.Number) != pullNumber ||
+		!strings.EqualFold(
+			string(thread.PullRequest.Repository.NameWithOwner),
+			owner+"/"+repo,
+		) {
+		return utils.NewToolResultError(
+			"review thread does not belong to the specified pull request",
+		), nil, nil
+	}
+
+	node := reviewThreadNode{
+		ID:          thread.ID,
+		IsResolved:  thread.IsResolved,
+		IsOutdated:  thread.IsOutdated,
+		IsCollapsed: thread.IsCollapsed,
+	}
+
+	node.Comments.Nodes = thread.Comments.Nodes
+	node.Comments.TotalCount = thread.Comments.TotalCount
+	node.Comments.PageInfo = thread.Comments.PageInfo
+
+	if ff.LockdownMode {
+		if cache == nil {
+			return nil, nil, fmt.Errorf("lockdown cache is not configured")
+		}
+
+		filtered := make([]reviewCommentNode, 0, len(node.Comments.Nodes))
+
+		for _, comment := range node.Comments.Nodes {
+			login := string(comment.Author.Login)
+			if login == "" {
+				continue
+			}
+
+			safe, err := cache.IsSafeContent(ctx, login, owner, repo)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to check lockdown mode: %w", err)
+			}
+
+			if safe {
+				filtered = append(filtered, comment)
+			}
+		}
+
+		node.Comments.Nodes = filtered
+	}
+
+	minimal := convertToMinimalReviewThread(node)
+
+	var totalCount *int
+
+	switch {
+	case !ff.LockdownMode:
+		count := minimal.TotalCount
+		totalCount = &count
+
+	case pagination.After == "" &&
+		!minimal.PageInfo.HasNextPage &&
+		!minimal.PageInfo.HasPreviousPage:
+		// The entire thread was retrieved, so the filtered total is known.
+		count := len(minimal.Comments)
+		totalCount = &count
+	}
+
+	result := MinimalReviewThreadCommentsResponse{
+		ID:          minimal.ID,
+		IsResolved:  minimal.IsResolved,
+		IsOutdated:  minimal.IsOutdated,
+		IsCollapsed: minimal.IsCollapsed,
+		Comments:    minimal.Comments,
+		TotalCount:  totalCount,
+		PageInfo:    minimal.PageInfo,
+	}
+
+	return MarshalledTextResult(result),
+		&PullRequestReadOutput{ReviewThread: &result}, nil
 }
 
 type reviewCommentNode struct {
