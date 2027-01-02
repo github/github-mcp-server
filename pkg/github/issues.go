@@ -2787,8 +2787,11 @@ Options are:
 						},
 					},
 					"milestone": {
-						Type:        "number",
-						Description: "Milestone number",
+						AnyOf: []*jsonschema.Schema{
+							{Type: "number"},
+							{Type: "null"},
+						},
+						Description: "Milestone number. For updates, pass null to remove the current milestone.",
 					},
 					"type": {
 						AnyOf: []*jsonschema.Schema{
@@ -2859,6 +2862,9 @@ Options are:
 			if input.TypeProvided && input.Type == nil {
 				args["type"] = nil
 			}
+			if input.MilestoneProvided && input.Milestone == nil {
+				args["milestone"] = nil
+			}
 			method, err := RequiredParam[string](args, "method")
 			if err != nil {
 				return utils.NewToolResultError(err.Error()), nil, nil
@@ -2926,15 +2932,15 @@ Options are:
 			labelsValue, labelsProvided := args["labels"]
 			labelsProvided = labelsProvided && labelsValue != nil
 
-			// Get optional milestone
-			milestone, err := OptionalIntParam(args, "milestone")
-			if err != nil {
-				return utils.NewToolResultError(err.Error()), nil, nil
-			}
-
+			// Get optional milestone; explicit null clears it on updates.
+			milestoneValue, milestoneProvided := args["milestone"]
+			milestoneCleared := milestoneProvided && milestoneValue == nil
 			var milestoneNum int
-			if milestone != 0 {
-				milestoneNum = milestone
+			if !milestoneCleared {
+				milestoneNum, err = OptionalIntParam(args, "milestone")
+				if err != nil {
+					return utils.NewToolResultError(err.Error()), nil, nil
+				}
 			}
 
 			// Get optional type
@@ -3041,6 +3047,7 @@ Options are:
 					AssigneesProvided: assigneesProvided,
 					LabelsProvided:    labelsProvided,
 					IssueTypeProvided: issueTypeProvided,
+					MilestoneCleared:  milestoneCleared,
 				}))
 			default:
 				return utils.NewToolResultError("invalid method, must be either 'create' or 'update'"), nil, nil
@@ -3432,6 +3439,8 @@ type UpdateIssueOptions struct {
 	LabelsProvided bool
 	// IssueTypeProvided sends the type field, including an explicit clear.
 	IssueTypeProvided bool
+	// MilestoneCleared sends an explicit null to remove the current milestone.
+	MilestoneCleared bool
 }
 
 func UpdateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4.Client, owner string, repo string, issueNumber int, title string, body string, assignees []string, labels []string, milestoneNum int, issueType string, issueFieldValues []*github.IssueRequestFieldValue, fieldIDsToDelete []int64, state string, stateReason string, duplicateOf int, opts ...UpdateIssueOptions) (*mcp.CallToolResult, error) {
@@ -3453,6 +3462,7 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 		updateOptions.AssigneesProvided = updateOptions.AssigneesProvided || opt.AssigneesProvided
 		updateOptions.LabelsProvided = updateOptions.LabelsProvided || opt.LabelsProvided
 		updateOptions.IssueTypeProvided = updateOptions.IssueTypeProvided || opt.IssueTypeProvided
+		updateOptions.MilestoneCleared = updateOptions.MilestoneCleared || opt.MilestoneCleared
 	}
 
 	// Create the issue request with only provided fields
@@ -3526,7 +3536,7 @@ func updateIssue(ctx context.Context, client *github.Client, gqlClient *githubv4
 		}
 	}
 
-	updatedIssue, resp, err := patchIssue(ctx, client, owner, repo, issueNumber, issueRequest, issueType, updateOptions.IssueTypeProvided)
+	updatedIssue, resp, err := patchIssue(ctx, client, owner, repo, issueNumber, issueRequest, updateOptions.IssueTypeProvided && issueType == "", updateOptions.MilestoneCleared)
 	if err != nil {
 		return ghErrors.NewGitHubAPIErrorResponse(ctx,
 			"failed to update issue",
@@ -3667,18 +3677,30 @@ func validateDuplicateState(state, stateReason string, duplicateOf int) error {
 	return nil
 }
 
-type updateIssueRequestWithNullableType struct {
+// A pointer to a nil pointer encodes an explicit JSON null; a nil outer
+// pointer omits the field. Preserve non-null sibling values when clearing one.
+type updateIssueRequestWithNullableFields struct {
 	github.UpdateIssueRequest
-	Type *string `json:"type"`
+	Type      **string `json:"type,omitempty"`
+	Milestone **int    `json:"milestone,omitempty"`
 }
 
-func patchIssue(ctx context.Context, client *github.Client, owner, repo string, issueNumber int, issueRequest github.UpdateIssueRequest, issueType string, issueTypeProvided bool) (*github.Issue, *github.Response, error) {
-	if !issueTypeProvided || issueType != "" {
+func patchIssue(ctx context.Context, client *github.Client, owner, repo string, issueNumber int, issueRequest github.UpdateIssueRequest, clearType, clearMilestone bool) (*github.Issue, *github.Response, error) {
+	if !clearType && !clearMilestone {
 		return client.Issues.Update(ctx, owner, repo, issueNumber, issueRequest)
 	}
 
 	apiURL := fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, issueNumber)
-	body := &updateIssueRequestWithNullableType{UpdateIssueRequest: issueRequest}
+	body := &updateIssueRequestWithNullableFields{UpdateIssueRequest: issueRequest}
+	if clearType || issueRequest.Type != nil {
+		body.Type = &issueRequest.Type
+	}
+	if clearMilestone {
+		issueRequest.Milestone = nil
+	}
+	if clearMilestone || issueRequest.Milestone != nil {
+		body.Milestone = &issueRequest.Milestone
+	}
 	req, err := client.NewRequest(ctx, http.MethodPatch, apiURL, body)
 	if err != nil {
 		return nil, nil, err

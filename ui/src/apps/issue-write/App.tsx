@@ -25,6 +25,7 @@ import {
 import { AppProvider } from "../../components/AppProvider";
 import { useMcpApp } from "../../hooks/useMcpApp";
 import { completedIssueWriteResult, type IssueWriteResult } from "../../lib/toolResult";
+import { applyIssueMetadata, isCurrentIssueMetadataSource, type IssueMetadataEdits, type IssueMetadataSource } from "../../lib/issueMetadata";
 import { parseUIGetResult } from "../../lib/uiGetResult";
 import { MarkdownEditor } from "../../components/MarkdownEditor";
 
@@ -430,6 +431,10 @@ function CreateIssueApp() {
   const [error, setError] = useState<string | null>(null);
   const [successIssue, setSuccessIssue] = useState<IssueWriteResult | null>(null);
 
+  // Track explicit edits separately from metadata picked up asynchronously.
+  const metadataEdited = useRef<IssueMetadataEdits>({ labels: false, assignees: false, milestone: false });
+  const useInputMetadata = useRef(true);
+
   // Labels state
   const [availableLabels, setAvailableLabels] = useState<LabelItem[]>([]);
   const [selectedLabels, setSelectedLabels] = useState<LabelItem[]>([]);
@@ -495,6 +500,15 @@ function CreateIssueApp() {
   const owner = selectedRepo?.owner || (toolInput?.owner as string) || "";
   const repo = selectedRepo?.name || (toolInput?.repo as string) || "";
 
+  // Pair each picker result with the invocation and repository it belongs to.
+  // A new tool input can render before the reset effect clears the old lists.
+  const [metadataSources, setMetadataSources] = useState<Partial<Record<keyof IssueMetadataEdits, IssueMetadataSource>>>({});
+  const isCurrentSource = (source?: IssueMetadataSource) =>
+    isCurrentIssueMetadataSource(source, { owner, repo, toolInput });
+  const labelsCurrent = isCurrentSource(metadataSources.labels);
+  const assigneesCurrent = isCurrentSource(metadataSources.assignees);
+  const milestonesCurrent = isCurrentSource(metadataSources.milestone);
+
   // Search repositories when filter changes
   useEffect(() => {
     if (!app || !repoFilter.trim()) {
@@ -544,12 +558,14 @@ function CreateIssueApp() {
   // Load labels, assignees, milestones, issue types, and issue fields when owner/repo available
   useEffect(() => {
     if (!owner || !repo || !app) return;
+    let active = true;
+    const source = { owner, repo, toolInput };
 
     const loadLabels = async () => {
       setLabelsLoading(true);
       try {
         const result = await callTool("ui_get", { method: "labels", owner, repo });
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c: { type: string }) => c.type === "text"
           );
@@ -563,12 +579,13 @@ function CreateIssueApp() {
               })
             );
             setAvailableLabels(labels);
+            setMetadataSources((prev) => ({ ...prev, labels: source }));
           }
         }
       } catch (e) {
         console.error("Failed to load labels:", e);
       } finally {
-        setLabelsLoading(false);
+        if (active) setLabelsLoading(false);
       }
     };
 
@@ -576,7 +593,7 @@ function CreateIssueApp() {
       setAssigneesLoading(true);
       try {
         const result = await callTool("ui_get", { method: "assignees", owner, repo });
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c: { type: string }) => c.type === "text"
           );
@@ -589,12 +606,13 @@ function CreateIssueApp() {
               })
             );
             setAvailableAssignees(assignees);
+            setMetadataSources((prev) => ({ ...prev, assignees: source }));
           }
         }
       } catch (e) {
         console.error("Failed to load assignees:", e);
       } finally {
-        setAssigneesLoading(false);
+        if (active) setAssigneesLoading(false);
       }
     };
 
@@ -602,7 +620,7 @@ function CreateIssueApp() {
       setMilestonesLoading(true);
       try {
         const result = await callTool("ui_get", { method: "milestones", owner, repo });
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c: { type: string }) => c.type === "text"
           );
@@ -617,12 +635,13 @@ function CreateIssueApp() {
               })
             );
             setAvailableMilestones(milestones);
+            setMetadataSources((prev) => ({ ...prev, milestone: source }));
           }
         }
       } catch (e) {
         console.error("Failed to load milestones:", e);
       } finally {
-        setMilestonesLoading(false);
+        if (active) setMilestonesLoading(false);
       }
     };
 
@@ -630,7 +649,7 @@ function CreateIssueApp() {
       setIssueTypesLoading(true);
       try {
         const result = await callTool("ui_get", { method: "issue_types", owner });
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c: { type: string }) => c.type === "text"
           );
@@ -651,14 +670,14 @@ function CreateIssueApp() {
         // Issue types may not be available for all repos/orgs
         console.debug("Issue types not available:", e);
       } finally {
-        setIssueTypesLoading(false);
+        if (active) setIssueTypesLoading(false);
       }
     };
 
     const loadIssueFields = async () => {
       try {
         const result = await callTool("ui_get", { method: "issue_fields", owner, repo });
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c: { type: string }) => c.type === "text"
           );
@@ -693,7 +712,7 @@ function CreateIssueApp() {
         }
       } catch (e) {
         console.debug("Issue fields not available:", e);
-        setAvailableIssueFields([]);
+        if (active) setAvailableIssueFields([]);
       }
     };
 
@@ -702,7 +721,8 @@ function CreateIssueApp() {
     loadMilestones();
     loadIssueTypes();
     loadIssueFields();
-  }, [owner, repo, app, callTool]);
+    return () => { active = false; };
+  }, [owner, repo, app, callTool, toolInput]);
 
   // Track which prefill fields have been applied to avoid re-applying after user edits
   const prefillApplied = useRef<{
@@ -739,6 +759,9 @@ function CreateIssueApp() {
   // that won't overwrite with empty values. The repo is re-initialized from the new
   // invocation here (rather than in a separate effect) so it isn't wiped by this reset.
   useEffect(() => {
+    metadataEdited.current = { labels: false, assignees: false, milestone: false };
+    setMetadataSources({});
+    useInputMetadata.current = true;
     prefillApplied.current = {
       title: false,
       body: false,
@@ -801,6 +824,7 @@ function CreateIssueApp() {
       return;
     }
 
+    let active = true;
     const loadExistingIssue = async () => {
       try {
         const result = await callTool("issue_read", {
@@ -810,7 +834,7 @@ function CreateIssueApp() {
           issue_number: issueNumber,
         });
 
-        if (result && !result.isError && result.content) {
+        if (active && result && !result.isError && result.content) {
           const textContent = result.content.find(
             (c) => c.type === "text"
           );
@@ -836,7 +860,8 @@ function CreateIssueApp() {
             const assigneeLogins = (issueData.assignees || [])
               .map((a: { login?: string } | string) => typeof a === 'string' ? a : a.login)
               .filter(Boolean) as string[];
-            if (assigneeLogins.length > 0 && !prefillApplied.current.assignees) {
+            if (assigneeLogins.length > 0 && !prefillApplied.current.assignees &&
+                !(useInputMetadata.current && Array.isArray(toolInput?.assignees))) {
               setSelectedAssignees(assigneeLogins.map(login => ({ id: login, text: login })));
               prefillApplied.current.assignees = true;
             }
@@ -872,27 +897,30 @@ function CreateIssueApp() {
     };
 
     loadExistingIssue();
+    return () => { active = false; };
   }, [isUpdateMode, owner, repo, issueNumber, app, callTool, existingIssueData, toolInput]);
 
   // Apply existing labels when available labels load
   useEffect(() => {
-    if (!existingIssueData?.labels.length || !availableLabels.length || prefillApplied.current.labels) return;
+    if (!labelsCurrent || !existingIssueData?.labels.length || !availableLabels.length || prefillApplied.current.labels ||
+        (useInputMetadata.current && Array.isArray(toolInput?.labels))) return;
     const matched = availableLabels.filter((l) => existingIssueData.labels.includes(l.text));
     if (matched.length > 0) {
       setSelectedLabels(matched);
       prefillApplied.current.labels = true;
     }
-  }, [existingIssueData, availableLabels]);
+  }, [existingIssueData, availableLabels, toolInput, labelsCurrent]);
 
   // Apply existing milestone when available milestones load
   useEffect(() => {
-    if (!existingIssueData?.milestoneNumber || !availableMilestones.length || prefillApplied.current.milestone) return;
+    if (!milestonesCurrent || !existingIssueData?.milestoneNumber || !availableMilestones.length || prefillApplied.current.milestone ||
+        (useInputMetadata.current && toolInput?.milestone !== undefined)) return;
     const matched = availableMilestones.find((m) => m.number === existingIssueData.milestoneNumber);
     if (matched) {
       setSelectedMilestone(matched);
     }
     prefillApplied.current.milestone = true;
-  }, [existingIssueData, availableMilestones]);
+  }, [existingIssueData, availableMilestones, toolInput, milestonesCurrent]);
 
   // Pre-fill title and body immediately (don't wait for data loading)
   useEffect(() => {
@@ -926,6 +954,8 @@ function CreateIssueApp() {
   // Pre-fill labels once available data is loaded
   useEffect(() => {
     if (
+      labelsCurrent &&
+      useInputMetadata.current &&
       toolInput?.labels &&
       Array.isArray(toolInput.labels) &&
       availableLabels.length > 0 &&
@@ -939,11 +969,13 @@ function CreateIssueApp() {
         prefillApplied.current.labels = true;
       }
     }
-  }, [toolInput, availableLabels]);
+  }, [toolInput, availableLabels, labelsCurrent]);
 
   // Pre-fill assignees once available data is loaded
   useEffect(() => {
     if (
+      assigneesCurrent &&
+      useInputMetadata.current &&
       toolInput?.assignees &&
       Array.isArray(toolInput.assignees) &&
       availableAssignees.length > 0 &&
@@ -957,11 +989,13 @@ function CreateIssueApp() {
         prefillApplied.current.assignees = true;
       }
     }
-  }, [toolInput, availableAssignees]);
+  }, [toolInput, availableAssignees, assigneesCurrent]);
 
   // Pre-fill milestone once available data is loaded
   useEffect(() => {
     if (
+      milestonesCurrent &&
+      useInputMetadata.current &&
       toolInput?.milestone &&
       availableMilestones.length > 0 &&
       !prefillApplied.current.milestone
@@ -974,7 +1008,7 @@ function CreateIssueApp() {
         prefillApplied.current.milestone = true;
       }
     }
-  }, [toolInput, availableMilestones]);
+  }, [toolInput, availableMilestones, milestonesCurrent]);
 
   // Pre-fill issue type once available data is loaded
   useEffect(() => {
@@ -1069,15 +1103,11 @@ function CreateIssueApp() {
       if (!isUpdateMode && selectedStatus) {
         params.status = selectedStatus;
       }
-      if (selectedLabels.length > 0) {
-        params.labels = selectedLabels.map((l) => l.text);
-      }
-      if (selectedAssignees.length > 0) {
-        params.assignees = selectedAssignees.map((a) => a.text);
-      }
-      if (selectedMilestone) {
-        params.milestone = selectedMilestone.number;
-      }
+      applyIssueMetadata(params, {
+        labels: selectedLabels.map((l) => l.text),
+        assignees: selectedAssignees.map((a) => a.text),
+        milestone: selectedMilestone?.number ?? null,
+      }, metadataEdited.current, isUpdateMode, useInputMetadata.current);
       if (selectedIssueType) {
         params.type = selectedIssueType.text;
       } else if (issueTypeCleared) {
@@ -1369,8 +1399,16 @@ function CreateIssueApp() {
                     key={r.id}
                     selected={selectedRepo?.id === r.id}
                     onSelect={() => {
-                      setSelectedRepo(r);
                       setRepoFilter("");
+                      if (r.owner === owner && r.name === repo) return;
+                      setSelectedRepo(r);
+                      useInputMetadata.current = false;
+                      metadataEdited.current = { labels: false, assignees: false, milestone: false };
+                      setMetadataSources({});
+                      prefillApplied.current.labels = false;
+                      prefillApplied.current.assignees = false;
+                      prefillApplied.current.milestone = false;
+                      setExistingIssueData(null);
                       // Clear metadata when switching repos
                       setAvailableLabels([]);
                       setSelectedLabels([]);
@@ -1509,6 +1547,8 @@ function CreateIssueApp() {
                     key={label.id}
                     selected={selectedLabels.some((l) => l.id === label.id)}
                     onSelect={() => {
+                      metadataEdited.current.labels = true;
+                      prefillApplied.current.labels = true;
                       setSelectedLabels((prev) =>
                         prev.some((l) => l.id === label.id)
                           ? prev.filter((l) => l.id !== label.id)
@@ -1572,6 +1612,8 @@ function CreateIssueApp() {
                     key={assignee.id}
                     selected={selectedAssignees.some((a) => a.id === assignee.id)}
                     onSelect={() => {
+                      metadataEdited.current.assignees = true;
+                      prefillApplied.current.assignees = true;
                       setSelectedAssignees((prev) =>
                         prev.some((a) => a.id === assignee.id)
                           ? prev.filter((a) => a.id !== assignee.id)
@@ -1604,7 +1646,11 @@ function CreateIssueApp() {
                 <>
                   {selectedMilestone && (
                     <ActionList.Item
-                      onSelect={() => setSelectedMilestone(null)}
+                      onSelect={() => {
+                        metadataEdited.current.milestone = true;
+                        prefillApplied.current.milestone = true;
+                        setSelectedMilestone(null);
+                      }}
                     >
                       Clear selection
                     </ActionList.Item>
@@ -1613,7 +1659,11 @@ function CreateIssueApp() {
                     <ActionList.Item
                       key={milestone.id}
                       selected={selectedMilestone?.id === milestone.id}
-                      onSelect={() => setSelectedMilestone(milestone)}
+                      onSelect={() => {
+                        metadataEdited.current.milestone = true;
+                        prefillApplied.current.milestone = true;
+                        setSelectedMilestone(milestone);
+                      }}
                     >
                       {milestone.text}
                       {milestone.description && (

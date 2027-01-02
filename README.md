@@ -1101,7 +1101,7 @@ For negotiated supported protocol versions `2026-07-28` or newer, the consolidat
     - 'create' - creates a new issue.
     - 'update' - updates an existing issue.
      (string, required)
-  - `milestone`: Milestone number (number, optional)
+  - `milestone`: Milestone number. For updates, pass null to remove the current milestone. (number | null, optional)
   - `owner`: Repository owner (string, required)
   - `parent_issue_number`: Issue number of the parent issue. Only used when method is 'create' and cannot be combined with issue_fields. The new issue is created and attached to this parent in the same operation. (number, optional)
   - `parent_owner`: Repository owner of the parent issue. Must be provided with parent_repo. Omit both to use owner and repo. Only used when method is 'create' and parent_issue_number is provided. (string, optional)

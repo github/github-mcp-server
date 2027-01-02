@@ -84,8 +84,15 @@
         "type": "string"
       },
       "milestone": {
-        "description": "Milestone number",
-        "type": "number"
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Milestone number. For updates, pass null to remove the current milestone."
       },
       "owner": {
         "description": "Repository owner",
