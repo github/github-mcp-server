@@ -216,7 +216,7 @@ func indexFile(dirSets map[string]map[string]Child, skillPath string, f File) {
 	segments := strings.Split(f.Path, "/")
 	dir := SkillURI(skillPath, "")
 	for i, seg := range segments {
-		childURI := dir + "/" + seg
+		childURI := dir + "/" + escapePath(seg)
 		if i == len(segments)-1 {
 			add(dir, Child{URI: childURI, Name: seg, MIMEType: f.MediaType(), Size: int64(len(f.Content))})
 			break
