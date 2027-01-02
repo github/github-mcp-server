@@ -13,6 +13,7 @@ import {
 } from "@primer/octicons-react";
 import { AppProvider } from "../../components/AppProvider";
 import { useMcpApp } from "../../hooks/useMcpApp";
+import { httpUrl } from "../../lib/links";
 
 interface UserData {
   login: string;
@@ -71,6 +72,7 @@ function UserCard({
   onOpenLink?: (url: string) => void;
 }) {
   const d = user.details || {};
+  const blogUrl = d.blog ? httpUrl(d.blog) : null;
   const handleClick =
     onOpenLink &&
     ((url: string) => (e: React.MouseEvent) => {
@@ -135,13 +137,16 @@ function UserCard({
         {d.blog && (
           <>
             <div style={{ color: "var(--fgColor-muted)" }}><LinkIcon size={16} /></div>
-            <Link
-              href={d.blog}
-              target="_blank"
-              onClick={handleClick?.(d.blog)}
-            >
-              {d.blog}
-            </Link>
+            {blogUrl ? (
+              <Link
+                href={blogUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleClick?.(blogUrl)}
+              >
+                {d.blog}
+              </Link>
+            ) : <Text>{d.blog}</Text>}
           </>
         )}
         {d.email && (

@@ -82,6 +82,11 @@ type MCPServerConfig struct {
 	// request instead of the static Token.
 	TokenProvider func() string
 
+	// LogToolCalls enables tool completion events for this server instance.
+	// It is disabled by default. Hosted integrations with existing MCP request
+	// logging should leave it disabled to avoid duplicate telemetry.
+	LogToolCalls bool
+
 	// ToolHandlerMiddleware wraps every registered tool handler. Unlike MCP
 	// receiving middleware, these wrappers execute inside Server.callTool, so
 	// SDK result finalization still runs on results they return.
@@ -122,6 +127,16 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 		o(serverOpts)
 	}
 
+	if deps.IsFeatureEnabled(ctx, FeatureFlagFilesExtension) {
+		if serverOpts.Capabilities == nil {
+			serverOpts.Capabilities = &mcp.ServerCapabilities{}
+		}
+		if serverOpts.Capabilities.Extensions == nil {
+			serverOpts.Capabilities.Extensions = map[string]any{}
+		}
+		serverOpts.Capabilities.Extensions[filesExtensionID] = map[string]any{}
+	}
+
 	publisher, err := skillsPublisher(ctx, cfg, deps, inv)
 	if err != nil {
 		return nil, err
@@ -156,7 +171,13 @@ func NewMCPServer(ctx context.Context, cfg *MCPServerConfig, deps ToolDependenci
 	}
 
 	// Register GitHub tools/resources/prompts from the inventory.
-	inv.RegisterAll(ctx, ghServer, deps, cfg.ToolHandlerMiddleware...)
+	toolHandlerMiddleware := cfg.ToolHandlerMiddleware
+	if cfg.LogToolCalls {
+		// Keep logging outermost so its duration and outcome include configured
+		// middleware, which may short-circuit (for example during OAuth).
+		toolHandlerMiddleware = append([]inventory.ToolHandlerMiddleware{ToolCallLoggingMiddleware()}, toolHandlerMiddleware...)
+	}
+	inv.RegisterAll(ctx, ghServer, deps, toolHandlerMiddleware...)
 
 	// Add request middleware after registering tools so it wraps the protocol
 	// adapter. Preflight and legacy typed calls then receive the same request

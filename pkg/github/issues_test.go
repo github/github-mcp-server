@@ -1243,6 +1243,29 @@ func Test_SearchIssues(t *testing.T) {
 			expectedResult: mockSearchResult,
 		},
 		{
+			name: "negated repo qualifier preserves owner/repo scope at the API boundary",
+			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
+				GetSearchIssues: expectQueryParams(
+					t,
+					map[string]string{
+						"q":           "repo:github/github-mcp-server is:issue bug -repo:github/docs",
+						"page":        "1",
+						"per_page":    "30",
+						"search_type": "semantic",
+					},
+				).andThen(
+					mockResponse(t, http.StatusOK, mockSearchResult),
+				),
+			}),
+			requestArgs: map[string]any{
+				"query": "bug -repo:github/docs",
+				"owner": "github",
+				"repo":  "github-mcp-server",
+			},
+			expectError:    false,
+			expectedResult: mockSearchResult,
+		},
+		{
 			name: "issues search with only owner parameter (should ignore it)",
 			mockedClient: MockHTTPClientWithHandlers(map[string]http.HandlerFunc{
 				GetSearchIssues: expectQueryParams(

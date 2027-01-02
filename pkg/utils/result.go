@@ -1,6 +1,10 @@
 package utils //nolint:revive //TODO: figure out a better name for this package
 
-import "github.com/modelcontextprotocol/go-sdk/mcp"
+import (
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
 
 func NewToolResultText(message string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
@@ -81,5 +85,25 @@ func NewToolResultAwaitingFormSubmission(message string) *mcp.CallToolResult {
 			"reason": "An interactive form is being shown to the user. The operation has not been performed.",
 		},
 		IsError: true,
+	}
+}
+
+// NewToolResultFileContent returns file contents as plain MCP content for
+// clients that do not support embedded resources. Text becomes TextContent and
+// image blobs become ImageContent. Other binary blobs stay EmbeddedResource
+// because ImageContent would mislabel them.
+func NewToolResultFileContent(message string, contents *mcp.ResourceContents) *mcp.CallToolResult {
+	meta := mcp.Meta{"uri": contents.URI, "mimeType": contents.MIMEType}
+	var content mcp.Content
+	switch {
+	case len(contents.Blob) == 0:
+		content = &mcp.TextContent{Text: contents.Text, Meta: meta}
+	case strings.HasPrefix(contents.MIMEType, "image/"):
+		content = &mcp.ImageContent{Data: contents.Blob, MIMEType: contents.MIMEType, Meta: meta}
+	default:
+		content = &mcp.EmbeddedResource{Resource: contents}
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: message}, content},
 	}
 }

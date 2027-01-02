@@ -25,6 +25,8 @@ type fakeGitHub struct {
 
 	mu                  sync.Mutex
 	grants              []string // grant_type of each token request, in order
+	refreshRequests     []string
+	refreshResponses    []fakeTokenResponse
 	codeChallenge       string
 	codeChallengeMethod string
 	codeVerifier        string
@@ -38,6 +40,13 @@ type fakeGitHub struct {
 	refreshToken   string
 	refreshExpires int
 	deviceToken    string
+}
+
+type fakeTokenResponse struct {
+	accessToken           string
+	refreshToken          string
+	expiresIn             int
+	refreshTokenExpiresIn int
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -88,6 +97,14 @@ func (f *fakeGitHub) handleToken(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeToken(w, f.authToken, f.authRefresh, f.authExpires)
 	case "refresh_token":
+		f.refreshRequests = append(f.refreshRequests, r.Form.Get("refresh_token"))
+		if len(f.refreshResponses) > 0 {
+			index := len(f.refreshRequests) - 1
+			response := f.refreshResponses[index]
+			f.mu.Unlock()
+			writeTokenWithRefreshExpiry(w, response.accessToken, response.refreshToken, response.expiresIn, response.refreshTokenExpiresIn)
+			return
+		}
 		f.mu.Unlock()
 		writeToken(w, f.refreshToken, "", f.refreshExpires)
 	case "urn:ietf:params:oauth:grant-type:device_code":
@@ -123,7 +140,17 @@ func (f *fakeGitHub) recordedGrants() []string {
 	return append([]string(nil), f.grants...)
 }
 
+func (f *fakeGitHub) recordedRefreshRequests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.refreshRequests...)
+}
+
 func writeToken(w http.ResponseWriter, access, refresh string, expiresIn int) {
+	writeTokenWithRefreshExpiry(w, access, refresh, expiresIn, 0)
+}
+
+func writeTokenWithRefreshExpiry(w http.ResponseWriter, access, refresh string, expiresIn, refreshExpiresIn int) {
 	body := map[string]any{
 		"access_token": access,
 		"token_type":   "bearer",
@@ -133,6 +160,9 @@ func writeToken(w http.ResponseWriter, access, refresh string, expiresIn int) {
 	}
 	if expiresIn != 0 {
 		body["expires_in"] = expiresIn
+	}
+	if refreshExpiresIn != 0 {
+		body["refresh_token_expires_in"] = refreshExpiresIn
 	}
 	writeJSON(w, http.StatusOK, body)
 }

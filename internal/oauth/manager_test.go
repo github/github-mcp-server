@@ -75,6 +75,62 @@ func TestAuthenticateRefreshesExpiringGitHubAppToken(t *testing.T) {
 	assert.Equal(t, []string{"authorization_code", "refresh_token"}, f.recordedGrants())
 }
 
+func TestAuthenticateRotatesAndPreservesRefreshTokens(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.authToken = "ghu_initial"
+	f.authRefresh = "ghr_initial"
+	f.authExpires = 1
+	f.refreshResponses = []fakeTokenResponse{
+		{accessToken: "ghu_first", refreshToken: "ghr_rotated", expiresIn: 3600, refreshTokenExpiresIn: 3600},
+		{accessToken: "ghu_second", expiresIn: 3600, refreshTokenExpiresIn: 3600},
+		{accessToken: "ghu_third", refreshToken: "ghr_next", expiresIn: 3600},
+		{accessToken: "ghu_fourth", expiresIn: 3600},
+	}
+
+	m := newManager(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := m.Authenticate(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ghu_first", m.AccessToken())
+
+	currentToken := func() *oauth2.Token {
+		m.mu.Lock()
+		source := m.source
+		m.mu.Unlock()
+		token, err := source.Token()
+		require.NoError(t, err)
+		return token
+	}
+	expireCurrentToken := func() {
+		currentToken().Expiry = time.Now().Add(-time.Hour)
+	}
+
+	assert.Equal(t, "ghr_rotated", currentToken().RefreshToken)
+	expireCurrentToken()
+	assert.Equal(t, "ghu_second", m.AccessToken())
+	assert.Equal(t, "ghr_rotated", currentToken().RefreshToken, "an omitted refresh token must preserve the prior token")
+	expireCurrentToken()
+	assert.Equal(t, "ghu_third", m.AccessToken())
+	assert.Equal(t, "ghr_next", currentToken().RefreshToken)
+	expireCurrentToken()
+	assert.Equal(t, "ghu_fourth", m.AccessToken())
+	assert.Equal(t, []string{
+		"ghr_initial",
+		"ghr_rotated",
+		"ghr_rotated",
+		"ghr_next",
+	}, f.recordedRefreshRequests())
+	assert.Equal(t, []string{
+		"authorization_code",
+		"refresh_token",
+		"refresh_token",
+		"refresh_token",
+		"refresh_token",
+	}, f.recordedGrants())
+}
+
 func TestAuthenticateURLElicitation(t *testing.T) {
 	f := newFakeGitHub(t)
 	m := newManager(t, f)

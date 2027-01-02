@@ -93,7 +93,7 @@ Options are:
 			case "get_blocking":
 				return getIssueBlockingOutput(ctx, client, owner, repo, issueNumber, opts)
 			default:
-				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
+				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s. Supported methods are: get_blocked_by, get_blocking", method)), nil, nil
 			}
 		}, normalizeIssueStrings([]string{"method", "owner", "repo"}, nil),
 		normalizeIssueIntegers([]string{"issue_number"}, []string{"page", "perPage"}),
@@ -302,7 +302,7 @@ Options are:
 			method = strings.ToLower(method)
 			relationshipType = strings.ToLower(relationshipType)
 			if method != "add" && method != "remove" {
-				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
+				return utils.NewToolResultError(fmt.Sprintf("unknown method: %s. Supported methods are: add, remove", method)), nil, nil
 			}
 			if relationshipType != "blocked_by" && relationshipType != "blocking" {
 				return utils.NewToolResultError(fmt.Sprintf("unknown type: %s", relationshipType)), nil, nil
@@ -385,7 +385,7 @@ func writeIssueDependency(ctx context.Context, client *github.Client, method str
 		output := dependencyWriteOutput("dependency removed", blockedIssue, blockingIssue, blocked, blocking)
 		return dependencyWriteTextResult("dependency removed", blockedIssue, blockingIssue, blocked, blocking), output, nil
 	default:
-		return utils.NewToolResultError(fmt.Sprintf("unknown method: %s", method)), nil, nil
+		return utils.NewToolResultError(fmt.Sprintf("unknown method: %s. Supported methods are: add, remove", method)), nil, nil
 	}
 }
 

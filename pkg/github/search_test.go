@@ -509,6 +509,121 @@ func Test_SearchCode(t *testing.T) {
 	}
 }
 
+func Test_SearchCodeRetries408FeatureFlag(t *testing.T) {
+	tests := []struct {
+		name           string
+		featureEnabled bool
+		responses      []struct {
+			status int
+			body   string
+		}
+		wantRequests int
+		wantError    string
+		cancelAfter  time.Duration
+	}{
+		{
+			name: "flag off preserves timeout error",
+			responses: []struct {
+				status int
+				body   string
+			}{{http.StatusRequestTimeout, `{"message":"This query timed out"}`}},
+			wantRequests: 1,
+			wantError:    "This query timed out",
+		},
+		{
+			name:           "flag on retries timeout and succeeds",
+			featureEnabled: true,
+			responses: []struct {
+				status int
+				body   string
+			}{
+				{http.StatusRequestTimeout, `{"message":"This query timed out"}`},
+				{http.StatusOK, `{"total_count":0,"incomplete_results":false,"items":[]}`},
+			},
+			wantRequests: 2,
+		},
+		{
+			name:           "flag on returns timeout after retry is exhausted",
+			featureEnabled: true,
+			responses: []struct {
+				status int
+				body   string
+			}{
+				{http.StatusRequestTimeout, `{"message":"This query timed out"}`},
+				{http.StatusRequestTimeout, `{"message":"This query timed out"}`},
+			},
+			wantRequests: 2,
+			wantError:    "This query timed out",
+		},
+		{
+			name:           "flag on does not retry other status codes",
+			featureEnabled: true,
+			responses: []struct {
+				status int
+				body   string
+			}{{http.StatusInternalServerError, `{"message":"upstream unavailable"}`}},
+			wantRequests: 1,
+			wantError:    "upstream unavailable",
+		},
+		{
+			name:           "cancellation during backoff stops retry",
+			featureEnabled: true,
+			responses: []struct {
+				status int
+				body   string
+			}{{http.StatusRequestTimeout, `{"message":"This query timed out"}`}},
+			wantRequests: 1,
+			wantError:    context.DeadlineExceeded.Error(),
+			cancelAfter:  10 * time.Millisecond,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			client := mustNewGHClient(t, MockHTTPClientWithHandler(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/search/code", r.URL.Path)
+				if requests >= len(tt.responses) {
+					t.Errorf("unexpected request %d", requests+1)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				response := tt.responses[requests]
+				requests++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(response.status)
+				_, _ = w.Write([]byte(response.body))
+			}))
+
+			deps := BaseDeps{Client: client}
+			if tt.featureEnabled {
+				deps.featureChecker = featureCheckerFor(FeatureFlagSearchCode408Retry)
+			}
+			serverTool := SearchCode(translations.NullTranslationHelper)
+			handler := serverTool.Handler(deps)
+			request := createMCPRequest(map[string]any{"query": "func main"})
+
+			ctx := context.Background()
+			if tt.cancelAfter > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.cancelAfter)
+				defer cancel()
+			}
+			result, err := handler(ContextWithDeps(ctx, deps), &request)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRequests, requests)
+			if tt.wantError != "" {
+				require.True(t, result.IsError)
+				assert.Contains(t, getErrorResult(t, result).Text, tt.wantError)
+				return
+			}
+			require.False(t, result.IsError)
+			assert.JSONEq(t, `{"total_count":0,"incomplete_results":false,"items":[]}`, getTextResult(t, result).Text)
+		})
+	}
+}
+
 func Test_SearchCode_FieldFiltering(t *testing.T) {
 	mockSearchResult := &github.CodeSearchResult{
 		Total:             new(1),

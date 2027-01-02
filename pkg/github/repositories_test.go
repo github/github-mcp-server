@@ -41,6 +41,7 @@ type repositoryReadFixture struct {
 	blobs    map[string][]byte
 	trees    map[string]*github.Tree
 	inspect  func(*http.Request)
+	features []inventory.FeatureFlag
 }
 
 func runRepositoryReadFixture(t *testing.T, fixture repositoryReadFixture, args map[string]any) (*mcp.CallToolResult, int) {
@@ -70,7 +71,7 @@ func runRepositoryReadFixture(t *testing.T, fixture repositoryReadFixture, args 
 	})
 	counter := &repositoryRequestCountingTransport{inner: backend.Transport}
 	client := mustNewGHClient(t, &http.Client{Transport: counter})
-	deps := BaseDeps{Client: client}
+	deps := BaseDeps{Client: client, featureChecker: featureCheckerFor(fixture.features...)}
 	tool := GetFileContents(translations.NullTranslationHelper)
 	handler := tool.Handler(deps)
 	request := createMCPRequest(args)
@@ -604,6 +605,100 @@ func Test_GetFileContents_UsesUTF8ResourceURI(t *testing.T) {
 
 	resource := getResourceResult(t, result)
 	require.Equal(t, "repo://owner/repo/sha/"+sha+"/contents/test/%C3%9Efoo.go", resource.URI)
+}
+
+func Test_GetFileContents_DisableEmbeddedResources(t *testing.T) {
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	binBytes := []byte{0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00}
+	textBytes := []byte("package example")
+
+	fileContent := func(name string, data []byte, encode bool) *github.RepositoryContent {
+		c := &github.RepositoryContent{
+			Name: new(name),
+			Path: new(name),
+			SHA:  new(gitBlobSHA(data)),
+			Type: new("file"),
+			Size: new(len(data)),
+		}
+		if encode {
+			c.Encoding = new("base64")
+			c.Content = new(base64.StdEncoding.EncodeToString(data))
+		} else {
+			c.Content = new(string(data))
+		}
+		return c
+	}
+
+	tests := []struct {
+		name     string
+		file     *github.RepositoryContent
+		features []inventory.FeatureFlag
+		check    func(t *testing.T, result *mcp.CallToolResult, out *RepositoryContentsOutput)
+	}{
+		{
+			name: "flag off text is embedded resource",
+			file: fileContent("a.go", textBytes, false),
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, string(textBytes), resource.Text)
+			},
+		},
+		{
+			name: "flag off image is embedded resource",
+			file: fileContent("a.png", pngBytes, true),
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, pngBytes, resource.Blob)
+			},
+		},
+		{
+			name:     "flag on text is TextContent",
+			file:     fileContent("a.go", textBytes, false),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				require.Len(t, result.Content, 2)
+				text, ok := result.Content[1].(*mcp.TextContent)
+				require.True(t, ok, "got %T", result.Content[1])
+				assert.Equal(t, string(textBytes), text.Text)
+				assert.Contains(t, text.Meta["mimeType"], "text/")
+				assert.Contains(t, text.Meta["uri"], "contents/a.go")
+			},
+		},
+		{
+			name:     "flag on image is ImageContent",
+			file:     fileContent("a.png", pngBytes, true),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, out *RepositoryContentsOutput) {
+				require.Len(t, result.Content, 2)
+				img, ok := result.Content[1].(*mcp.ImageContent)
+				require.True(t, ok, "got %T", result.Content[1])
+				assert.Equal(t, pngBytes, img.Data)
+				assert.Equal(t, "image/png", img.MIMEType)
+				assert.Equal(t, "image/png", out.Content.Content[1].Resource.Resource.MIMEType)
+				assert.Equal(t, base64.StdEncoding.EncodeToString(pngBytes), *out.Content.Content[1].Resource.Resource.Blob)
+			},
+		},
+		{
+			name:     "flag on non-image binary stays embedded resource",
+			file:     fileContent("a.bin", binBytes, true),
+			features: []inventory.FeatureFlag{FeatureFlagDisableEmbeddedResources},
+			check: func(t *testing.T, result *mcp.CallToolResult, _ *RepositoryContentsOutput) {
+				resource := getResourceResult(t, result)
+				assert.Equal(t, binBytes, resource.Blob)
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _ := runRepositoryReadFixture(t, repositoryReadFixture{contents: tc.file, features: tc.features},
+				map[string]any{"owner": "owner", "repo": "repo", "path": tc.file.GetPath(), "sha": strings.Repeat("a", 40)})
+			require.False(t, result.IsError)
+			out, err := repositoryContentOutput(result)
+			require.NoError(t, err)
+			tc.check(t, result, out)
+		})
+	}
 }
 
 func Test_GetFileContents_LargeFileUsesUTF8ResourceURI(t *testing.T) {
@@ -6192,9 +6287,7 @@ func Test_GetFileBlame(t *testing.T) {
 	serverTool := GetFileBlame(translations.NullTranslationHelper)
 	tool := serverTool.Tool
 
-	// get_file_blame is gated so it is not advertised unless the feature flag
-	// (or insiders mode) opts it in.
-	assert.Equal(t, []inventory.FeatureFlag{FeatureFlagFileBlame}, serverTool.FeatureRule.Features())
+	assert.True(t, serverTool.FeatureRule.IsZero(), "get_file_blame is not feature-flag gated")
 
 	schema, ok := tool.InputSchema.(*jsonschema.Schema)
 	require.True(t, ok, "InputSchema should be *jsonschema.Schema")
@@ -6266,7 +6359,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Initial commit\n\nLong body that should not appear in the response.",
 												"committedDate": "2024-01-01T12:00:00Z",
 												"author": map[string]any{
-													"name": "John Doe", "email": "john@example.com",
+													"name": "John Doe",
 													"user": map[string]any{"login": "johndoe", "url": "https://github.com/johndoe"},
 												},
 											},
@@ -6279,7 +6372,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Initial commit\n\nLong body that should not appear in the response.",
 												"committedDate": "2024-01-01T12:00:00Z",
 												"author": map[string]any{
-													"name": "John Doe", "email": "john@example.com",
+													"name": "John Doe",
 													"user": map[string]any{"login": "johndoe", "url": "https://github.com/johndoe"},
 												},
 											},
@@ -6291,7 +6384,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Update README",
 												"committedDate": "2024-01-02T15:30:00Z",
 												"author": map[string]any{
-													"name": "Jane Smith", "email": "jane@example.com",
+													"name": "Jane Smith",
 													"user": map[string]any{"login": "janesmith", "url": "https://github.com/janesmith"},
 												},
 											},
@@ -6328,6 +6421,10 @@ func Test_GetFileBlame(t *testing.T) {
 				// Multi-line message must be reduced to its headline.
 				assert.Equal(t, "Initial commit", br.Commits["abc123def456"].MessageHeadline)
 				assert.NotContains(t, result, "Long body that should not appear")
+				assert.NotContains(t, result, `"email"`)
+				assert.NotContains(t, result, "example.com")
+				assert.NotContains(t, result, "john@example.com")
+				assert.NotContains(t, result, "jane@example.com")
 				// Login/URL pointers populated.
 				require.NotNil(t, br.Commits["abc123def456"].Author.Login)
 				assert.Equal(t, "johndoe", *br.Commits["abc123def456"].Author.Login)
@@ -6353,7 +6450,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       "Add main function",
 												"committedDate": "2024-01-03T10:00:00Z",
 												"author": map[string]any{
-													"name": "Bob Developer", "email": "bob@example.com",
+													"name": "Bob Developer",
 													"user": nil,
 												},
 											},
@@ -6402,7 +6499,7 @@ func Test_GetFileBlame(t *testing.T) {
 												"message":       maliciousText + "\n\nLong body that should not appear.",
 												"committedDate": "2024-01-03T10:00:00Z",
 												"author": map[string]any{
-													"name": "Bob Developer", "email": "bob@example.com",
+													"name": "Bob Developer",
 													"user": nil,
 												},
 											},
@@ -6449,7 +6546,7 @@ func Test_GetFileBlame(t *testing.T) {
 													"oid":           "taggedcommit123",
 													"message":       "Tagged release commit",
 													"committedDate": "2024-01-04T10:00:00Z",
-													"author":        map[string]any{"name": "Tag Author", "email": "tag@example.com", "user": nil},
+													"author":        map[string]any{"name": "Tag Author", "user": nil},
 												},
 											},
 										},
@@ -6605,21 +6702,21 @@ func Test_GetFileBlame(t *testing.T) {
 											"startingLine": 1, "endingLine": 5, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-A", "message": "A", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "a", "email": "a@x", "user": nil},
+												"author": map[string]any{"name": "a", "user": nil},
 											},
 										},
 										{
 											"startingLine": 6, "endingLine": 12, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-B", "message": "B", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "b", "email": "b@x", "user": nil},
+												"author": map[string]any{"name": "b", "user": nil},
 											},
 										},
 										{
 											"startingLine": 13, "endingLine": 20, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-C", "message": "C", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "c", "email": "c@x", "user": nil},
+												"author": map[string]any{"name": "c", "user": nil},
 											},
 										},
 									},
@@ -6668,21 +6765,21 @@ func Test_GetFileBlame(t *testing.T) {
 											"startingLine": 1, "endingLine": 1, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-A", "message": "A", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "a", "email": "a@x", "user": nil},
+												"author": map[string]any{"name": "a", "user": nil},
 											},
 										},
 										{
 											"startingLine": 2, "endingLine": 2, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-B", "message": "B", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "b", "email": "b@x", "user": nil},
+												"author": map[string]any{"name": "b", "user": nil},
 											},
 										},
 										{
 											"startingLine": 3, "endingLine": 3, "age": 1,
 											"commit": map[string]any{
 												"oid": "sha-C", "message": "C", "committedDate": "2024-01-01T00:00:00Z",
-												"author": map[string]any{"name": "c", "email": "c@x", "user": nil},
+												"author": map[string]any{"name": "c", "user": nil},
 											},
 										},
 									},
@@ -6858,7 +6955,7 @@ func Test_GetFileBlame(t *testing.T) {
 					"oid":           "sha-shared",
 					"message":       "shared",
 					"committedDate": "2024-01-01T00:00:00Z",
-					"author":        map[string]any{"name": "n", "email": "e@x", "user": nil},
+					"author":        map[string]any{"name": "n", "user": nil},
 				},
 			})
 		}
