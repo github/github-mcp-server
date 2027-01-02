@@ -30,6 +30,7 @@ type IssueWriteInput struct {
 	Status            *string                `json:"status,omitempty"`
 	IssueFields       []IssueWriteFieldInput `json:"issue_fields,omitempty"`
 	TypeProvided      bool                   `json:"-"`
+	MilestoneProvided bool                   `json:"-"`
 }
 
 func (input *IssueWriteInput) UnmarshalJSON(raw []byte) error {
@@ -39,13 +40,15 @@ func (input *IssueWriteInput) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	var presence struct {
-		Type json.RawMessage `json:"type"`
+		Type      json.RawMessage `json:"type"`
+		Milestone json.RawMessage `json:"milestone"`
 	}
 	if err := json.Unmarshal(raw, &presence); err != nil {
 		return err
 	}
 	*input = IssueWriteInput(decoded)
 	input.TypeProvided = len(presence.Type) != 0
+	input.MilestoneProvided = len(presence.Milestone) != 0
 	return nil
 }
 
@@ -551,11 +554,11 @@ func normalizeConsolidatedIssueArguments(kind string) func(json.RawMessage) (jso
 					delete(args, field)
 				}
 			}
-			milestone, err := OptionalIntParam(args, "milestone")
-			if err != nil {
-				return nil, err
-			}
-			if _, exists := args["milestone"]; exists {
+			if value, exists := args["milestone"]; exists && value != nil {
+				milestone, err := OptionalIntParam(args, "milestone")
+				if err != nil {
+					return nil, err
+				}
 				args["milestone"] = milestone
 			}
 			if _, _, err := OptionalNullableStringParam(args, "type"); err != nil {

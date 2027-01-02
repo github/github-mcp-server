@@ -946,6 +946,10 @@ func TestTypedIssueWriteMutationOptionalityAndFields(t *testing.T) {
 			}{
 				{map[string]any{}, `{}`},
 				{map[string]any{"labels": []string{}, "assignees": []string{}, "type": nil, "milestone": "0"}, `{"labels":[],"assignees":[],"type":null}`},
+				{map[string]any{"milestone": nil}, `{"milestone":null}`},
+				{map[string]any{"milestone": nil, "type": nil, "labels": []string{}, "assignees": []string{}}, `{"milestone":null,"type":null,"labels":[],"assignees":[]}`},
+				{map[string]any{"milestone": nil, "type": "Bug"}, `{"milestone":null,"type":"Bug"}`},
+				{map[string]any{"milestone": 3, "type": nil}, `{"milestone":3,"type":null}`},
 				{map[string]any{"labels": nil, "assignees": nil}, `{}`},
 				{map[string]any{"labels": []string{"bug"}, "assignees": []string{"octo"}, "type": "Bug", "milestone": "2.0"}, `{"labels":["bug"],"assignees":["octo"],"type":"Bug","milestone":2}`},
 				{map[string]any{"issue_fields": []any{
