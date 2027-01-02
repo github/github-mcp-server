@@ -180,6 +180,73 @@ func TestSkillPublishesReservedFilePathAsReadableResource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, []string{"skill://example.com/team%20space/writing"}, childURIs(children))
+
+	rootChildren, found, err := registry.ReadDirectory(t.Context(), "skill://example.com/team%20space/writing")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, []string{
+		"skill://example.com/team%20space/writing/SKILL.md",
+		"skill://example.com/team%20space/writing/refs",
+	}, childURIs(rootChildren))
+
+	refsChildren, found, err := registry.ReadDirectory(t.Context(), "skill://example.com/team%20space/writing/refs")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, refsChildren, 1)
+	assert.Equal(t, "skill://example.com/team%20space/writing/refs/quick%20start%23draft%3F.md", refsChildren[0].URI)
+	assert.Equal(t, "quick start#draft?.md", refsChildren[0].Name)
+	assert.True(t, WithinSkill("example.com/team space/writing", refsChildren[0].URI))
+}
+
+func TestReadDirectoryEscapesReservedSubdirectorySegments(t *testing.T) {
+	t.Parallel()
+
+	childMD := skillMD("child", "Nested child guidance.")
+	parent, err := NewSkill("example.com/parent", []File{
+		{Path: SkillFile, Content: skillMD("parent", "Parent guidance.")},
+		{Path: "my refs/style guide.md", Content: []byte("# Style\n")},
+		{Path: "sub dir/child/SKILL.md", Content: childMD},
+	})
+	require.NoError(t, err)
+	child, err := NewSkill("example.com/parent/sub dir/child", []File{
+		{Path: SkillFile, Content: childMD},
+	})
+	require.NoError(t, err)
+
+	registry, err := NewRegistry(parent, child)
+	require.NoError(t, err)
+
+	parentChildren, found, err := registry.ReadDirectory(t.Context(), "skill://example.com/parent")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, []string{
+		"skill://example.com/parent/SKILL.md",
+		"skill://example.com/parent/my%20refs",
+		"skill://example.com/parent/sub%20dir",
+	}, childURIs(parentChildren))
+	assert.Equal(t, "my refs", parentChildren[1].Name)
+	assert.Equal(t, "sub dir", parentChildren[2].Name)
+
+	refsChildren, found, err := registry.ReadDirectory(t.Context(), "skill://example.com/parent/my%20refs")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, refsChildren, 1)
+	assert.Equal(t, "skill://example.com/parent/my%20refs/style%20guide.md", refsChildren[0].URI)
+	assert.Equal(t, "style guide.md", refsChildren[0].Name)
+
+	// Every file URI surfaced by ReadDirectory matches a published file in Files().
+	files, err := registry.Files(t.Context())
+	require.NoError(t, err)
+	published := make(map[string]bool, len(files))
+	for _, f := range files {
+		published[f.URI] = true
+	}
+	assert.True(t, published[refsChildren[0].URI])
+
+	subChildren, found, err := registry.ReadDirectory(t.Context(), "skill://example.com/parent/sub%20dir")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, []string{"skill://example.com/parent/sub%20dir/child"}, childURIs(subChildren))
 }
 
 func TestValidateName(t *testing.T) {
